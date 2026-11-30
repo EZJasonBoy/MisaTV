@@ -226,6 +226,8 @@ kotlin {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+
     // 更新 APK 通过 FileProvider 以 content:// 交给系统安装器。
     implementation("androidx.core:core-ktx:1.13.1")
 

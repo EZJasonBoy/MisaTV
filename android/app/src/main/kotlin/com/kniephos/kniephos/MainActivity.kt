@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
@@ -372,6 +373,13 @@ class MainActivity : FlutterActivity() {
                 mainHandler.post { pending.error("IMPORT_FAILED", message, null) }
             }
         }
+    }
+
+    override fun onPostCreate(savedInstanceState: Bundle?) {
+        super.onPostCreate(savedInstanceState)
+        // 猫源 JAR 会直接往 android.R.id.content 添加推广跑马灯；保留其挂载路径，
+        // 仅在绘制前按明确广告语义隐藏，避免误伤 Flutter 内的正常订阅/直播名称。
+        AdViewFilter.install(this)
     }
 
     override fun onDestroy() {
