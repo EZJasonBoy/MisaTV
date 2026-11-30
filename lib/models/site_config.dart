@@ -41,7 +41,10 @@ class SourceBean {
 
   bool get isCms => type == 0 || type == 1 || type == 4;
   bool get isJsSpider =>
-      type == 3 && (api.contains('.js') || api.contains('.js?'));
+      type == 3 &&
+      (api.startsWith('nodecat://') ||
+          api.contains('.js') ||
+          api.contains('.js?'));
   bool get isJarSpider => type == 3 && !isJsSpider && !isPySpider;
   bool get isPySpider => type == 3 && api.contains('.py');
 
@@ -72,7 +75,7 @@ class SourceBean {
   String get unsupportedReason {
     if (isCms || isJsSpider || isPySpider || isKazumi) return '';
     if (type == -1) return '推送源（PUSH）暂不支持';
-    if (isJarSpider) return 'JAR / DEX 源需要先下载 JVM 运行时（设置 → 播放 → JVM 运行时）';
+    if (isJarSpider) return 'JAR / DEX 源需要 JVM 运行时；Windows 首次调用会自动准备随包组件';
     return '未知源类型，无法使用';
   }
 
@@ -621,6 +624,7 @@ class ConfigProfile {
     this.liveCount = 0,
     this.lastRefreshAt,
     this.deletedSiteKeys = const [],
+    this.deletedLiveKeys = const [],
     this.addedSiteKeys = const [],
     this.addedLiveKeys = const [],
   });
@@ -654,6 +658,9 @@ class ConfigProfile {
   /// 用户手动删除过的源 key：订阅刷新时按它过滤，避免删掉的源又回来。
   final List<String> deletedSiteKeys;
 
+  /// 用户手动删除过的直播线路 key（`name|url`）：订阅刷新时过滤，避免复活。
+  final List<String> deletedLiveKeys;
+
   /// 用户手动导入 / 移动到该订阅的源 key：刷新时保留这些本地条目。
   final List<String> addedSiteKeys;
 
@@ -677,6 +684,7 @@ class ConfigProfile {
     if (lastRefreshAt != null)
       'lastRefreshAt': lastRefreshAt!.toIso8601String(),
     if (deletedSiteKeys.isNotEmpty) 'deletedSiteKeys': deletedSiteKeys,
+    if (deletedLiveKeys.isNotEmpty) 'deletedLiveKeys': deletedLiveKeys,
     if (addedSiteKeys.isNotEmpty) 'addedSiteKeys': addedSiteKeys,
     if (addedLiveKeys.isNotEmpty) 'addedLiveKeys': addedLiveKeys,
   };
@@ -697,6 +705,9 @@ class ConfigProfile {
     lastRefreshAt: DateTime.tryParse((j['lastRefreshAt'] ?? '').toString()),
     deletedSiteKeys:
         (j['deletedSiteKeys'] as List?)?.map((e) => e.toString()).toList() ??
+        const [],
+    deletedLiveKeys:
+        (j['deletedLiveKeys'] as List?)?.map((e) => e.toString()).toList() ??
         const [],
     addedSiteKeys:
         (j['addedSiteKeys'] as List?)?.map((e) => e.toString()).toList() ??

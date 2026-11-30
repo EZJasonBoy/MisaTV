@@ -22,8 +22,9 @@ class PyRuntimeProgress {
 
 /// TVBox .py 蜘蛛的 Python 运行时。
 ///
-/// - Windows：按需下载 python-3.11.6-embed-amd64.zip，并把 requests 等
-///   wheel 解压进 `Lib/site-packages`（embed 包 _pth 隔离由 runner.py 手动注入 sys.path）。
+/// - Windows：优先复制发布包内置的 Python 3.11 与 requests/lxml 等依赖；
+///   只有损坏包或旧版本安装才回落官方 embeddable 包与 PyPI wheel。
+///   embed 包 _pth 隔离由 runner.py 手动注入 sys.path。
 /// - Android：CPython 由 Chaquopy 随 APK 内置（Android 10+ 禁止执行应用数据目录
 ///   里下载的可执行文件，不能照搬 Windows 的 python.exe）。这里只负责把
 ///   runner.py / base/spider.py 落到私有目录，供进程内 `import runner` 使用。
@@ -209,10 +210,8 @@ class PyRuntime {
     final http = RuntimeFetch.newClient();
     AppLog.i('py', '开始安装 Python 运行时 $version → ${dir.path}');
     try {
-      if (!pythonExe.existsSync()) {
-        // 随包 Python（<exe>/runtime/python）优先，缺失才下载官方 embeddable 包。
-        BundledRuntime.seed('python', dir);
-      }
+      // 每次准备都补齐随包内容；旧安装目录即使已有 python.exe，也能离线补齐依赖。
+      BundledRuntime.seed('python', dir);
       if (!pythonExe.existsSync()) {
         await _installEmbed(dir, http);
       }
@@ -286,6 +285,11 @@ class PyRuntime {
     final sitePackages = Directory(p.join(dir.path, 'Lib', 'site-packages'));
     sitePackages.createSync(recursive: true);
     final marker = File(p.join(sitePackages.path, '.kniephos-libs-v2'));
+    if (marker.existsSync() &&
+        _wheels.every((wheel) => _wheelInstalled(sitePackages, wheel))) {
+      // Windows 发布包已带完整依赖与标记；本地复制后直接复用，不测速、不联网。
+      return;
+    }
     if (!marker.existsSync()) {
       // 没有标记视为不完整/来源不明 → 清空重装（自愈旧版本装错 wheel 的目录）
       try {

@@ -487,7 +487,7 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   void initState() {
     super.initState();
-    // 全屏切换用纯 Flutter 的缩放/淡入过渡（只走合成层，不再逐帧 Resize 窗口）。
+    // Windows 全屏切换只压黑暗入，不缩放视频；其他平台保留原缩放过渡。
     _fsAnim = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 260),
@@ -2364,7 +2364,7 @@ class _PlayerPageState extends State<PlayerPage>
     _fsToggling = true;
     final next = !_fullscreen;
     try {
-      // 先把过渡动画归零，窗口切换后的第一帧就从缩放/半透明状态开始，
+      // 先把过渡动画归零，窗口切换后的第一帧从黑场开始，
       // 不再出现「先满帧闪一下、再开始动画」的突兀感。
       setState(() {
         _fullscreen = next;
@@ -2377,12 +2377,15 @@ class _PlayerPageState extends State<PlayerPage>
       } else {
         await setWindowFullscreen(next);
       }
-      if (!mounted) return;
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted) return;
-      // 纯 Flutter 合成层动画：不触发逐帧窗口 resize，不会卡顿。
-      _fsAnim.forward();
+    } catch (e, s) {
+      AppLog.e('player', '切换全屏失败', e, s);
+      if (mounted) _toast('全屏切换未完成，请重试');
     } finally {
+      // 原生窗口调用失败也不能把淡入动画停在黑场；成功与失败都统一归位。
+      if (mounted) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (mounted) _fsAnim.forward();
+      }
       _fsToggling = false;
     }
   }
@@ -3092,21 +3095,24 @@ class _PlayerPageState extends State<PlayerPage>
       body: AnimatedBuilder(
         animation: _fsAnim,
         builder: (context, child) {
-          // 只做合成层的缩放 + 黑色压暗，不对整页做 Opacity/saveLayer，
+          // 只做合成层过渡，不对整页做 Opacity/saveLayer，
           // 4K 视频全屏时也不会掉帧。
           final t = Curves.easeOutCubic.transform(_fsAnim.value);
-          final scale = _fullscreen ? 1.045 - 0.045 * t : 0.955 + 0.045 * t;
-          // 窗口切换瞬间整屏压黑，视觉上只剩「从黑场淡入并归位」，
-          // 完全看不到系统窗口从小变大的硬跳。
           final dim = 1 - t;
+          // Windows 无边框窗口只压黑暗入，不缩放视频：原生切换成功、失败或
+          // 动画尚未完成时，视频都始终与 Flutter 客户区保持 1:1。其他平台
+          // 保留原有的缩放过渡。
+          final content = defaultTargetPlatform == TargetPlatform.windows
+              ? (child ?? const SizedBox.expand())
+              : Transform.scale(
+                  scale: _fullscreen ? 1.045 - 0.045 * t : 0.955 + 0.045 * t,
+                  alignment: Alignment.center,
+                  child: child,
+                );
           return Stack(
             fit: StackFit.expand,
             children: [
-              Transform.scale(
-                scale: scale,
-                alignment: Alignment.center,
-                child: child,
-              ),
+              content,
               if (dim > 0)
                 IgnorePointer(
                   child: ColoredBox(color: Colors.black.withValues(alpha: dim)),

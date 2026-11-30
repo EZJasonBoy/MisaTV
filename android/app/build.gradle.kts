@@ -125,6 +125,9 @@ android {
 
     packaging {
         jniLibs {
+            // Node 启动器必须由系统解压到 nativeLibraryDir 后执行；
+            // Android 10+ 不允许 exec 应用数据目录里的文件。
+            useLegacyPackaging = true
             // 双保险：Flutter 的 configureAbis 会在插件 apply 时把所有默认 ABI 加回来，
             // 这里按本次实际构建的 ABI 再把不用的目录排除一次。1.2.0 的 APK 因此
             // 多带了 armv7/x86_64 的 ffmpeg/mdk，约 25 MB。
@@ -223,6 +226,9 @@ kotlin {
 }
 
 dependencies {
+    // 更新 APK 通过 FileProvider 以 content:// 交给系统安装器。
+    implementation("androidx.core:core-ktx:1.13.1")
+
     // 核心库脱糖运行时（与 compileOptions.isCoreLibraryDesugaringEnabled 配套）。
     // hook-release.aar 的 AAR 元数据要求 nio flavor 且 >= 2.1.5，普通 flavor 会被拒。
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")

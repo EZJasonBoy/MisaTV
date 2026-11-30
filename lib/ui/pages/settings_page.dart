@@ -41,7 +41,6 @@ import '../../services/mpv_extension.dart';
 import '../../services/player/external_players.dart';
 import '../../services/py_runtime_service.dart';
 import '../../services/relay/local_relay.dart';
-import '../../services/runtime_extension.dart';
 import '../../state/app_state.dart';
 import '../widgets/drive_cookie_dialog.dart';
 import '../widgets/drive_web_login_dialog.dart';
@@ -78,12 +77,6 @@ class SettingsPage extends StatefulWidget {
 class SettingsPageState extends State<SettingsPage> {
   final ScrollController _scroll = ScrollController();
   final GlobalKey<_SectionState> _playSectionKey = GlobalKey<_SectionState>();
-  final GlobalKey<_JvmRuntimeTileState> _jvmTileKey =
-      GlobalKey<_JvmRuntimeTileState>();
-  final GlobalKey<_ArmBridgeTileState> _guardTileKey =
-      GlobalKey<_ArmBridgeTileState>();
-  final GlobalKey<_PythonRuntimeTileState> _pythonTileKey =
-      GlobalKey<_PythonRuntimeTileState>();
 
   /// 当前父分类（分页）。原有分类都挂在下面四个父分类里。
   int _pageIndex = 0;
@@ -221,40 +214,6 @@ class SettingsPageState extends State<SettingsPage> {
     messenger.showSnackBar(
       SnackBar(content: Text(path == null ? '已取消导出' : '审计报告已保存：$path')),
     );
-  }
-
-  /// 展开「播放」并滚动到对应扩展卡片，然后开始下载。
-  Future<void> revealRuntime(RuntimeExtension kind) async {
-    if (_pageIndex != _playPage) {
-      _selectPage(_playPage);
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted) return;
-    }
-    _playSectionKey.currentState?.expand();
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
-    final target = switch (kind) {
-      RuntimeExtension.jvm => _jvmTileKey.currentContext,
-      RuntimeExtension.guard => _guardTileKey.currentContext,
-      RuntimeExtension.python => _pythonTileKey.currentContext,
-    };
-    if (target != null && target.mounted) {
-      await Scrollable.ensureVisible(
-        target,
-        alignment: 0.08,
-        duration: const Duration(milliseconds: 320),
-        curve: Curves.easeOutCubic,
-      );
-    }
-    if (!mounted) return;
-    switch (kind) {
-      case RuntimeExtension.jvm:
-        await _jvmTileKey.currentState?.startInstall();
-      case RuntimeExtension.guard:
-        await _guardTileKey.currentState?.startInstall();
-      case RuntimeExtension.python:
-        await _pythonTileKey.currentState?.startInstall();
-    }
   }
 
   /// 网盘登录/凭据集中弹窗：设置页只保留入口，避免主页区块被 Cookie 配置挤满。
@@ -423,7 +382,11 @@ class SettingsPageState extends State<SettingsPage> {
                                         Icons.file_open_outlined,
                                         size: 17,
                                       ),
-                                      label: const Text('本地 JSON'),
+                                      label: Text(
+                                        _androidSettingsUi
+                                            ? '本地配置目录'
+                                            : '本地 JSON',
+                                      ),
                                     ),
                                     TextButton.icon(
                                       onPressed: () =>
@@ -1865,13 +1828,13 @@ class SettingsPageState extends State<SettingsPage> {
                       initiallyExpanded: false,
                       trailing: Text(
                         isWindows
-                            ? 'MPV / Python / JVM / 加固壳 / 字体'
+                            ? 'MPV / 字体可选 · Python / JVM / 加固壳已内置'
                             : 'Python（内置）',
                         style: theme.textTheme.labelSmall,
                       ),
                       summary: Text(
                         isWindows
-                            ? '第三方播放器、蜘蛛运行时、加固壳与标题字体按需下载'
+                            ? 'Python / JVM / 加固壳随包内置；MPV 与标题字体仍可按需下载'
                             : 'Python 3.12 随 APK 内置，PY 蜘蛛源可直接使用',
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: theme.colorScheme.onSurface.withValues(
@@ -1885,12 +1848,12 @@ class SettingsPageState extends State<SettingsPage> {
                             const _MpvExtensionTile(),
                             const Divider(height: 24),
                           ],
-                          _PythonRuntimeTile(key: _pythonTileKey),
+                          _PythonRuntimeTile(),
                           if (isWindows) ...[
                             const Divider(height: 24),
-                            _JvmRuntimeTile(key: _jvmTileKey),
+                            _JvmRuntimeTile(),
                             const Divider(height: 24),
-                            _ArmBridgeTile(key: _guardTileKey),
+                            _ArmBridgeTile(),
                             const Divider(height: 24),
                             AnimatedBuilder(
                               animation: HeroFontService.instance,

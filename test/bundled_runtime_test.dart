@@ -55,14 +55,28 @@ void main() {
       );
     });
 
-    test('目标已存在文件时不覆盖、直接返回 true', () {
-      makeBundled('jre', {'bin/java.exe': 'new'});
+    test('目标已存在时保留已有文件并补齐缺失文件', () {
+      makeBundled('jre', {
+        'bin/java.exe': 'bundled-java',
+        'legal/java.base/LICENSE': 'GPL',
+      });
       final target = Directory(p.join(tmp.path, 'out', 'jre'));
       target.createSync(recursive: true);
+      File(p.join(target.path, 'bin', 'java.exe'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('existing-java');
       File(p.join(target.path, 'keep.txt')).writeAsStringSync('mine');
       expect(BundledRuntime.seed('jre', target, exeDir: tmp.path), isTrue);
       expect(File(p.join(target.path, 'keep.txt')).existsSync(), isTrue);
-      expect(File(p.join(target.path, 'bin/java.exe')).existsSync(), isFalse);
+      expect(
+        File(p.join(target.path, 'bin', 'java.exe')).readAsStringSync(),
+        'existing-java',
+      );
+      expect(
+        File(p.join(target.path, 'legal', 'java.base', 'LICENSE'))
+            .readAsStringSync(),
+        'GPL',
+      );
     });
 
     test('随包缺失时 seed 返回 false（调用方回落到下载）', () {

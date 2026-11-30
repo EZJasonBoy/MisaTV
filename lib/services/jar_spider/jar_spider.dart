@@ -2421,7 +2421,7 @@ class JarSpiderService {
       return raw.path;
     }
     final java = await runtime.javaExecutable();
-    if (java.isEmpty) throw SourceException('缺少 JVM 运行时，请先在设置里下载');
+    if (java.isEmpty) throw SourceException('缺少 JVM 运行时，请重新安装应用后重试');
     final jvmDir = (await runtime.directory()).path;
     final d2jJars = Directory(p.join(jvmDir, 'd2j'))
         .listSync()
@@ -2857,7 +2857,7 @@ class JarSpiderService {
   ///
   /// 补丁类来自首次 unidbg 解包时 `NativeBridgeMain.patchRuntimeJar` 写在
   /// `<cache>/native/runtime_dex/<payload>.patched` 的产物（native → 载荷桥、
-  /// System.load → bridgeLoad）。没有它（或尚未下载加固壳支持）→ 返回 null，调用方
+  /// System.load → bridgeLoad）。没有它（或加固壳支持尚未准备好）→ 返回 null，调用方
   /// 按原 payload 运行（普通源不受影响）。
   Future<File?> _payloadShim(
     String payloadPath, {
@@ -3461,7 +3461,7 @@ class JarSpiderService {
       }
     }
     final java = await runtime.javaExecutable();
-    if (java.isEmpty) throw SourceException('JVM 运行时缺少 java.exe，请在设置中重新安装');
+    if (java.isEmpty) throw SourceException('JVM 运行时缺少 java.exe，请重新安装应用后重试');
     final jvmDir = (await runtime.directory()).path;
     await runtime.ensureShims();
     await _syncCreds(site);
@@ -3476,7 +3476,7 @@ class JarSpiderService {
     final realShim = hasSo ? await _realShellShim(raw, className) : null;
 
     // 加固壳且没有缓存 payload/内置真实实现：先确认 ARM 桥已安装，避免先花几分钟
-    // dex2jar 转换、最后才提示「需要下载加固壳支持」。
+    // dex2jar 转换、最后才提示「加固壳支持不可用」。
     if (hasSo && realShim == null) {
       final payloads = await _payloadCandidates(
         key,
@@ -3873,7 +3873,7 @@ class JarSpiderService {
       await _ensureNativeDirs();
       final bridge = await runtime.ensureBridgeJar();
       final uniJars = await ArmBridgeRuntime.instance.jarPaths();
-      if (uniJars.isEmpty) throw SourceException('加固壳支持不完整，请在设置中重新下载');
+      if (uniJars.isEmpty) throw SourceException('加固壳支持不完整，请重新安装应用后重试');
       final startedAt = DateTime.now().millisecondsSinceEpoch;
       final nativeProps = [
         '-Dtvbox.native.backend=dynarmic',
@@ -4849,19 +4849,19 @@ class JarSpiderService {
       }
       final armReady = await ArmBridgeRuntime.instance.installed();
       return armReady
-          ? '加固壳的原生库没有装载成功（可重试一次；仍失败请在设置 → 播放中重新安装加固壳支持）'
-          : '该源需要加固壳支持（设置 → 播放 → 加固壳支持），下载完成后重试';
+          ? '加固壳的原生库没有装载成功（可重试一次；仍失败请重新安装应用）'
+          : '加固壳支持不完整，首次调用会自动准备；若持续失败请重新安装应用';
     }
     if (text.contains('DexNative') || text.contains('BaseSpiderGuard')) {
       final armReady = await ArmBridgeRuntime.instance.installed();
       return armReady
           ? '加固壳解包失败（DexNative / BaseSpiderGuard），请重试或查看设置中的加固壳支持'
-          : '该源是加固壳，需要先下载「加固壳支持」（设置 → 播放 → 加固壳支持）';
+          : '加固壳支持不完整，首次调用会自动准备；若持续失败请重新安装应用';
     }
     final noClass = RegExp(r'NoClassDefFoundError: ([^\s]+)').firstMatch(text);
     if (noClass != null &&
         noClass.group(1)!.startsWith('com/github/catvod/spider/')) {
-      return '该源需要加固壳支持（${noClass.group(1)}），请在设置 → 播放中下载';
+      return '加固壳支持不完整（${noClass.group(1)}），首次调用会自动准备；若持续失败请重新安装应用';
     }
     final missing = RegExp(r'Could not find or load main class (\S+)')
         .firstMatch(text);

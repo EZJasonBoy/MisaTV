@@ -22,12 +22,10 @@ class JvmProgress {
   final double? value;
 }
 
-/// 按需安装的 JVM 运行时（JAR / DEX 蜘蛛源依赖）。
+/// Windows 发布包内置的 JVM 运行时（JAR / DEX 蜘蛛源依赖）。
 ///
-/// 只从公开镜像分件取件，应用不内置大文件：
-///   · JRE 17（Adoptium，清华镜像，华为云兜底）
-///   · dex2jar 2.4（GitHub Release，走加速站）
-///   · okhttp / okio / gson / jsoup / json / slf4j / bcprov / sqlite-jdbc（Maven 阿里云）
+/// 随包包含 JRE 17、dex2jar 2.4 与 Maven 宿主库；首次使用复制到用户目录。
+/// 下载逻辑只保留给损坏包或旧版本安装，正常发布包不会访问网络。
 /// Android 兼容层（stubs / shims，约 300 KB）随应用内置。
 ///
 /// JRE 必须是 17：内置 stubs 与 SpiderRunner 的 class 文件版本为 61（Java 17）。
@@ -44,6 +42,19 @@ class JvmRuntime {
   /// 桌面端的「JRE 17 + dex2jar」。只有桌面端才要求 JRE + dex2jar 已安装。
   static Future<bool> jarSpiderReady() async {
     if (Platform.isAndroid) return true;
+    if (Platform.isWindows) {
+      final jre = BundledRuntime.locate('jre');
+      final d2j = BundledRuntime.locate('d2j');
+      final libs = BundledRuntime.locate('libs');
+      if (jre != null &&
+          File(p.join(jre.path, 'bin', 'java.exe')).existsSync() &&
+          d2j != null &&
+          File(p.join(d2j.path, 'dex-tools-v2.4.jar')).existsSync() &&
+          libs != null) {
+        // 发布包已带齐运行时；允许 JAR 源先通过可用性筛选，首次调用时再复制。
+        return true;
+      }
+    }
     return instance.installed();
   }
 
@@ -260,16 +271,12 @@ class JvmRuntime {
     try {
       // 先试随包运行时（<exe>/runtime/*），命中就只是本地复制，不再下载。
       // 缺失时仍走原来的下载逻辑，保证旧包/第三方打包也能用。
-      _setProgress('解包随包运行时…', 0.03);
-      if (!File(p.join(dir.path, 'jre', 'bin', 'java.exe')).existsSync()) {
-        BundledRuntime.seed('jre', Directory(p.join(dir.path, 'jre')));
-      }
+      _setProgress('准备随包运行时…', 0.03);
+      BundledRuntime.seed('jre', Directory(p.join(dir.path, 'jre')));
       if (!File(p.join(dir.path, 'jre', 'bin', 'java.exe')).existsSync()) {
         await _installJre(dir, http);
       }
-      if (!File(p.join(dir.path, 'd2j', 'dex-tools-v2.4.jar')).existsSync()) {
-        BundledRuntime.seed('d2j', Directory(p.join(dir.path, 'd2j')));
-      }
+      BundledRuntime.seed('d2j', Directory(p.join(dir.path, 'd2j')));
       if (!File(p.join(dir.path, 'd2j', 'dex-tools-v2.4.jar')).existsSync()) {
         await _installDexTools(dir, http);
       }
@@ -415,14 +422,22 @@ class JvmRuntime {
   Future<void> _installLibs(Directory dir, HttpClient http) async {
     final target = Directory(p.join(dir.path, 'libs'));
     target.createSync(recursive: true);
-    // Maven 镜像测速一次，后面 9 个依赖都按「快 → 慢」顺序回退。
+    final missing = [
+      for (final rel in _libPaths)
+        if (!File(p.join(target.path, rel.split('/').last)).existsSync() ||
+            File(p.join(target.path, rel.split('/').last)).lengthSync() <= 1024)
+          rel,
+    ];
+    // 正常发布包的 9 个宿主库已全部随包复制，直接跳过测速和网络。
+    if (missing.isEmpty) return;
+    // Maven 镜像测速一次，后面缺失的依赖都按「快 → 慢」顺序回退。
     final bases = await _rankedBases(_libPaths.first, '测速选择最快的依赖库镜像…', 0.73);
     var index = 0;
     for (final rel in _libPaths) {
       index++;
+      if (!missing.contains(rel)) continue;
       final name = rel.split('/').last;
       final file = File(p.join(target.path, name));
-      if (file.existsSync() && file.lengthSync() > 1024) continue;
       // 段内按字节推进，避免 large jar（bcprov 8 MB）期间百分比静止。
       final base = 0.74 + 0.22 * (index - 1) / _libPaths.length;
       final span = 0.22 / _libPaths.length;

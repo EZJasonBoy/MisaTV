@@ -30,7 +30,7 @@ class _SearchPageState extends State<SearchPage> {
   bool _searching = false;
   String _keyword = '';
 
-  /// 非 null 时只显示该源的结果；null 表示显示全部（跨源去重后的合并结果）。
+  /// 非 null 时只显示该源的结果；null 表示显示各源原始结果的汇总。
   String? _filterSourceKey;
 
   /// 输入 `关键词@` 后选定的「置顶源」：后续搜索只查它。
@@ -519,6 +519,7 @@ class _SearchPageState extends State<SearchPage> {
         items.where((item) => !filter.blocksVod(item)).toList();
     return SearchProgress(
       items: keep(progress.items),
+      allItems: keep(progress.aggregatedItems),
       perSource: progress.perSource,
       done: progress.done,
       total: progress.total,
@@ -552,7 +553,8 @@ class _SearchPageState extends State<SearchPage> {
         : _filterProgress(app, rawProgress);
     final hiddenCount = rawProgress == null
         ? 0
-        : rawProgress.items.length - (progress?.items.length ?? 0);
+        : rawProgress.aggregatedItems.length -
+              (progress?.aggregatedItems.length ?? 0);
     final searchSites = _searchableSites(app);
     final pinnedSite = _pinnedSite(searchSites);
     SearchPerSource? selectedSource;
@@ -567,7 +569,7 @@ class _SearchPageState extends State<SearchPage> {
     final visibleItems = progress == null
         ? const <VodItem>[]
         : _filterSourceKey == null
-        ? progress.items
+        ? progress.aggregatedItems
         : (progress.sourceItems[_filterSourceKey] ?? const <VodItem>[]);
 
     return LayoutBuilder(
@@ -935,7 +937,7 @@ class _ProgressPanel extends StatelessWidget {
       }
     }
     final visibleCount = selectedKey == null
-        ? progress.items.length
+        ? progress.aggregatedItems.length
         : (progress.sourceItems[selectedKey]?.length ?? 0);
     final filterLabel = selectedKey == null
         ? ''
@@ -1000,7 +1002,7 @@ class _ProgressPanel extends StatelessWidget {
               children: [
                 if (hitSources.length > 1)
                   _SourceChip(
-                    label: '全部 ${progress.items.length}',
+                    label: '全部 ${progress.aggregatedItems.length}',
                     selected: selectedKey == null,
                     onTap: () => onSelect(null),
                   ),

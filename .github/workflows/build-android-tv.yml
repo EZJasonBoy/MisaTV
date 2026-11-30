@@ -179,7 +179,8 @@ jobs:
         # 断言裁剪生效：安卓端不需要这些，打进去就是浪费。
         run: |
           apk=build/app/outputs/flutter-apk/app-tv-release.apk
-          bad=$(unzip -l "$apk" | awk '{print $4}' | grep -E '^assets/(jvm|aria2)/' || true)
+          # Flutter 把资源放在 assets/flutter_assets/assets/ 下；不能只匹配 APK 根部的 assets/。
+          bad=$(unzip -Z1 "$apk" | grep -E '(^|/)assets/(jvm|aria2)/' || true)
           if [ -n "$bad" ]; then
             echo "$bad"
             echo "::error::APK 里仍有 assets/jvm 或 assets/aria2"

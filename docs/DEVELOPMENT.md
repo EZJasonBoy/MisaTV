@@ -261,14 +261,14 @@ JVM 里的 jar 蜘蛛（自带 OkHttp）与 JS 蜘蛛的 curl 子进程——这
 | 类型 | 实现要点 |
 | --- | --- |
 | `.js` | QuickJS 在独立 isolate 执行，`req()` 由 curl 子进程提供同步语义；脚本落盘缓存 6 小时，断网回退旧缓存。超时**不能**用 `Isolate.immediate` 强杀（会把原生 runtime 拆掉，之后 native 代码访问已释放内存 → `quickjs_c_bridge.dll` 里 c0000409 闪退），要用 `beforeNextEvent` 等当前原生调用回到事件循环后再终止 |
-| `.py` | Windows：首次使用按需下载 Python 3.11 嵌入式运行时，`assets/python_runner/runner.py` 是桥；Android：Chaquopy 内置 CPython 3.12，进程内跑同一份 runner（见下） |
+| `.py` | Windows：发布包内置 Python 3.11 与 requests/lxml 等依赖，首次使用复制到用户目录，`assets/python_runner/runner.py` 是桥；Android：Chaquopy 内置 CPython 3.12，进程内跑同一份 runner（见下） |
 | `jar` / DEX | 下载 jar → 若含 `classes.dex` 用 dex2jar 转换 → 反射调用 `stubs.jar` 里的 `SpiderRunner`；dex2jar 对 R8「去掉构造器」的 `NEW` 误译由 `DexJarRepair` 修正 |
 | 加固壳 | 首次用 unidbg ARM 桥解包，缓存到 `jvm_cache/payloads/<jar>/`；之后用 shell-shim（纯 Java 影子 `DexNative`）加载缓存，不再启动模拟器 |
 
 ### Android 的 Python 运行时（Chaquopy）
 
 Android 10（API 29）起，targetSdk ≥ 29 的应用不能 `exec()` 应用数据目录里的文件
-（Termux 为此长期停在 targetSdk 28），所以 Windows 的「下载 python.exe 再
+（Termux 为此长期停在 targetSdk 28），所以 Windows 的「复制内置 python.exe 再
 `Process.run`」在 Android 上必然失败。Android 端改为 Chaquopy：
 
 - CPython 3.12 与 pip 依赖在构建期打进 APK（`android/app/build.gradle.kts` 的
@@ -331,10 +331,14 @@ jar 系蜘蛛**不读 `ext` 里的网盘凭据**，必须由应用主动落盘�
 
 启动后 `UpdateGate` 会请求 GitHub 的 `/releases/latest`，只有远端版本高于
 `kAppVersion`（`lib/core/app_version.dart`，与 `pubspec.yaml` 的 `version` 保持一致，
-有测试守护）才弹窗，三个按钮分别是【下载】（打开 release 里的 Windows zip 资产，
-没有资产就打开 release 页面）、【网盘下载】（123 云盘固定地址）、【稍后提醒】
-（什么都不持久化，所以下次启动还会再弹）。仓库没有 release 时会退回 release 列表、
-再退回 tag，且只认版本形状的 tag（`v0.9.1`）。
+有测试守护）才弹窗，三个按钮分别是【下载】（按当前平台精确挑选 Release 资产：安卓全功能版
+选 `MisaTV-android-arm64.apk`，TV 版选 `MisaTV-TV-arm64.apk`，Windows 选
+`MisaTV-windows-x64.zip`，macOS 选 `MisaTV-macos-arm64.zip`；Linux 仅选择明确标注
+Linux 的资产。没有匹配资产就打开发布页，绝不回退下载其他平台的包）、【网盘下载】
+（123 云盘固定地址）、【稍后提醒】（什么都不持久化，所以下次启动还会再弹）。安卓下载完成后
+按钮变为【安装更新】，通过 `FileProvider` 调起系统安装器；首次安装未知来源应用时会先打开
+系统授权页。
+仓库没有 release 时会退回 release 列表、再退回 tag，且只认版本形状的 tag（`v0.9.1`）。
 
 要真正触发提示：在 GitHub 上发布一个 tag 高于当前版本的 release（例如 `v0.9.1`）
 并填好更新说明即可。调试弹窗可以用
@@ -359,7 +363,7 @@ Flutter 3.47 在 Windows 默认走 Impeller OpenGLESSDF 后端，本项目的圆
 | 变体 | 命令 | applicationId | 界面 |
 | --- | --- | --- | --- |
 | 全功能 | `flutter build apk --release --target-platform android-arm64` | `com.kniephos.kniephos` | 沉浸 + 常规 |
-| TV 精简 | 同上追加 `--dart-define=MISA_TV=true` | `com.kniephos.kniephos.tv` | **只有沉浸** |
+| TV 精简 | `flutter build apk --release --flavor tv --target lib/main_tv.dart --target-platform android-arm64 --dart-define=MISA_TV=true` | `com.kniephos.kniephos.tv` | **只有沉浸** |
 
 两个包**独立 applicationId**，可并存安装；签名用同一个 keystore（以后要合并
 包名也不会出现签名冲突）。
@@ -398,7 +402,8 @@ WebDAV、弹幕、设备流转。
 
 ```bash
 # 本地
-flutter build apk --release --target-platform android-arm64 --dart-define=MISA_TV=true
+flutter build apk --release --flavor tv --target lib/main_tv.dart \
+  --target-platform android-arm64 --dart-define=MISA_TV=true
 
 # CI
 .github/workflows/build-android-tv.yml（手动触发或发布 release 时自动出包）
@@ -451,7 +456,10 @@ versionCode，并校验 ABI、SHA-256 与签名。
 
 GitHub 资产统一走 `https://gh-proxy.com/`（`ghProxyUrl` / `ghProxyCandidates`），
 直连只作最后兜底；非 GitHub 镜像（华为云 / 清华 / PyPI / Maven）保持原样。
-覆盖 MPV 整合包、JRE / dex2jar、沉浸标题字体、GitHub API 更新检查与更新包下载。
+覆盖 MPV 整合包、沉浸标题字体、GitHub API 更新检查与更新包下载。
+Windows 发布包的 JRE / dex2jar / Maven 宿主库 / Python 依赖 / unidbg 均由
+`tool/prepare_windows_runtimes.ps1` 在构建期放入 `runtime/`；应用首次使用只做本地复制，
+不测速、不联网。下载逻辑仅保留给损坏包或旧版本安装。
 
 Yaozhi MPV：设置项初始化时静默请求 latest release，只有已安装且远端数字版本更高
 时才显示「更新」按钮；不弹窗、不强制、不在启动时提醒。更新先下载/解压到
@@ -584,7 +592,7 @@ OkHttp、JS 蜘蛛的 `req()` 走 curl 子进程，这两条路径看不到。
 
 `lib/services/jar_spider/warmup_plan.dart` + `JarSpiderService.warmUpSite`。
 
-JAR 源的**首次**调用要下载 JRE、做 jar→dex 转换、起 JVM、蜘蛛 `init()` 解挑战，
+JAR 源的**首次**调用要复制随包 JRE、做 jar→dex 转换、起 JVM、蜘蛛 `init()` 解挑战，
 几十秒起步。用户点搜索才开始，第一批结果注定慢——这是「第一次搜索特别慢」的
 主因，耗时档案（见上节）也救不了，因为那时还没有档案。
 
@@ -594,7 +602,7 @@ JAR 源的**首次**调用要下载 JRE、做 jar→dex 转换、起 JVM、蜘�
 - **只预热参与搜索的源**：用户关掉的源不该占启动开销；
 - **按实测耗时升序**：先预热快的，收益最直接；
 - **串行**：同时拉多只 JVM 会互相抢 CPU 与磁盘，反而更慢；
-- **`runtimeReady == false` 时整段跳过**：不静默下载几十 MB 运行时。
+- **`runtimeReady == false` 时整段跳过**：不静默复制或下载几十 MB 运行时。
 
 `warmUpSite` 的三个契约：绝不抛错（失败让真正搜索时重试）、不写健康度（不代表
 用户可见的失败）、按 `key+jar+api` 幂等（同一源只预热一次，失败会解绑以便重试）。
@@ -608,8 +616,8 @@ JAR 源的**首次**调用要下载 JRE、做 jar→dex 转换、起 JVM、蜘�
 
 | 类别 | 典型原因 | 提示方向 |
 | --- | --- | --- |
-| `runtimeMissing` | 没装 JRE / Python / 加固壳支持 | 去设置安装（装了却报缺失 → 提示重装） |
-| `runtimeInstalling` | 运行时正在下载 | 等完成即可 |
+| `runtimeMissing` | 随包 JRE / Python / 加固壳支持不可用或损坏 | 重新安装应用恢复随包组件 |
+| `runtimeInstalling` | 正在复制 / 准备随包运行时 | 等完成即可 |
 | `sourceBroken` | HTTP 4xx/5xx、脚本语法错、蜘蛛抛错 | 换源 |
 | `network` | 超时、连接失败、证书 | 检查网络与代理 |
 | `needsExt` | 站点缺 ext | 补 ext |

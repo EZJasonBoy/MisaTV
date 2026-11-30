@@ -67,6 +67,8 @@ flutter:
   assets:
     - assets/images/
     - assets/js_lib/
+    - assets/node_runner/
+    - assets/node_runtime/
     - assets/python_runner/
     - assets/python_runner/base/
     - assets/jvm/

@@ -7,7 +7,6 @@ import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../core/platform/window_service.dart';
 import '../../core/theme/app_theme.dart';
-import '../../services/runtime_extension.dart';
 import '../pages/favorites_page.dart';
 import '../pages/history_page.dart';
 import '../pages/home_page.dart';
@@ -84,22 +83,13 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
   ];
 
   @override
-  void initState() {
-    super.initState();
-    RuntimeInstallPrompt.instance.onReveal = _revealRuntimeInstall;
-  }
-
-  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    RuntimeInstallPrompt.instance.hostContext = context;
     _syncNavAutoHide(AppScope.of(context).navBarAutoHide);
   }
 
   @override
   void dispose() {
-    RuntimeInstallPrompt.instance.onReveal = null;
-    RuntimeInstallPrompt.instance.hostContext = null;
     _navHideTimer?.cancel();
     _navSlide.dispose();
     _indicator.dispose();
@@ -155,17 +145,6 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
     } else {
       _scheduleNavHide();
     }
-  }
-
-  /// 扩展下载确认后：回到主界面 → 切到设置 → 展开「播放」并滚动到对应卡片，
-  /// 由设置页卡片自己开始安装。
-  Future<void> _revealRuntimeInstall(RuntimeExtension kind) async {
-    if (!mounted) return;
-    Navigator.of(context).popUntil((route) => route.isFirst);
-    _select(5);
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
-    await _settingsKey.currentState?.revealRuntime(kind);
   }
 
   void _select(int index) {

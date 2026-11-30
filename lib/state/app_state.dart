@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
+import '../core/app_version.dart';
 import '../core/logging/app_log.dart';
 import '../core/logging/log_redact.dart';
 import '../core/net/app_http.dart';
@@ -37,6 +38,7 @@ import '../services/artwork/artwork_service.dart';
 import '../services/jvm/jvm_runtime.dart';
 import '../services/jar_spider/spider_failure.dart';
 import '../services/jar_spider/warmup_plan.dart';
+import '../services/js_spider/node_cat_vod.dart';
 import '../services/lan/flow_payload.dart';
 import '../services/lan/lan_discovery.dart';
 import '../services/lan/lan_server.dart';
@@ -569,6 +571,25 @@ class AppState extends ChangeNotifier {
 
   String liveKeyOf(LiveBean bean) => '${bean.name}|${bean.url}';
 
+  /// 原始 JSON 条目的直播 key；与 ConfigParser 一样，url 为空时回落到 api。
+  static String rawLiveKeyOf(Object? item, [int index = 0]) {
+    if (item is! Map) return '';
+    final rawUrl = (item['url'] ?? '').toString();
+    final url = rawUrl.trim().isNotEmpty
+        ? rawUrl
+        : (item['api'] ?? '').toString();
+    final rawName = (item['name'] ?? '').toString();
+    final name = rawName.trim().isEmpty ? '线路${index + 1}' : rawName;
+    return '$name|$url';
+  }
+
+  static int _rawLiveIndex(List<dynamic> lives, String key) {
+    for (var i = 0; i < lives.length; i++) {
+      if (rawLiveKeyOf(lives[i], i) == key) return i;
+    }
+    return -1;
+  }
+
   /// 当前直播源的下标：没设置或配置里已不存在时回落到第一条。
   int get activeLiveIndex {
     final list = lives;
@@ -593,56 +614,67 @@ class AppState extends ChangeNotifier {
   Future<bool> updateLiveSource(int index, LiveBean bean) async {
     final list = lives;
     if (index < 0 || index >= list.length) return false;
-    final wasActive = activeLiveKey == liveKeyOf(list[index]);
+    final oldKey = liveKeyOf(list[index]);
+    final newKey = liveKeyOf(bean);
+    final wasActive = activeLiveKey == oldKey;
     if (index >= _subscriptionLiveCount) {
       final localIndex = index - _subscriptionLiveCount;
       if (localIndex < 0 || localIndex >= localLives.length) return false;
       localLives[localIndex] = bean;
       await store.saveLocalLives(localLives);
       if (wasActive) {
-        activeLiveKey = liveKeyOf(bean);
+        activeLiveKey = newKey;
         await store.setActiveLiveKey(activeLiveKey);
       }
       notifyListeners();
       return true;
     }
-    final ok = await _editRawLives((rawLives) {
-      if (index >= rawLives.length) return;
-      final old = rawLives[index];
-      final entry = old is Map
-          ? Map<String, dynamic>.from(old)
-          : <String, dynamic>{};
-      entry['name'] = bean.name;
-      final type = bean.type.trim();
-      entry['type'] = int.tryParse(type) ?? (type.isEmpty ? 0 : type);
-      // 有的源只写 `api` 不写 `url`：沿用原字段，避免凭空多出一个 url。
-      final hasUrl = (entry['url'] ?? '').toString().trim().isNotEmpty;
-      if (hasUrl || entry['api'] == null) {
-        entry['url'] = bean.url;
-      } else {
-        entry['api'] = bean.url;
-      }
-      if (bean.epg.trim().isEmpty) {
-        entry.remove('epg');
-      } else {
-        entry['epg'] = bean.epg.trim();
-      }
-      if (bean.timeZone.trim().isEmpty) {
-        entry.remove('timeZone');
-      } else {
-        entry['timeZone'] = bean.timeZone.trim();
-      }
-      // 自定义 UA：留空就删掉该字段，让加载时回落到自动探测
-      // （已知服务用其指定 UA，其余用 okhttp/3.12.0）。
-      if (bean.ua.trim().isEmpty) {
-        entry.remove('ua');
-      } else {
-        entry['ua'] = bean.ua.trim();
-      }
-      rawLives[index] = entry;
-    });
+    final profile = activeLiveProfile;
+    final ok = await _editRawLives(
+      (rawLives) {
+        final rawIndex = _rawLiveIndex(rawLives, oldKey);
+        if (rawIndex < 0) return;
+        final old = rawLives[rawIndex];
+        final entry = old is Map
+            ? Map<String, dynamic>.from(old)
+            : <String, dynamic>{};
+        entry['name'] = bean.name;
+        final type = bean.type.trim();
+        entry['type'] = int.tryParse(type) ?? (type.isEmpty ? 0 : type);
+        // 有的源只写 `api` 不写 `url`：沿用原字段，避免凭空多出一个 url。
+        final hasUrl = (entry['url'] ?? '').toString().trim().isNotEmpty;
+        if (hasUrl || entry['api'] == null) {
+          entry['url'] = bean.url;
+        } else {
+          entry['api'] = bean.url;
+        }
+        if (bean.epg.trim().isEmpty) {
+          entry.remove('epg');
+        } else {
+          entry['epg'] = bean.epg.trim();
+        }
+        if (bean.timeZone.trim().isEmpty) {
+          entry.remove('timeZone');
+        } else {
+          entry['timeZone'] = bean.timeZone.trim();
+        }
+        // 自定义 UA：留空就删掉该字段，让加载时回落到自动探测
+        // （已知服务用其指定 UA，其余用 okhttp/3.12.0）。
+        if (bean.ua.trim().isEmpty) {
+          entry.remove('ua');
+        } else {
+          entry['ua'] = bean.ua.trim();
+        }
+        rawLives[rawIndex] = entry;
+      },
+      markRestored: {newKey},
+      removeAdded: {oldKey},
+      markAdded: profile?.addedLiveKeys.contains(oldKey) == true
+          ? {newKey}
+          : const {},
+    );
     if (ok && wasActive) {
-      activeLiveKey = liveKeyOf(bean);
+      activeLiveKey = newKey;
       await store.setActiveLiveKey(activeLiveKey);
       notifyListeners();
     }
@@ -650,6 +682,8 @@ class AppState extends ChangeNotifier {
   }
 
   /// 删除一条直播源；删掉的正好是当前线路时回落到第一条。
+  ///
+  /// 订阅线路同时写入 tombstone，刷新订阅时不会重新出现。
   Future<bool> removeLiveSource(int index) async {
     final list = lives;
     if (index < 0 || index >= list.length) return false;
@@ -665,9 +699,16 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return true;
     }
-    return _editRawLives((rawLives) {
-      if (index >= 0 && index < rawLives.length) rawLives.removeAt(index);
-    });
+    final key = liveKeyOf(list[index]);
+    final removed = await _editRawLives((rawLives) {
+      for (var i = rawLives.length - 1; i >= 0; i--) {
+        if (rawLiveKeyOf(rawLives[i], i) == key) rawLives.removeAt(i);
+      }
+    }, markDeleted: {key});
+    if (removed) return true;
+    final profile = activeLiveProfile;
+    if (profile == null) return false;
+    return _removeLiveByTombstone(profile, key);
   }
 
   /// 新增一条本地直播线路（已复制到应用数据目录）。
@@ -684,14 +725,39 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 非标准订阅（无法改写原文）也能删直播：只记墓碑并从可见配置里过滤。
+  Future<bool> _removeLiveByTombstone(ConfigProfile profile, String key) async {
+    final SiteConfig parsed;
+    try {
+      parsed = ConfigParser.parse(
+        profile.rawJson,
+        baseUrl: profile.resolveBaseUrl,
+        jarReady: jarReady,
+      ).config;
+    } catch (_) {
+      return false;
+    }
+    if (!parsed.lives.any((live) => liveKeyOf(live) == key)) return false;
+    return _commitLiveConfig(
+      profile,
+      rawJson: profile.rawJson,
+      config: parsed,
+      markDeleted: {key},
+    );
+  }
+
   /// 在当前配置的 rawJson 里改 `lives`，重新解析后落盘。
   ///
   /// 只有 JSON 订阅能这样改；解析失败或没有 `lives` / `live` 数组时返回 false。
   /// 两个字段名都要认：有的订阅只写 `live`，[addLivesToProfile] 也是同一套判断，
   /// 否则会出现「加得进去、却删不掉 / 改不了」的割裂。
   Future<bool> _editRawLives(
-    void Function(List<dynamic> rawLives) mutate,
-  ) async {
+    void Function(List<dynamic> rawLives) mutate, {
+    Set<String> markDeleted = const {},
+    Set<String> markRestored = const {},
+    Set<String> markAdded = const {},
+    Set<String> removeAdded = const {},
+  }) async {
     final profile = activeLiveProfile;
     if (profile == null) return false;
     final Map<String, dynamic> root;
@@ -714,7 +780,35 @@ class AppState extends ChangeNotifier {
       rawJson,
       baseUrl: profile.resolveBaseUrl,
       jarReady: jarReady,
+    ).config;
+    return _commitLiveConfig(
+      profile,
+      rawJson: rawJson,
+      config: parsed,
+      markDeleted: markDeleted,
+      markRestored: markRestored,
+      markAdded: markAdded,
+      removeAdded: removeAdded,
     );
+  }
+
+  /// 统一提交直播档案变更，确保删除墓碑和本地线路标记不会在重建档案时丢失。
+  Future<bool> _commitLiveConfig(
+    ConfigProfile profile, {
+    required String rawJson,
+    required SiteConfig config,
+    Set<String> markDeleted = const {},
+    Set<String> markRestored = const {},
+    Set<String> markAdded = const {},
+    Set<String> removeAdded = const {},
+  }) async {
+    final deletedLiveKeys = <String>{...profile.deletedLiveKeys, ...markDeleted}
+      ..removeAll(markRestored);
+    final addedLiveKeys = <String>{...profile.addedLiveKeys}
+      ..removeAll(markDeleted)
+      ..removeAll(removeAdded)
+      ..addAll(markAdded);
+    final effective = _withoutDeletedLives(config, deletedLiveKeys.toList());
     profiles = [
       for (final p in profiles)
         if (p.id == profile.id)
@@ -722,31 +816,34 @@ class AppState extends ChangeNotifier {
             id: p.id,
             name: p.name,
             url: p.url,
-            baseUrl: profile.baseUrl,
+            baseUrl: p.baseUrl,
             rawJson: rawJson,
             importedAt: p.importedAt,
-            report: parsed.report,
+            report: profile.report,
             siteCount: p.siteCount,
-            liveCount: parsed.config.lives.length,
+            liveCount: effective.lives.length,
             lastRefreshAt: p.lastRefreshAt,
             deletedSiteKeys: p.deletedSiteKeys,
+            deletedLiveKeys: deletedLiveKeys.toList(),
             addedSiteKeys: p.addedSiteKeys,
-            addedLiveKeys: p.addedLiveKeys,
+            addedLiveKeys: addedLiveKeys.toList(),
           )
         else
           p,
     ];
-    liveConfig = parsed.config;
+    if (profile.id == activeLiveProfileId) {
+      liveConfig = effective;
+      final remaining = lives;
+      if (remaining.isEmpty) {
+        activeLiveKey = null;
+      } else if (!remaining.any((b) => liveKeyOf(b) == activeLiveKey)) {
+        activeLiveKey = liveKeyOf(remaining.first);
+      }
+      await store.setActiveLiveKey(activeLiveKey);
+    }
     if (profile.id == activeProfileId) {
-      _setConfig(parsed.config);
+      _setConfig(effective);
     }
-    final remaining = lives;
-    if (remaining.isEmpty) {
-      activeLiveKey = null;
-    } else if (!remaining.any((b) => liveKeyOf(b) == activeLiveKey)) {
-      activeLiveKey = liveKeyOf(remaining.first);
-    }
-    await store.setActiveLiveKey(activeLiveKey);
     await _persistProfiles();
     notifyListeners();
     return true;
@@ -926,6 +1023,7 @@ class AppState extends ChangeNotifier {
             liveCount: p.liveCount,
             lastRefreshAt: p.lastRefreshAt,
             deletedSiteKeys: p.deletedSiteKeys,
+            deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: p.addedSiteKeys,
             addedLiveKeys: p.addedLiveKeys,
           ),
@@ -1232,17 +1330,50 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  /// 去掉用户已删除的直播线路（档案里的 tombstone 随备份持久化）。
+  static SiteConfig _withoutDeletedLives(
+    SiteConfig config,
+    List<String> deletedKeys,
+  ) {
+    if (deletedKeys.isEmpty || config.lives.isEmpty) return config;
+    final deleted = deletedKeys.toSet();
+    final keep = [
+      for (final live in config.lives)
+        if (!deleted.contains('${live.name}|${live.url}')) live,
+    ];
+    if (keep.length == config.lives.length) return config;
+    return SiteConfig(
+      sites: config.sites,
+      parses: config.parses,
+      lives: keep,
+      flags: config.flags,
+      spider: config.spider,
+      jarCache: config.jarCache,
+      danmaku: config.danmaku,
+      wallpaper: config.wallpaper,
+      hosts: config.hosts,
+      rules: config.rules,
+      doh: config.doh,
+      ads: config.ads,
+      proxy: config.proxy,
+      headers: config.headers,
+    );
+  }
+
   /// 解析当前直播订阅（与点播档案完全独立）；本地直播线路追加在最后。
   void _loadActiveLiveConfig() {
     final profile = activeLiveProfile;
     liveConfig = null;
     if (profile != null) {
       try {
-        liveConfig = ConfigParser.parse(
-          profile.rawJson,
-          baseUrl: profile.resolveBaseUrl,
-          jarReady: jarReady,
-        ).config;
+        liveConfig = _withoutDeletedLives(
+          ConfigParser.parse(
+            profile.rawJson,
+            baseUrl: profile.resolveBaseUrl,
+            jarReady: jarReady,
+          ).config,
+          profile.deletedLiveKeys,
+        );
       } catch (_) {
         liveConfig = null;
       }
@@ -1327,47 +1458,22 @@ class AppState extends ChangeNotifier {
     return trimmed.substring(0, cut) + trimmed.substring(cut + 4);
   }
 
-  /// 生成只含一个 JS 蜘蛛源的 TVBox 配置。
-  ///
-  /// [api] 指向脚本地址；type=3 走既有的 QuickJS 链路（内置 ESM→CJS、
-  /// cheerio / CryptoJS），不需要额外的 jar 或 Python 运行时。
-  static String _jsSpiderConfig({required String name, required String api}) {
-    final key = 'js_${api.hashCode.toRadixString(36)}';
-    return const JsonEncoder.withIndent('  ').convert({
-      'sites': [
-        {
-          'key': key,
-          'name': name,
-          'type': 3,
-          'api': api,
-          'searchable': 1,
-          'quickSearch': 1,
-          'filterable': 1,
-        },
-      ],
-    });
-  }
-
   Future<({String text, String url, String baseUrl, String name})>
   _loadImportUrl(String url, {String? name}) async {
     final trimmed = url.trim();
     if (trimmed.isEmpty) throw AppException('请输入订阅地址');
-    // CatVod 猫源常见写法：`xxx.js.md5` 本身只是一个 md5 摘要文件
-    // （32 个十六进制字符），真正的蜘蛛脚本在同目录去掉 `.md5` 的 `xxx.js`。
-    // 直接按订阅导入会拿到一坨 hex 而报「不是 TVBox 配置」，这里先认出来，
-    // 转成一条 type=3 的 JS 蜘蛛源。
+    // CatVodOpen 的 `.js.md5` 是 Node.js 服务包，不是 QuickJS 蜘蛛。
+    // 必须先把 bundle 启动起来读取它生成的完整 `/config`，再导入各站点；
+    // 旧实现只造一条指向 6.6MB bundle 的 type=3 源，QuickJS 既不支持 Node
+    // 内置模块，也不支持入口的 top-level await，必然加载失败。
     final md5Spider = _catJsMd5Target(trimmed);
     if (md5Spider != null) {
       final label = (name ?? '').trim().isNotEmpty
           ? name!.trim()
           : _nameFromUrl(trimmed, profiles.length + 1);
-      AppLog.i('import', '识别为猫源 .js.md5，脚本地址=$md5Spider');
-      return (
-        text: _jsSpiderConfig(name: label, api: md5Spider),
-        url: '',
-        baseUrl: '',
-        name: label,
-      );
+      AppLog.i('import', '识别为猫源 Node 服务，地址=${redactUrl(trimmed)}');
+      final text = await NodeCatVodService.shared.loadConfig(trimmed);
+      return (text: text, url: trimmed, baseUrl: '', name: label);
     }
     // 先只读开头几十 KB：直播单常常有好几 MB 且生成很慢，整份下完再判断
     // 会让导入卡几十秒甚至超时。开头认出是 M3U / TXT 就直接登记为直播订阅，
@@ -1728,6 +1834,23 @@ class AppState extends ChangeNotifier {
     final sw = Stopwatch()..start();
     AppLog.i('import', '刷新订阅开始 name=${profile.name} url=${redactUrl(url)}');
     try {
+      if (_catJsMd5Target(url) != null) {
+        final payload = await _loadImportUrl(url, name: profile.name);
+        final outcome = await _importText(
+          payload.text,
+          url: payload.url,
+          baseUrl: payload.baseUrl,
+          name: profile.name,
+          replaceProfileId: id,
+          activate: activate,
+          requireContent: true,
+        );
+        AppLog.i(
+          'import',
+          '刷新猫源完成 name=${profile.name} ${sw.elapsedMilliseconds}ms',
+        );
+        return outcome;
+      }
       final res = await _fetchSubscription(url);
       final raw = res.body;
       _ensureTextResponse(raw, res.contentType);
@@ -1977,8 +2100,12 @@ class AppState extends ChangeNotifier {
       }
     }
     final deletedKeys = existing?.deletedSiteKeys ?? const <String>[];
+    final deletedLiveKeys = existing?.deletedLiveKeys ?? const <String>[];
     final addedKeys = existing?.addedSiteKeys ?? const <String>[];
-    final addedLiveKeys = existing?.addedLiveKeys ?? const <String>[];
+    final addedLiveKeys = [
+      for (final key in existing?.addedLiveKeys ?? const <String>[])
+        if (!deletedLiveKeys.contains(key)) key,
+    ];
     final merged = mergeAddedSites(rawJson, existing, addedKeys);
     if (merged != rawJson) {
       rawJson = merged;
@@ -1998,16 +2125,20 @@ class AppState extends ChangeNotifier {
         jarReady: jarReady,
       );
     }
-    final pruned = _pruneDeletedSites(rawJson, deletedKeys);
-    if (pruned != rawJson) {
-      rawJson = pruned;
+    var prunedAll = _pruneDeletedSites(rawJson, deletedKeys);
+    prunedAll = _pruneDeletedLives(prunedAll, deletedLiveKeys);
+    if (prunedAll != rawJson) {
+      rawJson = prunedAll;
       parsed = ConfigParser.parse(
         rawJson,
         baseUrl: baseUrl ?? url,
         jarReady: jarReady,
       );
     }
-    final effective = _withoutDeletedSites(parsed.config, deletedKeys);
+    final effective = _withoutDeletedLives(
+      _withoutDeletedSites(parsed.config, deletedKeys),
+      deletedLiveKeys,
+    );
 
     final now = DateTime.now();
     final profileName = (name ?? '').trim().isNotEmpty
@@ -2025,6 +2156,7 @@ class AppState extends ChangeNotifier {
       liveCount: effective.lives.length,
       lastRefreshAt: url.isEmpty ? null : now,
       deletedSiteKeys: deletedKeys,
+      deletedLiveKeys: deletedLiveKeys,
       addedSiteKeys: addedKeys,
       addedLiveKeys: addedLiveKeys,
     );
@@ -2068,7 +2200,7 @@ class AppState extends ChangeNotifier {
               (activeLiveProfileId == null && parsed.config.lives.isNotEmpty));
     if (takeLive) {
       activeLiveProfileId = profile.id;
-      liveConfig = parsed.config;
+      liveConfig = effective;
       final availableLives = lives;
       if (availableLives.isEmpty) {
         activeLiveKey = null;
@@ -2185,15 +2317,10 @@ class AppState extends ChangeNotifier {
       if (oldLives is! List) return rawJson;
 
       // 线路没有 key 字段，用 `name|url` 定位（与 liveKeyOf 一致）。
-      String keyOf(Object? item) {
-        if (item is! Map) return '';
-        final url = (item['url'] ?? item['api'] ?? '').toString();
-        return '${(item['name'] ?? '').toString()}|$url';
-      }
-
       final localByKey = <String, Map<String, dynamic>>{};
-      for (final item in oldLives) {
-        final key = keyOf(item);
+      for (var i = 0; i < oldLives.length; i++) {
+        final item = oldLives[i];
+        final key = rawLiveKeyOf(item, i);
         if (key == '|' || !addedKeys.contains(key)) continue;
         localByKey[key] = Map<String, dynamic>.from(item as Map);
       }
@@ -2201,7 +2328,13 @@ class AppState extends ChangeNotifier {
 
       var changed = false;
       for (final entry in localByKey.entries) {
-        final index = lives.indexWhere((item) => keyOf(item) == entry.key);
+        var index = -1;
+        for (var i = 0; i < lives.length; i++) {
+          if (rawLiveKeyOf(lives[i], i) == entry.key) {
+            index = i;
+            break;
+          }
+        }
         if (index >= 0) {
           if (jsonEncode(lives[index]) != jsonEncode(entry.value)) {
             lives[index] = entry.value;
@@ -2236,6 +2369,38 @@ class AppState extends ChangeNotifier {
         keep.add(item);
       }
       root['sites'] = keep;
+      return const JsonEncoder.withIndent('  ').convert(root);
+    } catch (_) {
+      return rawJson;
+    }
+  }
+
+  /// 按「已删除直播线路」墓碑过滤订阅 JSON 里的 `lives` / `live`。
+  static String _pruneDeletedLives(String rawJson, List<String> deletedKeys) {
+    if (deletedKeys.isEmpty) return rawJson;
+    try {
+      final decoded = parseJsonLenient(rawJson);
+      if (decoded is! Map) return rawJson;
+      final root = Map<String, dynamic>.from(decoded);
+      final field = root['lives'] is List
+          ? 'lives'
+          : (root['live'] is List ? 'live' : null);
+      if (field == null) return rawJson;
+      final lives = root[field] as List;
+      final deleted = deletedKeys.toSet();
+      final keep = <dynamic>[];
+      var changed = false;
+      for (var i = 0; i < lives.length; i++) {
+        final item = lives[i];
+        final key = rawLiveKeyOf(item, i);
+        if (key.isNotEmpty && deleted.contains(key)) {
+          changed = true;
+          continue;
+        }
+        keep.add(item);
+      }
+      if (!changed) return rawJson;
+      root[field] = keep;
       return const JsonEncoder.withIndent('  ').convert(root);
     } catch (_) {
       return rawJson;
@@ -2326,6 +2491,7 @@ class AppState extends ChangeNotifier {
                   liveCount: p.liveCount,
                   lastRefreshAt: p.lastRefreshAt,
                   deletedSiteKeys: p.deletedSiteKeys,
+                  deletedLiveKeys: p.deletedLiveKeys,
                   addedSiteKeys: p.addedSiteKeys,
                   addedLiveKeys: p.addedLiveKeys,
                 )
@@ -2446,16 +2612,14 @@ class AppState extends ChangeNotifier {
 
     final keys = <String>{};
     for (final entry in entries) {
-      final key =
-          '${(entry['name'] ?? '').toString()}|${(entry['url'] ?? entry['api'] ?? '').toString()}';
-      if (key == '|') continue;
+      final url = (entry['url'] ?? '').toString();
+      final target = url.trim().isNotEmpty
+          ? url
+          : (entry['api'] ?? '').toString();
+      if (target.trim().isEmpty) continue;
+      final key = rawLiveKeyOf(entry);
       keys.add(key);
-      final index = lives.indexWhere(
-        (item) =>
-            item is Map &&
-            '${(item['name'] ?? '').toString()}|${(item['url'] ?? item['api'] ?? '').toString()}' ==
-                key,
-      );
+      final index = _rawLiveIndex(lives, key);
       if (index >= 0) {
         final old = lives[index];
         final merged = old is Map
@@ -2476,41 +2640,13 @@ class AppState extends ChangeNotifier {
       baseUrl: profile.resolveBaseUrl,
       jarReady: jarReady,
     );
-    final addedLiveKeys = <String>{...profile.addedLiveKeys, ...keys}.toList();
-    profiles = [
-      for (final p in profiles)
-        if (p.id == profile.id)
-          ConfigProfile(
-            id: p.id,
-            name: p.name,
-            url: p.url,
-            baseUrl: profile.baseUrl,
-            rawJson: rawJson,
-            importedAt: p.importedAt,
-            report: parsed.report,
-            siteCount: p.siteCount,
-            liveCount: parsed.config.lives.length,
-            lastRefreshAt: p.lastRefreshAt,
-            deletedSiteKeys: p.deletedSiteKeys,
-            addedSiteKeys: p.addedSiteKeys,
-            addedLiveKeys: addedLiveKeys,
-          )
-        else
-          p,
-    ];
-    if (profile.id == activeLiveProfileId) {
-      liveConfig = parsed.config;
-      final available = lives;
-      if (available.isEmpty) {
-        activeLiveKey = null;
-      } else if (!available.any((b) => liveKeyOf(b) == activeLiveKey)) {
-        activeLiveKey = liveKeyOf(available.first);
-      }
-      await store.setActiveLiveKey(activeLiveKey);
-    }
-    await _persistProfiles();
-    notifyListeners();
-    return true;
+    return _commitLiveConfig(
+      profile,
+      rawJson: rawJson,
+      config: parsed.config,
+      markRestored: keys,
+      markAdded: keys,
+    );
   }
 
   /// 把站点并入指定订阅；同 key 条目就地合并。
@@ -2583,7 +2719,9 @@ class AppState extends ChangeNotifier {
             liveCount: effective.lives.length,
             lastRefreshAt: p.lastRefreshAt,
             deletedSiteKeys: tombstones,
+            deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: addedKeys,
+            addedLiveKeys: p.addedLiveKeys,
           )
         else
           p,
@@ -2711,7 +2849,9 @@ class AppState extends ChangeNotifier {
             liveCount: parsed.config.lives.length,
             lastRefreshAt: p.lastRefreshAt,
             deletedSiteKeys: tombstones,
+            deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: addedKeys,
+            addedLiveKeys: p.addedLiveKeys,
           )
         else
           p,
@@ -2768,7 +2908,9 @@ class AppState extends ChangeNotifier {
             liveCount: p.liveCount,
             lastRefreshAt: p.lastRefreshAt,
             deletedSiteKeys: tombstones,
+            deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: addedKeys,
+            addedLiveKeys: p.addedLiveKeys,
           )
         else
           p,
@@ -2842,7 +2984,9 @@ class AppState extends ChangeNotifier {
             liveCount: parsed.config.lives.length,
             lastRefreshAt: p.lastRefreshAt,
             deletedSiteKeys: p.deletedSiteKeys,
+            deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: addedKeys,
+            addedLiveKeys: p.addedLiveKeys,
           )
         else
           p,
@@ -3102,7 +3246,7 @@ class AppState extends ChangeNotifier {
     'kind': BackupData.kind,
     'version': BackupData.version,
     'exportedAt': DateTime.now().toIso8601String(),
-    'appVersion': '0.9.0',
+    'appVersion': kAppVersion,
     'profiles': profiles.map((p) => p.toJson()).toList(),
     'activeProfileId': activeProfileId ?? '',
     'activeSiteKey': activeSiteKey ?? '',
@@ -3151,7 +3295,21 @@ class AppState extends ChangeNotifier {
           if (profile.id.trim().isEmpty || profile.rawJson.trim().isEmpty) {
             continue;
           }
-          incomingProfiles.add(profile);
+          final previous = _profileById(profile.id);
+          if (previous != null && previous.deletedLiveKeys.isNotEmpty) {
+            final tombstones = <String>{
+              ...previous.deletedLiveKeys,
+              ...profile.deletedLiveKeys,
+            }.toList();
+            incomingProfiles.add(
+              ConfigProfile.fromJson({
+                ...profile.toJson(),
+                'deletedLiveKeys': tombstones,
+              }),
+            );
+          } else {
+            incomingProfiles.add(profile);
+          }
         } catch (_) {
           // 单份坏档案跳过
         }

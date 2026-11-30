@@ -5,8 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app.dart';
+import '../../core/app_variant.dart';
 import '../../core/platform/window_service.dart';
-import '../../services/runtime_extension.dart';
 import '../pages/settings_page.dart';
 import 'immersive_favorites_page.dart';
 import 'immersive_history_page.dart';
@@ -37,7 +37,6 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   Timer? _chromeTimer;
   bool _chromeVisible = true;
   bool _pointerOverChrome = false;
-  DateTime _lastActivity = DateTime.now();
   static const _chromeIdle = Duration(seconds: 4);
   final FocusNode _chromeFocus = FocusNode(debugLabel: 'immersive-chrome');
 
@@ -90,7 +89,6 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   @override
   void initState() {
     super.initState();
-    RuntimeInstallPrompt.instance.onReveal = _revealRuntimeInstall;
     immersiveBackRequests.addListener(_onBackRequest);
     // 沉浸观影 = 独占全屏；退出该模式时还原原来的窗口大小与位置。
     unawaited(enterImmersiveFullscreen());
@@ -115,8 +113,6 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     for (final node in _tabNodes) {
       node.dispose();
     }
-    RuntimeInstallPrompt.instance.onReveal = null;
-    RuntimeInstallPrompt.instance.hostContext = null;
     _clock?.cancel();
     _restoreOrientation();
     unawaited(exitImmersiveFullscreen());
@@ -134,7 +130,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   }
 
   /// 返回键在根页面：有二级页面时已经由全局 Navigator pop，
-  /// 这里负责从其它 Tab 退回首页；在首页再按一次退出沉浸模式。
+  /// 这里负责从其它 Tab 退回首页；TV 根页面不伪装成可退出的桌面模式。
   void _onBackRequest() {
     if (!mounted) return;
     if (_index != 0) {
@@ -142,6 +138,13 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
       setState(() => _index = 0);
       _tabNodes[0].requestFocus();
       _showChrome();
+      return;
+    }
+    if (kMisaTv) {
+      _lastRootBackAt = null;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('已经在 TV 首页')));
       return;
     }
     final now = DateTime.now();
@@ -173,9 +176,12 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   /// 任意输入（按键 / 鼠标移动）都算活动：顶栏出现并重新开始倒计时。
   void _showChrome() {
     if (!mounted) return;
-    _lastActivity = DateTime.now();
     if (!_chromeVisible) setState(() => _chromeVisible = true);
-    _chromeTimer ??= Timer(_chromeIdle, _hideChrome);
+    _chromeTimer?.cancel();
+    _chromeTimer = null;
+    // TV 没有鼠标，导航必须常驻；自动隐藏只属于桌面沉浸模式。
+    if (kMisaTv) return;
+    _chromeTimer = Timer(_chromeIdle, _hideChrome);
   }
 
   bool _onAnyKey(KeyEvent event) {
@@ -196,26 +202,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
       _showChrome();
       return;
     }
-    // 刚有输入就还没到空闲时间：补上剩余时间，而不是立刻收起。
-    final idle = DateTime.now().difference(_lastActivity);
-    if (idle < _chromeIdle) {
-      _chromeTimer = Timer(_chromeIdle - idle, _hideChrome);
-      return;
-    }
     setState(() => _chromeVisible = false);
-  }
-
-  Future<void> _revealRuntimeInstall(RuntimeExtension kind) async {
-    if (!mounted) return;
-    Navigator.of(context).popUntil((route) => route.isFirst);
-    setState(() {
-      _builtTabs.add(5);
-      _index = 5;
-    });
-    _tabNodes[5].requestFocus();
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
-    await _settingsKey.currentState?.revealRuntime(kind);
   }
 
   void _select(int index) {
@@ -247,7 +234,6 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    RuntimeInstallPrompt.instance.hostContext = context;
     if (app.pendingSearchSeq != _handledSearchSeq) {
       _handledSearchSeq = app.pendingSearchSeq;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -293,6 +279,40 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
               onPointerHover: (_) => _showChrome(),
               child: Stack(
                 children: [
+                  // 所有内容页共用一层很淡的聚光背景。首页 Hero 仍占视觉主角，
+                  // 搜索 / 历史 / 收藏页不会像旧版一样只剩纯黑底。
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: RadialGradient(
+                            center: const Alignment(0.86, -0.12),
+                            radius: 1.15,
+                            colors: [
+                              app.accentColor.withValues(alpha: 0.13),
+                              Colors.transparent,
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: RadialGradient(
+                            center: const Alignment(-0.10, 1.05),
+                            radius: 0.95,
+                            colors: [
+                              app.accentColor.withValues(alpha: 0.05),
+                              Colors.transparent,
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                   Positioned.fill(child: pages),
                   Positioned(
                     left: 0,
@@ -331,6 +351,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
                                 index: _index,
                                 time: _time,
                                 metrics: ImmersiveMetrics.of(context),
+                                tvMode: kMisaTv,
                                 tabNodes: _tabNodes,
                                 onSelect: _select,
                                 onExit: () => unawaited(_exitImmersive()),
@@ -360,6 +381,7 @@ class _TopBar extends StatelessWidget {
     required this.tabNodes,
     required this.onSelect,
     required this.onExit,
+    this.tvMode = false,
   });
 
   final List<({IconData icon, String label})> items;
@@ -369,6 +391,7 @@ class _TopBar extends StatelessWidget {
   final List<FocusNode> tabNodes;
   final ValueChanged<int> onSelect;
   final VoidCallback onExit;
+  final bool tvMode;
 
   @override
   Widget build(BuildContext context) {
@@ -384,29 +407,68 @@ class _TopBar extends StatelessWidget {
           right: metrics.chromeGutter,
           top: metrics.topPadding,
         ),
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Color(0xF2050705), Color(0x00050705)],
+        decoration: BoxDecoration(
+          color: tvMode ? const Color(0xE6080C09) : Colors.transparent,
+          border: Border(
+            bottom: BorderSide(
+              color: tvMode
+                  ? Colors.white.withValues(alpha: 0.07)
+                  : Colors.transparent,
+            ),
           ),
+          gradient: tvMode
+              ? null
+              : const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xF2050705), Color(0x00050705)],
+                ),
         ),
         child: Row(
           children: [
-            if (!compact)
+            if (!compact) ...[
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      theme.colorScheme.primary,
+                      theme.colorScheme.primary.withValues(alpha: 0.58),
+                    ],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(11),
+                  boxShadow: [
+                    BoxShadow(
+                      color: theme.colorScheme.primary.withValues(alpha: 0.24),
+                      blurRadius: 16,
+                    ),
+                  ],
+                ),
+                child: Icon(
+                  Icons.play_arrow_rounded,
+                  color: theme.colorScheme.onPrimary,
+                  size: 25,
+                ),
+              ),
+              const SizedBox(width: 11),
               Text(
                 'MisaTV',
                 style: theme.textTheme.titleLarge?.copyWith(
                   fontWeight: FontWeight.w900,
-                  letterSpacing: -0.4,
+                  letterSpacing: -0.6,
                 ),
               ),
-            if (!compact) const SizedBox(width: 10),
-            if (!compact)
+              const SizedBox(width: 10),
               DecoratedBox(
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.primary.withValues(alpha: 0.18),
+                  color: theme.colorScheme.primary.withValues(alpha: 0.16),
                   borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: theme.colorScheme.primary.withValues(alpha: 0.24),
+                  ),
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -414,22 +476,24 @@ class _TopBar extends StatelessWidget {
                     vertical: 3,
                   ),
                   child: Text(
-                    '沉浸观影',
+                    tvMode ? 'TV' : '沉浸观影',
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: theme.colorScheme.primary,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w800,
                       letterSpacing: 1,
                     ),
                   ),
                 ),
               ),
-            if (!compact) const SizedBox(width: 46),
+              SizedBox(width: tvMode ? 34 : 46),
+            ],
             for (var i = 0; i < items.length; i++)
               Expanded(
                 child: _NavTab(
                   item: items[i],
                   selected: i == index,
                   compact: compact,
+                  tvMode: tvMode,
                   focusNode: tabNodes[i],
                   onTap: () => onSelect(i),
                 ),
@@ -445,18 +509,19 @@ class _TopBar extends StatelessWidget {
                 ),
               ),
             SizedBox(width: compact ? 4 : 18),
-            IconButton(
-              tooltip: '退出沉浸观影',
-              onPressed: onExit,
-              style: IconButton.styleFrom(
-                backgroundColor: Colors.white.withValues(alpha: 0.08),
-                minimumSize: const Size(40, 40),
+            if (!tvMode)
+              IconButton(
+                tooltip: '退出沉浸观影',
+                onPressed: onExit,
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.white.withValues(alpha: 0.08),
+                  minimumSize: const Size(40, 40),
+                ),
+                icon: Icon(
+                  Icons.fullscreen_exit_rounded,
+                  color: Colors.white.withValues(alpha: 0.86),
+                ),
               ),
-              icon: Icon(
-                Icons.fullscreen_exit_rounded,
-                color: Colors.white.withValues(alpha: 0.86),
-              ),
-            ),
           ],
         ),
       ),
@@ -470,6 +535,7 @@ class _NavTab extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.compact = false,
+    this.tvMode = false,
     this.focusNode,
   });
 
@@ -477,6 +543,7 @@ class _NavTab extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final bool compact;
+  final bool tvMode;
   final FocusNode? focusNode;
 
   @override
@@ -488,53 +555,74 @@ class _NavTab extends StatelessWidget {
       builder: (context, active) {
         final color = selected
             ? theme.colorScheme.primary
-            : Colors.white.withValues(alpha: active ? 0.88 : 0.50);
-        return Container(
-          margin: EdgeInsets.symmetric(horizontal: compact ? 1 : 4),
-          padding: compact
-              ? const EdgeInsets.symmetric(horizontal: 2, vertical: 6)
-              : const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(
-            color: selected
-                ? theme.colorScheme.primary.withValues(alpha: 0.12)
-                : (active ? Colors.white.withValues(alpha: 0.06) : null),
-            borderRadius: BorderRadius.circular(8),
+            : Colors.white.withValues(alpha: active ? 0.96 : 0.58);
+        return AnimatedScale(
+          scale: active ? 1.055 : 1,
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          child: Container(
+            margin: EdgeInsets.symmetric(horizontal: compact ? 1 : 4),
+            padding: compact
+                ? const EdgeInsets.symmetric(horizontal: 2, vertical: 7)
+                : EdgeInsets.symmetric(
+                    horizontal: tvMode ? 18 : 14,
+                    vertical: tvMode ? 11 : 8,
+                  ),
+            decoration: BoxDecoration(
+              color: selected
+                  ? theme.colorScheme.primary.withValues(alpha: 0.16)
+                  : (active ? Colors.white.withValues(alpha: 0.10) : null),
+              borderRadius: BorderRadius.circular(tvMode ? 10 : 8),
+              border: Border.all(
+                color: active
+                    ? theme.colorScheme.primary.withValues(alpha: 0.72)
+                    : Colors.transparent,
+                width: active ? 1.5 : 1,
+              ),
+            ),
+            child: compact
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(item.icon, size: tvMode ? 23 : 19, color: color),
+                      const SizedBox(height: 3),
+                      Text(
+                        item.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontSize: tvMode ? 11.5 : 10,
+                          color: color,
+                          fontWeight: selected
+                              ? FontWeight.w800
+                              : FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(item.icon, size: tvMode ? 22 : 17, color: color),
+                      SizedBox(width: tvMode ? 9 : 7),
+                      Text(
+                        item.label,
+                        style:
+                            (tvMode
+                                    ? theme.textTheme.titleSmall?.copyWith(
+                                        fontSize: 14.5,
+                                      )
+                                    : theme.textTheme.titleSmall)
+                                ?.copyWith(
+                                  color: color,
+                                  fontWeight: selected
+                                      ? FontWeight.w800
+                                      : FontWeight.w600,
+                                ),
+                      ),
+                    ],
+                  ),
           ),
-          child: compact
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(item.icon, size: 19, color: color),
-                    const SizedBox(height: 2),
-                    Text(
-                      item.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        fontSize: 10,
-                        color: color,
-                        fontWeight: selected
-                            ? FontWeight.w800
-                            : FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                )
-              : Row(
-                  children: [
-                    Icon(item.icon, size: 17, color: color),
-                    const SizedBox(width: 7),
-                    Text(
-                      item.label,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        color: color,
-                        fontWeight: selected
-                            ? FontWeight.w800
-                            : FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
         );
       },
     );

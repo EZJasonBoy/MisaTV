@@ -24,7 +24,7 @@ jobs:
   build:
     name: Build MisaTV APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -86,6 +86,11 @@ jobs:
           else
             ls -lh "${jars[@]}"
           fi
+
+      - name: Stage Android ARM64 Node.js runtime
+        # 普通 Android 的 Node 猫源运行时。归档及每个 .so 都做 SHA-256 校验；
+        # 文件放在 src/full/jniLibs，TV flavor 不会打包它们。
+        run: python3 tool/prepare_android_node_runtime.py
 
       - name: Install dependencies
         run: flutter pub get
@@ -237,6 +242,43 @@ jobs:
           fi
           echo "APK size: $(du -h "$apk" | cut -f1)"
 
+      - name: Verify bundled Android Node.js runtime
+        run: |
+          apk=build/app/outputs/flutter-apk/app-full-release.apk
+          for name in libnode.so libnode_launcher.so libc++_shared.so; do
+            entry="lib/arm64-v8a/$name"
+            unzip -l "$apk" | grep -q " $entry$" || {
+              echo "::error::APK 缺少 $entry"
+              exit 1
+            }
+            staged="android/app/src/full/jniLibs/arm64-v8a/$name"
+            expected=$(sha256sum "$staged" | cut -d' ' -f1)
+            actual=$(unzip -p "$apk" "$entry" | sha256sum | cut -d' ' -f1)
+            [ "$expected" = "$actual" ] || {
+              echo "::error::APK 内 $name 与已验证的运行时不一致"
+              exit 1
+            }
+          done
+          for name in NODE_LICENSE DSH_ANDROID_LICENSE NOTICE.txt; do
+            unzip -l "$apk" | grep -q "assets/flutter_assets/assets/node_runtime/$name$" || {
+              echo "::error::APK 缺少 Node 授权文件 $name"
+              exit 1
+            }
+          done
+          # Node 可执行文件不能留在压缩 APK 中；必须解压到 nativeLibraryDir。
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          analyzer=""
+          for cand in "$sdk"/cmdline-tools/*/bin/apkanalyzer; do
+            if [ -x "$cand" ]; then analyzer="$cand"; break; fi
+          done
+          [ -n "$analyzer" ] || { echo "::error::未找到 apkanalyzer，无法校验 extractNativeLibs"; exit 1; }
+          "$analyzer" manifest print "$apk" > /tmp/misatv-manifest.txt
+          grep -q 'extractNativeLibs=true' /tmp/misatv-manifest.txt || {
+            echo "::error::APK 未启用 extractNativeLibs=true，Node 启动器无法执行"
+            exit 1
+          }
+          echo "Android Node.js 运行时及授权文件校验通过"
+
       # Chaquopy 没生效时 PY 蜘蛛会在运行时提示「内置运行库缺失」，
       # 这里在 CI 直接兜住（libpython 必须真的打进 arm64 APK）。
       - name: Verify bundled Python runtime
@@ -281,6 +323,7 @@ jobs:
             'Lcom/github/catvod/crawler/SpiderApi;'
             'Lcom/github/catvod/crawler/SpiderDebug;'
             'Lcom/kniephos/kniephos/SpiderHostPlugin;'
+            'Lcom/kniephos/kniephos/NodeHostPlugin;'
             'Lcom/kniephos/kniephos/TvBusPlugin;'
             'Lcom/tvbus/engine/TVCore;'
             'Lcom/tvbus/engine/Listener;'

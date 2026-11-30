@@ -259,15 +259,15 @@ class _ImportSheetState extends State<_ImportSheet>
         return;
       }
 
-      final path = await FileDialogService.pickFile(
-        types: [FileDialogService.jsonType],
-      );
-      if (path == null) return;
+      final selection = await FileDialogService.pickJsonConfig();
+      if (selection == null) return;
       setState(() {
         _loading = true;
         _error = null;
       });
-      final payload = await LocalImportService.fromJsonFile(path);
+      final payload = selection.directory
+          ? await LocalImportService.fromPackage(selection.path)
+          : await LocalImportService.fromJsonFile(selection.path);
       final outcome = await app.importFromLocalText(
         payload.text,
         name: payload.name,
@@ -452,7 +452,13 @@ class _ImportSheetState extends State<_ImportSheet>
                                 Icons.file_open_outlined,
                                 size: 17,
                               ),
-                              label: const Text('导入本地 JSON'),
+                              label: Text(
+                                !kIsWeb &&
+                                        defaultTargetPlatform ==
+                                            TargetPlatform.android
+                                    ? '导入本地配置目录'
+                                    : '导入本地 JSON',
+                              ),
                             ),
                             TextButton.icon(
                               onPressed: _loading

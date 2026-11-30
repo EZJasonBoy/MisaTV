@@ -76,6 +76,9 @@ app.*.map.json
 # 本地临时脚本 / 探针文件，绝不入库
 .tmp*
 
+# 本地订阅配置，可能包含站点地址与访问凭据，绝不入库
+/wexfnwconfig.json
+
 # 构建期准备的随包运行时（体积大，由 tool/prepare_windows_runtimes.ps1 生成）
 /runtime/
 /.rtcache/

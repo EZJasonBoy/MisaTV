@@ -14,9 +14,9 @@ class BundledRuntime {
   const BundledRuntime._();
 
   /// 随包目录；不存在或非 Windows 返回 null。
-  /// [exeDir] 仅供测试注入，正常调用不传。
+  /// [exeDir] 仅供测试注入；注入时跳过平台限制，便于在 macOS CI 上验证复制逻辑。
   static Directory? locate(String name, {String? exeDir}) {
-    if (!Platform.isWindows) return null;
+    if (!Platform.isWindows && exeDir == null) return null;
     try {
       final base = exeDir ?? File(Platform.resolvedExecutable).parent.path;
       final dir = Directory(p.join(base, 'runtime', name));
@@ -26,13 +26,12 @@ class BundledRuntime {
     }
   }
 
-  /// 把 `<exe>/runtime/<name>` 复制到 target（target 已有内容则跳过）。
-  /// 返回 true 表示 target 事后已就绪（随包复制成功，或本来就有内容）。
+  /// 把 `<exe>/runtime/<name>` 复制到 target。
+  /// 仅补充缺失文件，不覆盖用户目录中已有的文件；返回 true 表示随包内容已复制。
   static bool seed(String name, Directory target, {String? exeDir}) {
     final src = locate(name, exeDir: exeDir);
     if (src == null) return false;
     try {
-      if (target.existsSync() && target.listSync().isNotEmpty) return true;
       _copyTree(src, target);
       return true;
     } catch (_) {
@@ -47,7 +46,7 @@ class BundledRuntime {
       if (entity is Directory) {
         _copyTree(entity, Directory(dest));
       } else if (entity is File) {
-        entity.copySync(dest);
+        if (!File(dest).existsSync()) entity.copySync(dest);
       }
     }
   }

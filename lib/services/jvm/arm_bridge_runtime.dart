@@ -19,7 +19,8 @@ import 'jvm_runtime.dart';
 /// 把壳里加密的 payload 解密成普通 jar 并缓存；之后所有调用改走 shell-shim
 /// 纯 Java 快路径，不再启动模拟器。
 ///
-/// 运行期 = unidbg 0.9.9 + ASM 等 18 个 Maven 包（约 39 MB），按需下载。
+/// 运行期 = unidbg 0.9.9 + ASM 等 18 个 Maven 包（约 39 MB）。
+/// Windows 发布包已全部随包内置；下载逻辑只保留给损坏包或旧版本安装。
 class ArmBridgeRuntime {
   ArmBridgeRuntime._();
   static final instance = ArmBridgeRuntime._();
@@ -137,13 +138,27 @@ class ArmBridgeRuntime {
     try {
       // 随包 unidbg（<exe>/runtime/unidbg）优先；下面的循环本来就会跳过已存在的 jar。
       BundledRuntime.seed('unidbg', dir);
+      final missing = [
+        for (final rel in _jarPaths)
+          if (!File(p.join(dir.path, rel.split('/').last)).existsSync() ||
+              File(p.join(dir.path, rel.split('/').last)).lengthSync() <= 1024)
+            rel,
+      ];
+      // 正常发布包的 18 个 jar 已全部随包复制，直接跳过测速和网络。
+      if (missing.isEmpty) {
+        _cachedInstalled = null;
+        if (!await installed()) throw StateError('加固壳运行时安装不完整');
+        AppLog.i('arm-bridge', '加固壳运行时已就绪（随包）');
+        _setProgress('加固壳支持已就绪', 1);
+        return dir;
+      }
       final bases = await _rankedBases();
       var done = 0;
       for (final rel in _jarPaths) {
         done++;
+        if (!missing.contains(rel)) continue;
         final name = rel.split('/').last;
         final file = File(p.join(dir.path, name));
-        if (file.existsSync() && file.lengthSync() > 1024) continue;
         _setProgress(
           '下载加固壳运行时 $done/${_jarPaths.length}（$name）…',
           (done - 1) / _jarPaths.length,
