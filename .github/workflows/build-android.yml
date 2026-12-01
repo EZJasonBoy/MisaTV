@@ -245,20 +245,13 @@ jobs:
       - name: Verify bundled Android Node.js runtime
         run: |
           apk=build/app/outputs/flutter-apk/app-full-release.apk
-          for name in libnode.so libnode_launcher.so libc++_shared.so; do
-            entry="lib/arm64-v8a/$name"
-            unzip -l "$apk" | grep -q " $entry$" || {
-              echo "::error::APK 缺少 $entry"
-              exit 1
-            }
-            staged="android/app/src/full/jniLibs/arm64-v8a/$name"
-            expected=$(sha256sum "$staged" | cut -d' ' -f1)
-            actual=$(unzip -p "$apk" "$entry" | sha256sum | cut -d' ' -f1)
-            [ "$expected" = "$actual" ] || {
-              echo "::error::APK 内 $name 与已验证的运行时不一致"
-              exit 1
-            }
-          done
+          # 比对 ELF build-id 而不是 sha256：release 构建时 AGP 会 strip
+          # jniLibs 里的调试符号，而三个库里只有 libc++_shared.so 带 .debug_*
+          # 段（实测 9290184 字节 / 6 个段），strip 后字节必然变化，逐字节
+          # 哈希必然失败。判定逻辑放在 tool/verify_android_node_build_id.py
+          # （不在 workflow 里内联 heredoc：YAML 缩进与 heredoc 正文会互相干扰）。
+          python3 tool/verify_android_node_build_id.py \
+            "$apk" android/app/src/full/jniLibs/arm64-v8a
           for name in NODE_LICENSE DSH_ANDROID_LICENSE NOTICE.txt; do
             unzip -l "$apk" | grep -q "assets/flutter_assets/assets/node_runtime/$name$" || {
               echo "::error::APK 缺少 Node 授权文件 $name"
