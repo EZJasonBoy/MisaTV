@@ -259,17 +259,10 @@ jobs:
             }
           done
           # Node 可执行文件不能留在压缩 APK 中；必须解压到 nativeLibraryDir。
-          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-          analyzer=""
-          for cand in "$sdk"/cmdline-tools/*/bin/apkanalyzer; do
-            if [ -x "$cand" ]; then analyzer="$cand"; break; fi
-          done
-          [ -n "$analyzer" ] || { echo "::error::未找到 apkanalyzer，无法校验 extractNativeLibs"; exit 1; }
-          "$analyzer" manifest print "$apk" > /tmp/misatv-manifest.txt
-          grep -q 'extractNativeLibs=true' /tmp/misatv-manifest.txt || {
-            echo "::error::APK 未启用 extractNativeLibs=true，Node 启动器无法执行"
-            exit 1
-          }
+          # 直接解析二进制 AXML，不依赖 apkanalyzer —— 它在新版 SDK 上
+          # 不会把 extractNativeLibs 打进 `manifest print` 的输出，
+          # grep 必然落空（此前这里一直误判为「未启用」）。
+          python3 tool/verify_android_extract_native_libs.py "$apk"
           echo "Android Node.js 运行时及授权文件校验通过"
 
       # Chaquopy 没生效时 PY 蜘蛛会在运行时提示「内置运行库缺失」，
