@@ -375,9 +375,9 @@ class PySpiderService {
       // Chaquopy 内置解释器：没有 python.exe，runnerDir 由 Kotlin 侧加进 sys.path。
       return (dir: dir, exe: '', script: script, cls: cls, ext: ext);
     }
-    final exe = p.join(dir.path, 'python.exe');
+    final exe = p.join(dir.path, PyRuntime.executableRelativePath);
     if (!File(exe).existsSync()) {
-      throw SourceException('Python 运行时缺少 python.exe，请重新安装应用后重试');
+      throw SourceException('Python 运行时缺少解释器，请重新安装应用后重试');
     }
     return (dir: dir, exe: exe, script: script, cls: cls, ext: ext);
   }

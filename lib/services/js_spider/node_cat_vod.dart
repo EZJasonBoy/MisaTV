@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../core/logging/log_redact.dart';
 import '../../models/site_config.dart';
 import '../../models/vod.dart';
+import '../bundled_runtime.dart';
 import 'js_spider_script.dart';
 
 typedef _NodeRuntime = ({String executable, Map<String, String> environment});
@@ -54,7 +55,7 @@ String nodeCatErrorDetail(String body, String error) {
 /// 交给随包 Node，通过 stdio JSON 协议调用 bundle 内的 Fastify `inject()`，
 /// 不监听本地端口，也不把账号密码写进订阅配置。
 ///
-/// Windows 使用随包 node.exe；普通 Android（ARM64 / Android 10+）使用 APK
+/// Windows / macOS 使用随包 Node；普通 Android（ARM64 / Android 10+）使用 APK
 /// 内解压到 nativeLibraryDir 的 Node 启动器；TV 包不包含该运行时。
 class NodeCatVodService {
   NodeCatVodService._({required this.rootOverride, required this.nodeOverride});
@@ -317,15 +318,9 @@ class NodeCatVodService {
         throw SourceException('当前 APK 未包含安卓 Node 猫源支持，请更新或重装');
       }
     }
-    if (Platform.isWindows) {
-      final bundled = Directory(
-        p.join(
-          File(Platform.resolvedExecutable).parent.path,
-          'runtime',
-          'node',
-        ),
-      );
-      for (final name in ['node.exe', 'bin/node.exe']) {
+    final bundled = BundledRuntime.locate('node');
+    if (bundled != null) {
+      for (final name in ['node.exe', 'bin/node.exe', 'node', 'bin/node']) {
         final file = File(p.join(bundled.path, name));
         if (file.existsSync()) {
           return (executable: file.path, environment: const <String, String>{});
@@ -343,7 +338,7 @@ class NodeCatVodService {
       }
     }
     throw SourceException(
-      '猫源需要 Node.js 运行时。Windows 正式包应自带 runtime/node/node.exe；'
+      '猫源需要 Node.js 运行时。Windows / macOS 正式包应自带 runtime/node；'
       '其他平台请先安装 Node.js 18 或更高版本',
     );
   }

@@ -22,7 +22,7 @@ class JvmProgress {
   final double? value;
 }
 
-/// Windows 发布包内置的 JVM 运行时（JAR / DEX 蜘蛛源依赖）。
+/// Windows / macOS 发布包内置的 JVM 运行时（JAR / DEX 蜘蛛源依赖）。
 ///
 /// 随包包含 JRE 17、dex2jar 2.4 与 Maven 宿主库；首次使用复制到用户目录。
 /// 下载逻辑只保留给损坏包或旧版本安装，正常发布包不会访问网络。
@@ -33,7 +33,10 @@ class JvmRuntime {
   JvmRuntime._();
   static final instance = JvmRuntime._();
 
-  static const version = '17.0.20.1';
+  static String get version => Platform.isMacOS ? '17.0.21.1' : '17.0.20.1';
+
+  static String get javaRelativePath =>
+      p.join('bin', Platform.isWindows ? 'java.exe' : 'java');
 
   /// JAR / DEX 蜘蛛运行时是否就绪。
   ///
@@ -42,12 +45,12 @@ class JvmRuntime {
   /// 桌面端的「JRE 17 + dex2jar」。只有桌面端才要求 JRE + dex2jar 已安装。
   static Future<bool> jarSpiderReady() async {
     if (Platform.isAndroid) return true;
-    if (Platform.isWindows) {
+    if (Platform.isWindows || Platform.isMacOS) {
       final jre = BundledRuntime.locate('jre');
       final d2j = BundledRuntime.locate('d2j');
       final libs = BundledRuntime.locate('libs');
       if (jre != null &&
-          File(p.join(jre.path, 'bin', 'java.exe')).existsSync() &&
+          File(p.join(jre.path, javaRelativePath)).existsSync() &&
           d2j != null &&
           File(p.join(d2j.path, 'dex-tools-v2.4.jar')).existsSync() &&
           libs != null) {
@@ -58,15 +61,22 @@ class JvmRuntime {
     return instance.installed();
   }
 
-  /// JRE 压缩包；解压后取「含 bin/java.exe」的那层目录。
+  /// JRE 压缩包；解压后取「含 bin/java」的那层目录。
   /// 多个镜像：非 GitHub 镜像保留，GitHub 资产统一走 gh-proxy。
-  static const _jreUrls = <String>[
-    'https://mirrors.huaweicloud.com/openjdk/17.0.2/openjdk-17.0.2_windows-x64_bin.zip',
-    'https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jre/x64/windows/'
-        'OpenJDK17U-jre_x64_windows_hotspot_17.0.20.1_1.zip',
-    'https://gh-proxy.com/https://github.com/adoptium/temurin17-binaries/releases/download/'
-        'jdk-17.0.20.1%2B1/OpenJDK17U-jre_x64_windows_hotspot_17.0.20.1_1.zip',
-  ];
+  static List<String> get _jreUrls => Platform.isMacOS
+      ? const [
+          'https://github.com/adoptium/temurin17-binaries/releases/download/'
+              'jdk-17.0.21.1%2B2/OpenJDK17U-jre_aarch64_mac_hotspot_17.0.21.1_2.tar.gz',
+          'https://gh-proxy.com/https://github.com/adoptium/temurin17-binaries/releases/download/'
+              'jdk-17.0.21.1%2B2/OpenJDK17U-jre_aarch64_mac_hotspot_17.0.21.1_2.tar.gz',
+        ]
+      : const [
+          'https://mirrors.huaweicloud.com/openjdk/17.0.2/openjdk-17.0.2_windows-x64_bin.zip',
+          'https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jre/x64/windows/'
+              'OpenJDK17U-jre_x64_windows_hotspot_17.0.20.1_1.zip',
+          'https://gh-proxy.com/https://github.com/adoptium/temurin17-binaries/releases/download/'
+              'jdk-17.0.20.1%2B1/OpenJDK17U-jre_x64_windows_hotspot_17.0.20.1_1.zip',
+        ];
 
   /// dex2jar 整合包；GitHub 资产统一走 gh-proxy。
   static const _dexToolsUrls = <String>[
@@ -153,7 +163,7 @@ class JvmRuntime {
     if (cached != null) return cached;
     final dir = await _dir();
     final ok =
-        File(p.join(dir.path, 'jre', 'bin', 'java.exe')).existsSync() &&
+        File(p.join(dir.path, 'jre', javaRelativePath)).existsSync() &&
         Directory(p.join(dir.path, 'd2j')).existsSync() &&
         Directory(p.join(dir.path, 'libs')).existsSync() &&
         Directory(p.join(dir.path, 'shims')).existsSync();
@@ -163,10 +173,10 @@ class JvmRuntime {
 
   String? get installPath => _cachedDir?.path;
 
-  /// java.exe 路径（未安装时为空串）。
+  /// Java 可执行文件路径（未安装时为空串）。
   Future<String> javaExecutable() async {
     final dir = await _dir();
-    final exe = File(p.join(dir.path, 'jre', 'bin', 'java.exe'));
+    final exe = File(p.join(dir.path, 'jre', javaRelativePath));
     return exe.existsSync() ? exe.path : '';
   }
 
@@ -261,8 +271,8 @@ class JvmRuntime {
   }
 
   Future<Directory> _install() async {
-    if (!Platform.isWindows) {
-      throw StateError('JVM 运行时目前仅支持 Windows');
+    if (!Platform.isWindows && !Platform.isMacOS) {
+      throw StateError('JVM 运行时目前仅支持 Windows 与 macOS');
     }
     final dir = await _dir();
     dir.createSync(recursive: true);
@@ -273,7 +283,7 @@ class JvmRuntime {
       // 缺失时仍走原来的下载逻辑，保证旧包/第三方打包也能用。
       _setProgress('准备随包运行时…', 0.03);
       BundledRuntime.seed('jre', Directory(p.join(dir.path, 'jre')));
-      if (!File(p.join(dir.path, 'jre', 'bin', 'java.exe')).existsSync()) {
+      if (!File(p.join(dir.path, 'jre', javaRelativePath)).existsSync()) {
         await _installJre(dir, http);
       }
       BundledRuntime.seed('d2j', Directory(p.join(dir.path, 'd2j')));
@@ -339,12 +349,16 @@ class JvmRuntime {
         if (stage.existsSync()) stage.deleteSync(recursive: true);
         stage.createSync(recursive: true);
         try {
-          await extractZipArchive(tmp.path, stage.path);
+          if (Platform.isMacOS) {
+            await extractTarGzArchive(tmp.path, stage.path);
+          } else {
+            await extractZipArchive(tmp.path, stage.path);
+          }
         } catch (e) {
           throw StateError('解压失败：$e');
         }
         final jreRoot = _findJavaRoot(stage);
-        if (jreRoot == null) throw StateError('解压后未找到 java.exe');
+        if (jreRoot == null) throw StateError('解压后未找到 Java 可执行文件');
         final target = Directory(p.join(dir.path, 'jre'));
         if (target.existsSync()) target.deleteSync(recursive: true);
         jreRoot.renameSync(target.path);
@@ -502,16 +516,16 @@ class JvmRuntime {
   }
 
   Directory? _findJavaRoot(Directory stage) {
-    final direct = File(p.join(stage.path, 'bin', 'java.exe'));
+    final direct = File(p.join(stage.path, javaRelativePath));
     if (direct.existsSync()) return stage;
     for (final entity in stage.listSync()) {
       if (entity is Directory) {
-        if (File(p.join(entity.path, 'bin', 'java.exe')).existsSync()) {
+        if (File(p.join(entity.path, javaRelativePath)).existsSync()) {
           return entity;
         }
         for (final inner in entity.listSync()) {
           if (inner is Directory &&
-              File(p.join(inner.path, 'bin', 'java.exe')).existsSync()) {
+              File(p.join(inner.path, javaRelativePath)).existsSync()) {
             return inner;
           }
         }

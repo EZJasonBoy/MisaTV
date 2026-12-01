@@ -2368,6 +2368,12 @@ class _TopBar extends StatelessWidget {
             ),
             if (hasCustomWindowChrome)
               IconButton(
+                tooltip: '最小化',
+                onPressed: () => unawaited(minimizeAppWindow()),
+                icon: const Icon(Icons.remove_rounded),
+              ),
+            if (hasCustomWindowChrome)
+              IconButton(
                 tooltip: '退出软件',
                 onPressed: closeAppWindow,
                 icon: const Icon(Icons.power_settings_new_rounded),

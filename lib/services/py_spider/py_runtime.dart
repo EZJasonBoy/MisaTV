@@ -22,27 +22,40 @@ class PyRuntimeProgress {
 
 /// TVBox .py 蜘蛛的 Python 运行时。
 ///
-/// - Windows：优先复制发布包内置的 Python 3.11 与 requests/lxml 等依赖；
-///   只有损坏包或旧版本安装才回落官方 embeddable 包与 PyPI wheel。
-///   embed 包 _pth 隔离由 runner.py 手动注入 sys.path。
+/// - Windows / macOS：优先复制发布包内置的 Python 3.11 与 requests/lxml 等依赖；
+///   只有损坏包或旧版本安装才回落对应平台的官方运行时与 PyPI wheel。
 /// - Android：CPython 由 Chaquopy 随 APK 内置（Android 10+ 禁止执行应用数据目录
-///   里下载的可执行文件，不能照搬 Windows 的 python.exe）。这里只负责把
+///   里下载的可执行文件，不能照搬桌面的 python.exe）。这里只负责把
 ///   runner.py / base/spider.py 落到私有目录，供进程内 `import runner` 使用。
 class PyRuntime {
   PyRuntime._();
   static final instance = PyRuntime._();
 
-  static const version = '3.11.6';
+  static String get version => Platform.isMacOS ? '3.11.18' : '3.11.6';
+
+  static String get executableRelativePath =>
+      Platform.isWindows ? 'python.exe' : p.join('bin', 'python');
+
+  static String get sitePackagesRelativePath => Platform.isWindows
+      ? p.join('Lib', 'site-packages')
+      : p.join('lib', 'python3.11', 'site-packages');
 
   /// runner.py / base/spider.py 的资源版本：升级后强制重写旧运行时里的这两个文件。
   static const assetsVersion = 9;
-  static const _embedUrls = <String>[
-    'https://mirrors.huaweicloud.com/python/$version/python-$version-embed-amd64.zip',
-    'https://mirrors.aliyun.com/python-release/windows/python-$version-embed-amd64.zip',
-    'https://registry.npmmirror.com/-/binary/python/$version/python-$version-embed-amd64.zip',
-    'https://www.python.org/ftp/python/$version/python-$version-embed-amd64.zip',
-    'https://mirrors.tuna.tsinghua.edu.cn/python/$version/python-$version-embed-amd64.zip',
-  ];
+  static List<String> get _embedUrls => Platform.isMacOS
+      ? const [
+          'https://github.com/astral-sh/python-build-standalone/releases/download/'
+              '20261124/cpython-3.11.18%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz',
+          'https://gh-proxy.com/https://github.com/astral-sh/python-build-standalone/releases/download/'
+              '20261124/cpython-3.11.18%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz',
+        ]
+      : [
+          'https://mirrors.huaweicloud.com/python/$version/python-$version-embed-amd64.zip',
+          'https://mirrors.aliyun.com/python-release/windows/python-$version-embed-amd64.zip',
+          'https://registry.npmmirror.com/-/binary/python/$version/python-$version-embed-amd64.zip',
+          'https://www.python.org/ftp/python/$version/python-$version-embed-amd64.zip',
+          'https://mirrors.tuna.tsinghua.edu.cn/python/$version/python-$version-embed-amd64.zip',
+        ];
   static const _simpleBases = <String>[
     'https://mirrors.aliyun.com/pypi/simple/',
     'https://mirrors.huaweicloud.com/repository/pypi/simple/',
@@ -62,12 +75,20 @@ class PyRuntime {
       'py3-none-any',
     ], true),
     _WheelSpec('idna', 'idna', ['py3-none-any'], true),
-    _WheelSpec('lxml', 'lxml', ['cp311-cp311-win_amd64'], false),
+    _WheelSpec('lxml', 'lxml', [
+      'cp311-cp311-win_amd64',
+      'cp311-cp311-macosx_11_0_arm64',
+      'cp311-cp311-macosx_10_9_universal2',
+    ], false),
     _WheelSpec('beautifulsoup4', 'bs4', ['py3-none-any'], false),
     _WheelSpec('soupsieve', 'soupsieve', ['py3-none-any'], false),
     _WheelSpec('pycryptodome', 'Crypto', [
       'cp311-cp311-win_amd64',
       'cp35-abi3-win_amd64',
+      'cp311-cp311-macosx_11_0_arm64',
+      'cp35-abi3-macosx_11_0_arm64',
+      'cp311-cp311-macosx_10_9_universal2',
+      'cp35-abi3-macosx_10_9_universal2',
     ], false),
     _WheelSpec('pyquery', 'pyquery', ['py3-none-any'], false),
     _WheelSpec('cssselect', 'cssselect', [
@@ -131,9 +152,9 @@ class PyRuntime {
     if (cached != null) return cached;
     final dir = await _dir();
     final ok =
-        File(p.join(dir.path, 'python.exe')).existsSync() &&
+        File(p.join(dir.path, executableRelativePath)).existsSync() &&
         File(p.join(dir.path, 'runner.py')).existsSync() &&
-        Directory(p.join(dir.path, 'Lib', 'site-packages', 'requests'))
+        Directory(p.join(dir.path, sitePackagesRelativePath, 'requests'))
             .existsSync();
     _cachedInstalled = ok;
     return ok;
@@ -162,7 +183,7 @@ class PyRuntime {
       _patching = task;
       return task.whenComplete(() => _patching = null);
     }
-    if (!File(p.join(dir.path, 'python.exe')).existsSync()) return;
+    if (!File(p.join(dir.path, executableRelativePath)).existsSync()) return;
     if (await assetsCurrent()) return;
     await ensureInstalled();
   }
@@ -205,7 +226,7 @@ class PyRuntime {
 
   Future<Directory> _install() async {
     final dir = await _dir();
-    final pythonExe = File(p.join(dir.path, 'python.exe'));
+    final pythonExe = File(p.join(dir.path, executableRelativePath));
     dir.createSync(recursive: true);
     final http = RuntimeFetch.newClient();
     AppLog.i('py', '开始安装 Python 运行时 $version → ${dir.path}');
@@ -221,7 +242,7 @@ class PyRuntime {
       await _writeRunner(dir);
       _cachedInstalled = null;
       if (!await installed()) {
-        throw StateError('Python 运行时安装不完整（缺少 python.exe / requests）');
+        throw StateError('Python 运行时安装不完整（缺少解释器 / requests）');
       }
       AppLog.i('py', 'Python 运行时安装完成');
       _setProgress('Python 运行时已就绪', 1);
@@ -260,12 +281,16 @@ class PyRuntime {
         if (size < 1024 * 1024) throw StateError('下载内容过小（$size 字节）');
         _setProgress('解压 Python 运行时…', 0.58);
         try {
-          await extractZipArchive(tmp.path, dir.path);
+          if (Platform.isMacOS) {
+            await extractTarGzArchive(tmp.path, dir.path);
+          } else {
+            await extractZipArchive(tmp.path, dir.path);
+          }
         } catch (e) {
           throw StateError('解压失败：$e');
         }
-        if (!File(p.join(dir.path, 'python.exe')).existsSync()) {
-          throw StateError('解压后未找到 python.exe');
+        if (!File(p.join(dir.path, executableRelativePath)).existsSync()) {
+          throw StateError('解压后未找到 Python 解释器');
         }
         return;
       } catch (e) {
@@ -282,7 +307,7 @@ class PyRuntime {
   }
 
   Future<void> _installWheels(Directory dir, HttpClient http) async {
-    final sitePackages = Directory(p.join(dir.path, 'Lib', 'site-packages'));
+    final sitePackages = Directory(p.join(dir.path, sitePackagesRelativePath));
     sitePackages.createSync(recursive: true);
     final marker = File(p.join(sitePackages.path, '.kniephos-libs-v2'));
     if (marker.existsSync() &&
@@ -419,12 +444,7 @@ class PyRuntime {
         for (final tag in wheel.tags) {
           final candidates = <String>[];
           for (final href in hrefs) {
-            if (!href.contains(tag)) continue;
-            if (href.contains('macosx') ||
-                href.contains('manylinux') ||
-                href.contains('musllinux')) {
-              continue;
-            }
+            if (!href.contains(tag) || !_wheelPlatformAllowed(href)) continue;
             if (wheel.version.isNotEmpty &&
                 _wheelVersion(href) != wheel.version) {
               continue;
@@ -450,6 +470,21 @@ class PyRuntime {
       }
     }
     return null;
+  }
+
+  bool _wheelPlatformAllowed(String href) {
+    final name = href.toLowerCase();
+    if (Platform.isWindows) {
+      return !name.contains('macosx') &&
+          !name.contains('manylinux') &&
+          !name.contains('musllinux');
+    }
+    if (Platform.isMacOS) {
+      return !name.contains('win_') &&
+          !name.contains('manylinux') &&
+          !name.contains('musllinux');
+    }
+    return true;
   }
 
   /// wheel 文件名第二段就是版本号（`requests-2.32.3-py3-none-any.whl`）。

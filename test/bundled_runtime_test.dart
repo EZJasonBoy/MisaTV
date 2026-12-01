@@ -38,6 +38,20 @@ void main() {
       expect(File(p.join(dir!.path, 'bin/java.exe')).existsSync(), isTrue);
     });
 
+    test('locate 命中 macOS Contents/Resources/runtime/<name>', () {
+      final macos = Directory(p.join(tmp.path, 'kniephos.app', 'Contents', 'MacOS'))
+        ..createSync(recursive: true);
+      final bundled = Directory(
+        p.join(tmp.path, 'kniephos.app', 'Contents', 'Resources', 'runtime', 'jre'),
+      )..createSync(recursive: true);
+      File(p.join(bundled.path, 'bin', 'java'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('java');
+      final dir = BundledRuntime.locate('jre', exeDir: macos.path);
+      expect(dir, isNotNull);
+      expect(File(p.join(dir!.path, 'bin', 'java')).existsSync(), isTrue);
+    });
+
     test('seed 把嵌套目录整体复制到目标', () {
       makeBundled('jre', {
         'bin/java.exe': 'java',
@@ -54,6 +68,17 @@ void main() {
         'GPL',
       );
     });
+
+    test('seed 在 Unix 平台保留可执行位', () {
+      final bundled = makeBundled('node', {'bin/node': 'node'});
+      final source = File(p.join(bundled.path, 'bin', 'node'));
+      final chmod = Process.runSync('/bin/chmod', ['755', source.path]);
+      expect(chmod.exitCode, 0);
+      final target = Directory(p.join(tmp.path, 'out', 'node'));
+      expect(BundledRuntime.seed('node', target, exeDir: tmp.path), isTrue);
+      final copied = File(p.join(target.path, 'bin', 'node'));
+      expect(copied.statSync().mode & 0x111, isNot(0));
+    }, skip: Platform.isWindows);
 
     test('目标已存在时保留已有文件并补齐缺失文件', () {
       makeBundled('jre', {

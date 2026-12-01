@@ -33,7 +33,6 @@ import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/volume_hud.dart';
 import '../widgets/volume_sheet.dart';
 import '../../services/drive/drive_line_hint.dart';
-import '../../services/dlna/dlna.dart';
 import '../../services/download/video_download_service.dart';
 import '../../services/torrent/magnet.dart';
 import '../../services/boss_key/boss_key_service.dart';
@@ -61,7 +60,6 @@ import '../../services/subtitle/subtitle_models.dart';
 import '../../services/lan/flow_client.dart';
 import '../../services/lan/flow_payload.dart';
 import '../../services/lan/lan_discovery.dart';
-import '../widgets/dlna_cast_sheet.dart';
 import '../widgets/subtitle_panel.dart';
 import '../widgets/video_download_dialog.dart';
 import '../../state/app_state.dart';
@@ -493,6 +491,9 @@ class _PlayerPageState extends State<PlayerPage>
       duration: const Duration(milliseconds: 260),
       value: 1,
     );
+    if (_isDesktop) {
+      windowFullScreen.addListener(_onNativeFullScreenChanged);
+    }
     // 首屏先把控制栏收起来（进播放器就直接看画面），用户单击再唤出。
     //
     // 不用 `_hideTimer`：那个计时器归光标逻辑所有（[_onPointerMove] 会重建它），
@@ -2357,6 +2358,13 @@ class _PlayerPageState extends State<PlayerPage>
     hint: '↑ / ↓ 以 5% 步进调节，M 静音；播放器音量与 Windows 系统音量互不影响。',
   );
 
+  void _onNativeFullScreenChanged() {
+    if (!mounted || _fsToggling) return;
+    final next = windowFullScreen.value;
+    if (_fullscreen == next) return;
+    setState(() => _fullscreen = next);
+  }
+
   Future<void> _toggleFullscreen() async {
     // 小窗也允许全屏：进入全屏后临时铺满屏幕，退出全屏时窗口恢复成原来的
     // 小窗尺寸，`_mini` 状态保持不变。
@@ -2541,6 +2549,9 @@ class _PlayerPageState extends State<PlayerPage>
           SystemChrome.setPreferredOrientations(const <DeviceOrientation>[]),
         );
       }
+    }
+    if (_isDesktop) {
+      windowFullScreen.removeListener(_onNativeFullScreenChanged);
     }
     super.dispose();
   }
@@ -3394,13 +3405,6 @@ class _PlayerPageState extends State<PlayerPage>
                             color: Colors.white,
                           ),
                   ),
-                // DLNA 投屏：TV 版移除（电视自己就是被投屏目标，且已有「流转」）。
-                if (!mini && _isDesktop && !kMisaTv)
-                  IconButton(
-                    tooltip: '投屏到电视（DLNA）',
-                    onPressed: _castToDevice,
-                    icon: const Icon(Icons.cast_rounded, color: Colors.white),
-                  ),
                 // 一起看：TV 版移除（单台电视没有「一起看」的使用场景）。
                 if (!mini && _isDesktop && !kMisaTv)
                   IconButton(
@@ -3429,7 +3433,9 @@ class _PlayerPageState extends State<PlayerPage>
                             color: Colors.white,
                           ),
                   ),
-                if (!mini)
+                if (!mini &&
+                    !kMisaTv &&
+                    defaultTargetPlatform == TargetPlatform.android)
                   IconButton(
                     tooltip: _sleepTimer.active
                         ? '睡眠定时：${sleepTimerBadge(_sleepTimer.state, DateTime.now().millisecondsSinceEpoch)}'
@@ -3455,7 +3461,7 @@ class _PlayerPageState extends State<PlayerPage>
                   ),
                 // 最小化到任务栏：只在桌面窗口有意义（移动端没有窗口，
                 // 全屏时缩下去会让人以为播放器崩了）。
-                if (!mini && _isDesktop && !_fullscreen)
+                if (!mini && hasCustomWindowChrome && !_fullscreen)
                   IconButton(
                     tooltip: '最小化',
                     onPressed: () => unawaited(minimizeAppWindow()),

@@ -3461,7 +3461,7 @@ class JarSpiderService {
       }
     }
     final java = await runtime.javaExecutable();
-    if (java.isEmpty) throw SourceException('JVM 运行时缺少 java.exe，请重新安装应用后重试');
+    if (java.isEmpty) throw SourceException('JVM 运行时缺少 Java 可执行文件，请重新安装应用后重试');
     final jvmDir = (await runtime.directory()).path;
     await runtime.ensureShims();
     await _syncCreds(site);

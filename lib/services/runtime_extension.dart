@@ -15,14 +15,17 @@ extension RuntimeExtensionInfo on RuntimeExtension {
     RuntimeExtension.python => 'Python 运行时',
   };
 
-  /// Windows 的 Python / JVM / 加固壳运行时均随发布包内置；
+  /// Windows / macOS 的 Python / JVM / 加固壳运行时均随发布包内置；
   /// Android 的 Python 由 Chaquopy 随 APK 内置，JAR 源走 ART / DexClassLoader。
   bool get supported => switch (this) {
     RuntimeExtension.python =>
-      !kIsWeb &&
-          (defaultTargetPlatform == TargetPlatform.windows ||
-              defaultTargetPlatform == TargetPlatform.android),
-    _ => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows,
+        !kIsWeb &&
+            (defaultTargetPlatform == TargetPlatform.windows ||
+                defaultTargetPlatform == TargetPlatform.macOS ||
+                defaultTargetPlatform == TargetPlatform.android),
+    _ => !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.windows ||
+            defaultTargetPlatform == TargetPlatform.macOS),
   };
 
   Future<bool> installed() async {
@@ -69,7 +72,7 @@ extension RuntimePromptResultMessage on RuntimePromptResult {
   };
 }
 
-/// 运行时就绪检查：Windows 直接准备随包组件，不再弹下载确认框。
+/// 运行时就绪检查：Windows / macOS 直接准备随包组件，不再弹下载确认框。
 class RuntimeInstallPrompt {
   RuntimeInstallPrompt._();
 
@@ -79,7 +82,8 @@ class RuntimeInstallPrompt {
     if (await kind.installed()) return RuntimePromptResult.ready;
     if (!kind.supported) return RuntimePromptResult.unavailable;
     if (kind.installing) return RuntimePromptResult.preparing;
-    if (defaultTargetPlatform != TargetPlatform.windows) {
+    if (defaultTargetPlatform != TargetPlatform.windows &&
+        defaultTargetPlatform != TargetPlatform.macOS) {
       return RuntimePromptResult.unavailable;
     }
     try {

@@ -15,12 +15,12 @@ import 'jvm_runtime.dart';
 
 /// 加固壳（Guard / DexNative）支持：ARM 原生桥运行期。
 ///
-/// 只用于**首次解包**：unidbg 在 Windows x64 上执行 jar 内的 AArch64 / ARM32 `.so`，
-/// 把壳里加密的 payload 解密成普通 jar 并缓存；之后所有调用改走 shell-shim
-/// 纯 Java 快路径，不再启动模拟器。
+/// 只用于**首次解包**：unidbg 在 Windows x64 / macOS arm64 上执行 jar 内的
+/// AArch64 / ARM32 `.so`，把壳里加密的 payload 解密成普通 jar 并缓存；之后所有调用改走
+/// shell-shim 纯 Java 快路径，不再启动模拟器。
 ///
 /// 运行期 = unidbg 0.9.9 + ASM 等 18 个 Maven 包（约 39 MB）。
-/// Windows 发布包已全部随包内置；下载逻辑只保留给损坏包或旧版本安装。
+/// Windows / macOS 发布包已全部随包内置；下载逻辑只保留给损坏包或旧版本安装。
 class ArmBridgeRuntime {
   ArmBridgeRuntime._();
   static final instance = ArmBridgeRuntime._();
@@ -125,8 +125,8 @@ class ArmBridgeRuntime {
   }
 
   Future<Directory> _install() async {
-    if (!Platform.isWindows) {
-      throw StateError('加固壳支持目前仅支持 Windows');
+    if (!Platform.isWindows && !Platform.isMacOS) {
+      throw StateError('加固壳支持目前仅支持 Windows 与 macOS');
     }
     // 桥本体随 JVM 运行时安装写入 shims；没有它 ARM 运行期没有意义。
     await JvmRuntime.instance.ensureInstalled();

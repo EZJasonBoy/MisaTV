@@ -1,6 +1,6 @@
 name: Build Android TV APK
 
-# TV 精简版：只发沉浸观影界面，砍掉常规 UI / 一起看 / DLNA / 外部播放器，
+# TV 精简版：只发沉浸观影界面，砍掉常规 UI / 一起看 / 外部播放器，
 # 并剔除安卓上无读取者的资源（assets/jvm、assets/aria2）与多余字体。
 #
 # 与 build-android.yml 的关系：
@@ -109,7 +109,7 @@ jobs:
       - name: Build TV release APK
         # MISA_TV=true 让 Dart 侧走 TV 分支：
         #   · AppShell 强制 ImmersiveShell（不编译常规页面路径）
-        #   · 播放器不显示一起看 / DLNA 入口
+        #   · 播放器不显示一起看入口
         run: |
           # 上一步改过 pubspec（字体声明），先刷新依赖再构建。
           # flutter build 默认也会跑 pub get，这里显式写一次让意图更明确，
