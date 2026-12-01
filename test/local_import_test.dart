@@ -207,9 +207,8 @@ void main() {
     test('TXT 格式订阅可被安卓配置目录导入识别', () {
       final root = Directory.systemTemp.createTempSync('kniephos-find-txt-');
       try {
-        File(
-          p.join(root.path, 'README.txt'),
-        ).writeAsStringSync('说明文本提到 "sites"，但不是合法 JSON');
+        File(p.join(root.path, 'README.txt'))
+            .writeAsStringSync('说明文本提到 "sites"，但不是合法 JSON');
         final config = File(p.join(root.path, 'config.txt'))
           ..writeAsStringSync('{"sites":[]}');
         expect(
@@ -249,7 +248,9 @@ void main() {
     });
 
     test('带注释和尾逗号的宽容 JSON 配置仍可识别', () {
-      final root = Directory.systemTemp.createTempSync('kniephos-find-lenient-');
+      final root = Directory.systemTemp.createTempSync(
+        'kniephos-find-lenient-',
+      );
       try {
         final config = File(p.join(root.path, 'config.txt'))
           ..writeAsStringSync('''{

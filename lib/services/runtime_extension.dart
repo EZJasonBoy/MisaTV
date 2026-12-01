@@ -19,13 +19,14 @@ extension RuntimeExtensionInfo on RuntimeExtension {
   /// Android 的 Python 由 Chaquopy 随 APK 内置，JAR 源走 ART / DexClassLoader。
   bool get supported => switch (this) {
     RuntimeExtension.python =>
-        !kIsWeb &&
-            (defaultTargetPlatform == TargetPlatform.windows ||
-                defaultTargetPlatform == TargetPlatform.macOS ||
-                defaultTargetPlatform == TargetPlatform.android),
-    _ => !kIsWeb &&
-        (defaultTargetPlatform == TargetPlatform.windows ||
-            defaultTargetPlatform == TargetPlatform.macOS),
+      !kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.windows ||
+              defaultTargetPlatform == TargetPlatform.macOS ||
+              defaultTargetPlatform == TargetPlatform.android),
+    _ =>
+      !kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.windows ||
+              defaultTargetPlatform == TargetPlatform.macOS),
   };
 
   Future<bool> installed() async {

@@ -44,9 +44,8 @@ Future<void> activateProfileWithFeedback(
     await app.activateProfile(id);
   } catch (e) {
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('切换失败：$e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('切换失败：$e')));
     }
   }
 }
@@ -90,9 +89,8 @@ class _RepoPickerPanelState extends State<_RepoPickerPanel> {
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('切换失败：$e')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('切换失败：$e')));
       }
     } finally {
       if (mounted) setState(() => _busyProfileId = null);
@@ -106,15 +104,13 @@ class _RepoPickerPanelState extends State<_RepoPickerPanel> {
     try {
       await app.refreshDepot(group.id);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已刷新多仓「${group.name}」')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('已刷新多仓「${group.name}」')));
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('刷新多仓失败：$e')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('刷新多仓失败：$e')));
       }
     } finally {
       if (mounted) setState(() => _busyDepotId = null);
@@ -134,7 +130,12 @@ class _RepoPickerPanelState extends State<_RepoPickerPanel> {
 
     return FocusTraversalGroup(
       child: Padding(
-        padding: EdgeInsets.fromLTRB(large ? 28 : 20, large ? 24 : 16, large ? 28 : 20, large ? 24 : 20),
+        padding: EdgeInsets.fromLTRB(
+          large ? 28 : 20,
+          large ? 24 : 16,
+          large ? 28 : 20,
+          large ? 24 : 20,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -227,11 +228,12 @@ class _SectionLabel extends StatelessWidget {
       padding: EdgeInsets.only(bottom: large ? 10 : 6, top: large ? 4 : 0),
       child: Text(
         text,
-        style: (large ? theme.textTheme.titleMedium : theme.textTheme.labelMedium)
-            ?.copyWith(
-              fontWeight: FontWeight.w800,
-              color: theme.colorScheme.onSurface.withValues(alpha: 0.72),
-            ),
+        style:
+            (large ? theme.textTheme.titleMedium : theme.textTheme.labelMedium)
+                ?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.72),
+                ),
       ),
     );
   }
@@ -271,10 +273,11 @@ class _GroupHeader extends StatelessWidget {
                   group.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: (large
-                          ? theme.textTheme.titleLarge
-                          : theme.textTheme.titleSmall)
-                      ?.copyWith(fontWeight: FontWeight.w800),
+                  style:
+                      (large
+                              ? theme.textTheme.titleLarge
+                              : theme.textTheme.titleSmall)
+                          ?.copyWith(fontWeight: FontWeight.w800),
                 ),
                 Text(
                   '${group.children.length} 个子仓 · ${group.loadedCount} 已加载',
@@ -365,10 +368,11 @@ class _ProfileOption extends StatelessWidget {
                       profile.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: (large
-                              ? theme.textTheme.titleMedium
-                              : theme.textTheme.titleSmall)
-                          ?.copyWith(fontWeight: FontWeight.w700),
+                      style:
+                          (large
+                                  ? theme.textTheme.titleMedium
+                                  : theme.textTheme.titleSmall)
+                              ?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 2),
                     Text(

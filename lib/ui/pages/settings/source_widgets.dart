@@ -1467,9 +1467,7 @@ class _DepotGroupTile extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('删除多仓「${group.name}」？'),
-        content: Text(
-          '将删除本机保存的 ${group.children.length} 个子仓档案，不影响源站。',
-        ),
+        content: Text('将删除本机保存的 ${group.children.length} 个子仓档案，不影响源站。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -1543,9 +1541,9 @@ class _ProfileTile extends StatelessWidget {
                     asLive
                         ? '${profile.liveCount} 个直播源 · 只切换直播，不影响点播'
                         : profile.isLazy
-                            ? '未加载 · 切换时拉取，不会合并其它子仓'
-                            : '${profile.siteCount} 站点 · ${profile.liveCount} 直播 · '
-                                  '${profile.report.ok} 可用${profile.report.degraded > 0 ? ' / ${profile.report.degraded} 降级' : ''}',
+                        ? '未加载 · 切换时拉取，不会合并其它子仓'
+                        : '${profile.siteCount} 站点 · ${profile.liveCount} 直播 · '
+                              '${profile.report.ok} 可用${profile.report.degraded > 0 ? ' / ${profile.report.degraded} 降级' : ''}',
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: theme.colorScheme.onSurface.withValues(
                         alpha: 0.70,

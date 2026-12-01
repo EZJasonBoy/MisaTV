@@ -124,9 +124,7 @@ void main() {
       final sidecar = Aria2Sidecar(supportDir: p.join('tmp', 'misatv'));
       expect(
         sidecar.exePath,
-        endsWith(
-          Platform.isWindows ? 'aria2c.exe' : p.join('bin', 'aria2c'),
-        ),
+        endsWith(Platform.isWindows ? 'aria2c.exe' : p.join('bin', 'aria2c')),
       );
     });
 

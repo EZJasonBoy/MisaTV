@@ -443,7 +443,8 @@ class SettingsPageState extends State<SettingsPage> {
                                 ],
                               ),
                               const SizedBox(height: 8),
-                              for (final profile in app.standaloneVodProfiles) ...[
+                              for (final profile
+                                  in app.standaloneVodProfiles) ...[
                                 _ProfileTile(profile: profile, app: app),
                                 const SizedBox(height: 8),
                               ],

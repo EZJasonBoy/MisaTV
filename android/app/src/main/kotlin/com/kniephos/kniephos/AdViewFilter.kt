@@ -42,15 +42,15 @@ internal object AdViewFilter {
 
     private fun isAdChild(child: View): Boolean {
         if (child.javaClass.name.contains("FlutterView")) return false
-        if (matchesText(child.contentDescription)) return true
-        if (child is TextView && matchesText(child.text)) return true
+        if (AdTextMatcher.matches(child.contentDescription)) return true
+        if (child is TextView && AdTextMatcher.matches(child.text)) return true
         return child is ViewGroup && containsAdText(child, depth = 0)
     }
 
     private fun containsAdText(view: View, depth: Int): Boolean {
         if (depth > 4 || view.javaClass.name.contains("FlutterView")) return false
-        if (matchesText(view.contentDescription)) return true
-        if (view is TextView && matchesText(view.text)) return true
+        if (AdTextMatcher.matches(view.contentDescription)) return true
+        if (view is TextView && AdTextMatcher.matches(view.text)) return true
         if (view !is ViewGroup) return false
         for (index in 0 until view.childCount) {
             if (containsAdText(view.getChildAt(index), depth + 1)) return true

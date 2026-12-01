@@ -2266,18 +2266,18 @@ class AppState extends ChangeNotifier {
     String? existingDepotId,
   }) async {
     final now = DateTime.now();
-    final depotId = existingDepotId ??
+    final depotId =
+        existingDepotId ??
         (url.trim().isNotEmpty
             ? url.trim()
             : 'local-${now.millisecondsSinceEpoch}');
-    final existingGroup =
-        profiles.where((p) => p.depotId == depotId).toList();
+    final existingGroup = profiles.where((p) => p.depotId == depotId).toList();
     final depotName = (name ?? '').trim().isNotEmpty
         ? name!.trim()
         : existingGroup.isNotEmpty &&
-                existingGroup.first.depotName.trim().isNotEmpty
-            ? existingGroup.first.depotName.trim()
-            : (url.isEmpty ? '本地多仓' : _nameFromUrl(url, profiles.length + 1));
+              existingGroup.first.depotName.trim().isNotEmpty
+        ? existingGroup.first.depotName.trim()
+        : (url.isEmpty ? '本地多仓' : _nameFromUrl(url, profiles.length + 1));
 
     final children = <ConfigProfile>[];
     final listedUrls = <String>{};
@@ -2379,9 +2379,7 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       warnings.add('默认子仓「${selected.name}」加载失败：$e');
     }
-    warnings.add(
-      '多仓共 ${children.length} 个子仓；仅加载「${selected.name}」，其余切换时拉取',
-    );
+    warnings.add('多仓共 ${children.length} 个子仓；仅加载「${selected.name}」，其余切换时拉取');
     notifyListeners();
     AppLog.i(
       'import',
@@ -2461,8 +2459,9 @@ class AppState extends ChangeNotifier {
       await store.setActiveSiteKey(activeSiteKey);
     }
     if (wasLive) {
-      activeLiveProfileId =
-          liveProfiles.isNotEmpty ? liveProfiles.first.id : null;
+      activeLiveProfileId = liveProfiles.isNotEmpty
+          ? liveProfiles.first.id
+          : null;
       _loadActiveLiveConfig();
       await store.setActiveLiveProfileId(activeLiveProfileId);
       await store.setActiveLiveKey(activeLiveKey);

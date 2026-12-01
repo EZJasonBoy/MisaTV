@@ -73,7 +73,12 @@ Future<AppState> _newApp(AppHttp http) async {
 
 String _siteConfig(String key) => jsonEncode({
   'sites': [
-    {'key': key, 'name': key.toUpperCase(), 'type': 0, 'api': 'https://$key.example/api'},
+    {
+      'key': key,
+      'name': key.toUpperCase(),
+      'type': 0,
+      'api': 'https://$key.example/api',
+    },
   ],
 });
 
