@@ -48,6 +48,7 @@ import '../widgets/empty_state.dart';
 import '../widgets/glass.dart';
 import '../widgets/import_sheet.dart';
 import '../widgets/name_input_dialog.dart';
+import '../widgets/repo_picker.dart';
 import '../widgets/uc_tv_login_dialog.dart';
 import '../widgets/update_dialog.dart';
 import '../widgets/xunlei_login_dialog.dart';
@@ -442,10 +443,13 @@ class SettingsPageState extends State<SettingsPage> {
                                 ],
                               ),
                               const SizedBox(height: 8),
-                              for (final profile in app.vodProfiles) ...[
+                              for (final profile in app.standaloneVodProfiles) ...[
                                 _ProfileTile(profile: profile, app: app),
-                                if (profile != app.vodProfiles.last)
-                                  const SizedBox(height: 8),
+                                const SizedBox(height: 8),
+                              ],
+                              for (final group in app.depotGroups) ...[
+                                _DepotGroupTile(group: group, app: app),
+                                const SizedBox(height: 8),
                               ],
                             ],
                           ),

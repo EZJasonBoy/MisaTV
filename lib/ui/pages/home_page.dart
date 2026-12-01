@@ -918,8 +918,11 @@ class _HomePageState extends State<HomePage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          '已导入 ${outcome.profile.name} · ${outcome.report.ok} 个可用站点'
-          '${outcome.report.degraded > 0 ? '，${outcome.report.degraded} 个降级' : ''}',
+          outcome.depotChildCount > 0
+              ? '已导入多仓「${outcome.profile.depotName}」· '
+                    '${outcome.depotChildCount} 个子仓，当前「${outcome.profile.name}」'
+              : '已导入 ${outcome.profile.name} · ${outcome.report.ok} 个可用站点'
+                    '${outcome.report.degraded > 0 ? '，${outcome.report.degraded} 个降级' : ''}',
         ),
       ),
     );

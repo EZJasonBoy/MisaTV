@@ -627,6 +627,9 @@ class ConfigProfile {
     this.deletedLiveKeys = const [],
     this.addedSiteKeys = const [],
     this.addedLiveKeys = const [],
+    this.depotId = '',
+    this.depotName = '',
+    this.depotOrder = 0,
   });
 
   final String id;
@@ -671,6 +674,20 @@ class ConfigProfile {
   /// 用户加进来的线路就消失了。
   final List<String> addedLiveKeys;
 
+  /// 多仓分组标识：在线多仓用仓库地址，本地多仓用生成的 id；单仓为空。
+  final String depotId;
+
+  /// 多仓显示名（仓库名，不是子仓名）。
+  final String depotName;
+
+  /// 子仓在多仓列表里的顺序，用于 UI 分组排序。
+  final int depotOrder;
+
+  bool get isDepotChild => depotId.isNotEmpty;
+
+  /// 多仓子仓尚未拉取正文：只保存元数据，切换时才加载，避免合并全部站点。
+  bool get isLazy => isDepotChild && rawJson.trim().isEmpty;
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
@@ -687,6 +704,9 @@ class ConfigProfile {
     if (deletedLiveKeys.isNotEmpty) 'deletedLiveKeys': deletedLiveKeys,
     if (addedSiteKeys.isNotEmpty) 'addedSiteKeys': addedSiteKeys,
     if (addedLiveKeys.isNotEmpty) 'addedLiveKeys': addedLiveKeys,
+    if (depotId.isNotEmpty) 'depotId': depotId,
+    if (depotName.isNotEmpty) 'depotName': depotName,
+    if (depotOrder != 0) 'depotOrder': depotOrder,
   };
 
   factory ConfigProfile.fromJson(Map<String, dynamic> j) => ConfigProfile(
@@ -715,7 +735,28 @@ class ConfigProfile {
     addedLiveKeys:
         (j['addedLiveKeys'] as List?)?.map((e) => e.toString()).toList() ??
         const [],
+    depotId: (j['depotId'] ?? '').toString(),
+    depotName: (j['depotName'] ?? '').toString(),
+    depotOrder: (j['depotOrder'] as num?)?.toInt() ?? 0,
   );
+}
+
+/// 多仓分组（由档案的 depotId 聚合而来，不单独持久化）。
+class ConfigDepotGroup {
+  const ConfigDepotGroup({
+    required this.id,
+    required this.name,
+    required this.children,
+  });
+
+  final String id;
+  final String name;
+  final List<ConfigProfile> children;
+
+  /// 在线多仓的仓库地址；本地多仓为空。
+  String get url => id.startsWith('http') ? id : '';
+
+  int get loadedCount => children.where((child) => !child.isLazy).length;
 }
 
 /// 订阅里的 `ext` 可能是字符串，也可能是 JSON 对象 / 数组。

@@ -80,12 +80,14 @@ class ImportOutcome {
     required this.report,
     this.warnings = const [],
     this.mergedCount = 0,
+    this.depotChildCount = 0,
   });
 
   final ConfigProfile profile;
   final ImportReport report;
   final List<String> warnings;
   final int mergedCount;
+  final int depotChildCount;
 
   int get siteCount => report.total;
 }
@@ -103,6 +105,7 @@ class ImportPreview {
     required this.removed,
     required this.changed,
     this.warnings = const [],
+    this.depotEntries = const [],
   });
 
   final String text;
@@ -115,8 +118,10 @@ class ImportPreview {
   final int removed;
   final int changed;
   final List<String> warnings;
+  final List<MultiConfigEntry> depotEntries;
 
   bool get isLiveOnly => siteCount == 0 && liveCount > 0;
+  bool get isDepot => depotEntries.isNotEmpty;
 }
 
 class AppException implements Exception {
@@ -493,6 +498,32 @@ class AppState extends ChangeNotifier {
   List<ConfigProfile> get liveProfiles =>
       profiles.where((p) => p.liveCount > 0).toList();
 
+  /// 非多仓的点播档案：选源弹层里仍用芯片快捷切换。
+  List<ConfigProfile> get standaloneVodProfiles =>
+      vodProfiles.where((p) => !p.isDepotChild).toList();
+
+  /// 多仓分组：只聚合元数据，不解析未加载子仓的正文。
+  List<ConfigDepotGroup> get depotGroups {
+    final order = <String>[];
+    final byId = <String, List<ConfigProfile>>{};
+    for (final profile in profiles) {
+      if (!profile.isDepotChild) continue;
+      if (!byId.containsKey(profile.depotId)) order.add(profile.depotId);
+      byId.putIfAbsent(profile.depotId, () => []).add(profile);
+    }
+    return [
+      for (final id in order)
+        ConfigDepotGroup(
+          id: id,
+          name: byId[id]!.first.depotName.trim().isNotEmpty
+              ? byId[id]!.first.depotName.trim()
+              : id,
+          children: byId[id]!
+            ..sort((a, b) => a.depotOrder.compareTo(b.depotOrder)),
+        ),
+    ];
+  }
+
   SourceBean? get activeSite {
     final c = config;
     if (c == null) return null;
@@ -827,6 +858,9 @@ class AppState extends ChangeNotifier {
             deletedLiveKeys: deletedLiveKeys.toList(),
             addedSiteKeys: p.addedSiteKeys,
             addedLiveKeys: addedLiveKeys.toList(),
+            depotId: p.depotId,
+            depotName: p.depotName,
+            depotOrder: p.depotOrder,
           )
         else
           p,
@@ -1026,6 +1060,9 @@ class AppState extends ChangeNotifier {
             deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: p.addedSiteKeys,
             addedLiveKeys: p.addedLiveKeys,
+            depotId: p.depotId,
+            depotName: p.depotName,
+            depotOrder: p.depotOrder,
           ),
         );
       } catch (_) {
@@ -1555,7 +1592,25 @@ class AppState extends ChangeNotifier {
       jarReady: jarReady,
     );
     if (parsed.multiUrls.isNotEmpty) {
-      throw AppException('多仓订阅暂不支持导入前预览，请直接导入');
+      final label = (name ?? '').trim().isNotEmpty
+          ? name!.trim()
+          : (url.isEmpty ? '本地多仓' : _nameFromUrl(url, profiles.length + 1));
+      return ImportPreview(
+        text: body,
+        url: url,
+        baseUrl: baseUrl,
+        name: label,
+        siteCount: 0,
+        liveCount: 0,
+        added: 0,
+        removed: 0,
+        changed: 0,
+        warnings: [
+          ...parsed.warnings,
+          '多仓：共 ${parsed.multiUrls.length} 个子仓；导入后仅加载第一个，其余切换时拉取',
+        ],
+        depotEntries: parsed.multiUrls,
+      );
     }
     final current = activeProfile;
     final currentConfig = current == null
@@ -2029,56 +2084,16 @@ class AppState extends ChangeNotifier {
     var rawJson = text;
 
     if (parsed.multiUrls.isNotEmpty) {
-      final configs = <SiteConfig>[];
-      final failures = <String>[];
-      for (final entry in parsed.multiUrls) {
-        try {
-          final res = await http.getText(
-            entry.url,
-            timeout: const Duration(seconds: 20),
-          );
-          _ensureTextResponse(res.body, res.contentType);
-          final sub = ConfigParser.parse(
-            res.body,
-            baseUrl: res.url,
-            jarReady: jarReady,
-          );
-          if (sub.multiUrls.isNotEmpty) {
-            failures.add(
-              '${entry.name.isEmpty ? entry.url : entry.name}: 嵌套多仓未展开',
-            );
-            continue;
-          }
-          configs.add(sub.config);
-          mergedCount++;
-        } catch (e) {
-          failures.add('${entry.name.isEmpty ? entry.url : entry.name}: $e');
-        }
+      if (replaceProfileId != null) {
+        throw AppException('该地址返回多仓列表，不能按单仓刷新；请从多仓入口导入');
       }
-      if (configs.isEmpty) {
-        throw AppException('多仓订阅展开失败：${failures.take(3).join('；')}');
-      }
-      final merged = ConfigParser.merge(configs);
-      rawJson = jsonEncode(merged.toJson());
-      bool usableOf(SourceBean s) => s.supported || (jarReady && s.isJarSpider);
-      parsed = ParsedConfig(
-        config: merged,
-        report: ConfigParser.buildImportReport([
-          for (final c in configs)
-            for (final s in c.sites)
-              SiteReportItem(
-                index: 0,
-                key: s.key,
-                name: s.name,
-                type: s.type,
-                api: s.api,
-                status: usableOf(s) ? 'OK' : 'DEGRADE',
-                message: usableOf(s) ? '已导入' : s.unsupportedReason,
-              ),
-        ]),
-        warnings: [...warnings, if (failures.isNotEmpty) ...failures],
+      return _importDepot(
+        parsed.multiUrls,
+        url: url,
+        baseUrl: baseUrl,
+        name: name,
+        activate: activate,
       );
-      warnings = parsed.warnings;
     }
 
     if (requireContent &&
@@ -2159,6 +2174,9 @@ class AppState extends ChangeNotifier {
       deletedLiveKeys: deletedLiveKeys,
       addedSiteKeys: addedKeys,
       addedLiveKeys: addedLiveKeys,
+      depotId: existing?.depotId ?? '',
+      depotName: existing?.depotName ?? '',
+      depotOrder: existing?.depotOrder ?? 0,
     );
 
     if (existing != null) {
@@ -2231,6 +2249,227 @@ class AppState extends ChangeNotifier {
       warnings: warnings,
       mergedCount: mergedCount,
     );
+  }
+
+  /// 多仓导入：只保存子仓元数据，默认仅拉取一个子仓。
+  ///
+  /// 对齐 FongMi/TV 的 depot 语义：`urls` 是可选子仓列表，不是站点合并清单。
+  /// 其余子仓保持 [ConfigProfile.isLazy]，切换时才拉取，避免一次性创建
+  /// 成千上万个适配器 / 运行时进程导致 ANR。
+  Future<ImportOutcome> _importDepot(
+    List<MultiConfigEntry> entries, {
+    required String url,
+    String? baseUrl,
+    String? name,
+    bool activate = true,
+    String? preferredChildUrl,
+    String? existingDepotId,
+  }) async {
+    final now = DateTime.now();
+    final depotId = existingDepotId ??
+        (url.trim().isNotEmpty
+            ? url.trim()
+            : 'local-${now.millisecondsSinceEpoch}');
+    final existingGroup =
+        profiles.where((p) => p.depotId == depotId).toList();
+    final depotName = (name ?? '').trim().isNotEmpty
+        ? name!.trim()
+        : existingGroup.isNotEmpty &&
+                existingGroup.first.depotName.trim().isNotEmpty
+            ? existingGroup.first.depotName.trim()
+            : (url.isEmpty ? '本地多仓' : _nameFromUrl(url, profiles.length + 1));
+
+    final children = <ConfigProfile>[];
+    final listedUrls = <String>{};
+    for (var i = 0; i < entries.length; i++) {
+      final entry = entries[i];
+      final childUrl = _resolveDepotChildUrl(entry.url, baseUrl ?? url);
+      if (childUrl.isEmpty) continue;
+      listedUrls.add(childUrl);
+      ConfigProfile? existing;
+      for (final p in profiles) {
+        if (p.url.trim() == childUrl &&
+            (p.depotId.isEmpty || p.depotId == depotId)) {
+          existing = p;
+          break;
+        }
+      }
+      final childName = entry.name.trim().isNotEmpty
+          ? entry.name.trim()
+          : existing?.name ?? _nameFromUrl(childUrl, i + 1);
+      if (existing != null && !existing.isLazy) {
+        children.add(
+          ConfigProfile(
+            id: existing.id,
+            name: existing.name,
+            url: existing.url,
+            baseUrl: existing.baseUrl,
+            rawJson: existing.rawJson,
+            importedAt: existing.importedAt,
+            report: existing.report,
+            siteCount: existing.siteCount,
+            liveCount: existing.liveCount,
+            lastRefreshAt: existing.lastRefreshAt,
+            deletedSiteKeys: existing.deletedSiteKeys,
+            deletedLiveKeys: existing.deletedLiveKeys,
+            addedSiteKeys: existing.addedSiteKeys,
+            addedLiveKeys: existing.addedLiveKeys,
+            depotId: depotId,
+            depotName: depotName,
+            depotOrder: i,
+          ),
+        );
+      } else {
+        children.add(
+          ConfigProfile(
+            id: existing?.id ?? 'p${now.millisecondsSinceEpoch}-$i',
+            name: childName,
+            url: childUrl,
+            baseUrl: existing?.baseUrl ?? '',
+            rawJson: '',
+            importedAt: existing?.importedAt ?? now,
+            siteCount: 0,
+            liveCount: 0,
+            lastRefreshAt: existing?.lastRefreshAt,
+            deletedSiteKeys: existing?.deletedSiteKeys ?? const [],
+            deletedLiveKeys: existing?.deletedLiveKeys ?? const [],
+            addedSiteKeys: existing?.addedSiteKeys ?? const [],
+            addedLiveKeys: existing?.addedLiveKeys ?? const [],
+            depotId: depotId,
+            depotName: depotName,
+            depotOrder: i,
+          ),
+        );
+      }
+    }
+    if (children.isEmpty) throw AppException('多仓列表为空');
+    // 仓库列表里消失但已加载的子仓保留，避免误删用户本地编辑 / 墓碑。
+    for (final p in existingGroup) {
+      if (!listedUrls.contains(p.url.trim()) && !p.isLazy) children.add(p);
+    }
+
+    final adoptedIds = {for (final child in children) child.id};
+    profiles = [
+      ...children,
+      for (final p in profiles)
+        if (p.depotId != depotId && !adoptedIds.contains(p.id)) p,
+    ];
+    if (activeProfileId != null &&
+        !profiles.any((p) => p.id == activeProfileId)) {
+      activeProfileId = vodProfiles.isNotEmpty ? vodProfiles.first.id : null;
+      _loadActiveConfig();
+    }
+    await _persistProfiles();
+
+    var selected = children.first;
+    if (preferredChildUrl != null) {
+      for (final child in children) {
+        if (child.url.trim() == preferredChildUrl.trim()) {
+          selected = child;
+          break;
+        }
+      }
+    }
+    final warnings = <String>[];
+    var loaded = false;
+    try {
+      final outcome = await refreshProfile(selected.id, activate: activate);
+      selected = outcome.profile;
+      loaded = true;
+    } catch (e) {
+      warnings.add('默认子仓「${selected.name}」加载失败：$e');
+    }
+    warnings.add(
+      '多仓共 ${children.length} 个子仓；仅加载「${selected.name}」，其余切换时拉取',
+    );
+    notifyListeners();
+    AppLog.i(
+      'import',
+      '导入多仓 name=$depotName children=${children.length} '
+          'selected=${selected.name} loaded=$loaded',
+    );
+    return ImportOutcome(
+      profile: selected,
+      report: selected.report,
+      warnings: warnings,
+      mergedCount: loaded ? 1 : 0,
+      depotChildCount: children.length,
+    );
+  }
+
+  String _resolveDepotChildUrl(String raw, String baseUrl) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    if (RegExp(r'^https?://', caseSensitive: false).hasMatch(trimmed)) {
+      return trimmed;
+    }
+    final base = baseUrl.trim();
+    if (base.isEmpty) return trimmed;
+    final baseUri = Uri.tryParse(base);
+    if (baseUri == null) return trimmed;
+    return baseUri.resolve(trimmed).toString();
+  }
+
+  /// 刷新多仓：重新拉取仓库列表，同步子仓元数据，并只刷新当前选中子仓。
+  Future<ImportOutcome> refreshDepot(String depotId) async {
+    ConfigDepotGroup? group;
+    for (final g in depotGroups) {
+      if (g.id == depotId) {
+        group = g;
+        break;
+      }
+    }
+    if (group == null) throw AppException('多仓不存在');
+    final url = group.url;
+    if (url.isEmpty) throw AppException('本地多仓没有可刷新的仓库地址');
+    final res = await _fetchSubscription(url);
+    _ensureTextResponse(res.body, res.contentType);
+    final entries = ConfigParser.parseCollection(
+      ConfigParser.decodePayload(res.body),
+    );
+    if (entries == null || entries.isEmpty) {
+      throw AppException('仓库地址没有返回多仓列表');
+    }
+    final active = activeProfile;
+    final preferActive = active != null && active.depotId == depotId;
+    return _importDepot(
+      entries,
+      url: url,
+      baseUrl: res.url,
+      name: group.name,
+      activate: preferActive,
+      preferredChildUrl: preferActive ? active.url : null,
+      existingDepotId: depotId,
+    );
+  }
+
+  /// 删除整个多仓分组（含所有子仓档案）。
+  Future<void> removeDepot(String depotId) async {
+    final ids = {
+      for (final p in profiles)
+        if (p.depotId == depotId) p.id,
+    };
+    if (ids.isEmpty) return;
+    final wasActive = ids.contains(activeProfileId);
+    final wasLive = ids.contains(activeLiveProfileId);
+    profiles = profiles.where((p) => !ids.contains(p.id)).toList();
+    if (wasActive) {
+      final vod = vodProfiles;
+      activeProfileId = vod.isNotEmpty ? vod.first.id : null;
+      _loadActiveConfig();
+      await store.setActiveProfileId(activeProfileId);
+      await store.setActiveSiteKey(activeSiteKey);
+    }
+    if (wasLive) {
+      activeLiveProfileId =
+          liveProfiles.isNotEmpty ? liveProfiles.first.id : null;
+      _loadActiveLiveConfig();
+      await store.setActiveLiveProfileId(activeLiveProfileId);
+      await store.setActiveLiveKey(activeLiveKey);
+    }
+    await _persistProfiles();
+    await _purgeUnusedJars();
+    notifyListeners();
   }
 
   /// 把用户手动导入 / 移动到该订阅的源在刷新时补回。
@@ -2425,6 +2664,10 @@ class AppState extends ChangeNotifier {
       await setActiveLiveProfile(id);
       return;
     }
+    if (profile.isLazy) {
+      await refreshProfile(id, activate: true);
+      return;
+    }
     activeProfileId = id;
     await store.setActiveProfileId(id);
     _loadActiveConfig();
@@ -2494,6 +2737,9 @@ class AppState extends ChangeNotifier {
                   deletedLiveKeys: p.deletedLiveKeys,
                   addedSiteKeys: p.addedSiteKeys,
                   addedLiveKeys: p.addedLiveKeys,
+                  depotId: p.depotId,
+                  depotName: p.depotName,
+                  depotOrder: p.depotOrder,
                 )
               : p,
         )
@@ -2722,6 +2968,9 @@ class AppState extends ChangeNotifier {
             deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: addedKeys,
             addedLiveKeys: p.addedLiveKeys,
+            depotId: p.depotId,
+            depotName: p.depotName,
+            depotOrder: p.depotOrder,
           )
         else
           p,
@@ -2852,6 +3101,9 @@ class AppState extends ChangeNotifier {
             deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: addedKeys,
             addedLiveKeys: p.addedLiveKeys,
+            depotId: p.depotId,
+            depotName: p.depotName,
+            depotOrder: p.depotOrder,
           )
         else
           p,
@@ -2911,6 +3163,9 @@ class AppState extends ChangeNotifier {
             deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: addedKeys,
             addedLiveKeys: p.addedLiveKeys,
+            depotId: p.depotId,
+            depotName: p.depotName,
+            depotOrder: p.depotOrder,
           )
         else
           p,
@@ -2987,6 +3242,9 @@ class AppState extends ChangeNotifier {
             deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: addedKeys,
             addedLiveKeys: p.addedLiveKeys,
+            depotId: p.depotId,
+            depotName: p.depotName,
+            depotOrder: p.depotOrder,
           )
         else
           p,

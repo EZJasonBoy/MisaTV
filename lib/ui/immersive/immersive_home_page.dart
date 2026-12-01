@@ -12,6 +12,7 @@ import '../../services/discover/discover_models.dart';
 import '../../services/jar_spider/spider_failure.dart';
 import '../../state/app_state.dart';
 import '../widgets/mouse_drag_scroll.dart';
+import '../widgets/repo_picker.dart';
 import 'focus_memory.dart';
 import 'hero_title_style.dart';
 import 'immersive_category_page.dart';
@@ -28,6 +29,7 @@ class ImmersiveHomePage extends StatefulWidget {
 
 class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
   String _siteKey = '__init__';
+  String _profileId = '__init__';
   bool _loading = true;
   String? _error;
   List<ImmersiveHeroItem> _hero = const [];
@@ -48,6 +50,9 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
   /// 首页整体的键盘 / 遥控器焦点入口：方向键在货架之间移动。
   final FocusNode _rootFocus = FocusNode(debugLabel: 'immersive-home');
 
+  /// 仓库 / 订阅切换按钮的焦点节点（TV 方向键可达）。
+  final FocusNode _repoFocus = FocusNode(debugLabel: 'immersive-repo');
+
   @override
   void initState() {
     super.initState();
@@ -60,6 +65,7 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
     }
     _focusNodes.clear();
     _rootFocus.dispose();
+    _repoFocus.dispose();
     super.dispose();
   }
 
@@ -101,8 +107,10 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
     super.didChangeDependencies();
     final app = AppScope.of(context);
     final key = app.activeSiteKey ?? '';
-    if (key == _siteKey) return;
+    final profileId = app.activeProfileId ?? '';
+    if (key == _siteKey && profileId == _profileId) return;
     _siteKey = key;
+    _profileId = profileId;
     _load();
   }
 
@@ -638,6 +646,29 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
                       ),
                     ),
                     const SizedBox(width: 10),
+                    TextButton.icon(
+                      focusNode: _repoFocus,
+                      onPressed: () => showImmersiveRepoPicker(context),
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                      ),
+                      icon: Icon(
+                        Icons.account_tree_rounded,
+                        size: 18,
+                        color: Colors.white.withValues(alpha: 0.72),
+                      ),
+                      label: Text(
+                        '仓库',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
                     PopupMenuButton<String>(
                       tooltip: '切换源',
                       initialValue: app.activeSiteKey,
