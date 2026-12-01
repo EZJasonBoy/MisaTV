@@ -6,7 +6,6 @@
    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <application
         android:requestLegacyExternalStorage="true"
-        android:extractNativeLibs="true"
         android:label="MisaTV"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"

@@ -128,11 +128,12 @@ android {
             // Node 启动器必须由系统解压到 nativeLibraryDir 后执行；
             // Android 10+ 不允许 exec 应用数据目录里的文件。
             //
-            // 不要在这里写 useLegacyPackaging = true：AndroidManifest 已经声明了
-            // android:extractNativeLibs="true"（同一个语义），而这条 packaging 级
-            // 开关会让 AGP 走旧打包路径，连带 resources.excludes 失效 ——
-            // 实测 TV 版因此把 assets/jvm（4.0 MB）和 assets/aria2（5.5 MB）
-            // 又打了进去，build-android-tv.yml 的裁剪断言直接失败。
+            // AGP 要求用它替代 manifest 里的 android:extractNativeLibs="true"：
+            // 两者同时出现会让 packageFullRelease 直接失败（实测报错原文
+            // "android:extractNativeLibs is set to true ... instead set
+            // android.packagingOptions.jniLibs.useLegacyPackaging"）。
+            // 所以 manifest 里那条属性必须删掉，不能靠注释说明。
+            useLegacyPackaging = true
             // 双保险：Flutter 的 configureAbis 会在插件 apply 时把所有默认 ABI 加回来，
             // 这里按本次实际构建的 ABI 再把不用的目录排除一次。1.2.0 的 APK 因此
             // 多带了 armv7/x86_64 的 ffmpeg/mdk，约 25 MB。
