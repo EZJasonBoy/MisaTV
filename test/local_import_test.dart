@@ -312,12 +312,16 @@ void main() {
       final site = (map['sites'] as List).first as Map<String, dynamic>;
 
       expect(site['jar'], fileUrlOf(jar.path));
+      // 不能直接比 dir.path：Windows runner 的用户目录可能是 8.3 短名
+      // （C:\Users\RUNNER~1\...），而 target.path 是长名
+      // （C:\Users\runneradmin\...）。两者指向同一个目录，但字符串不等，
+      // 会让这条断言在 CI 上稳定失败。统一解析成真实路径再比。
       expect(
         Directory(p.join(support.path, 'local_pkgs'))
             .listSync()
             .whereType<Directory>()
-            .map((dir) => dir.path),
-        [target.path],
+            .map((dir) => dir.resolveSymbolicLinksSync()),
+        [target.resolveSymbolicLinksSync()],
       );
     });
 
