@@ -8,9 +8,8 @@ import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../core/platform/window_service.dart';
 import '../pages/settings_page.dart';
-import 'immersive_favorites_page.dart';
-import 'immersive_history_page.dart';
 import 'immersive_home_page.dart';
+import 'immersive_library_page.dart';
 import 'immersive_live_page.dart';
 import 'immersive_metrics.dart';
 import 'immersive_search_page.dart';
@@ -52,8 +51,8 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     (icon: Icons.home_rounded, label: '首页'),
     (icon: Icons.search_rounded, label: '搜索'),
     (icon: Icons.live_tv_rounded, label: '直播'),
-    (icon: Icons.history_rounded, label: '历史'),
-    (icon: Icons.favorite_rounded, label: '收藏'),
+    // 历史与收藏合并成「追片」：两者是同一件事的两面（看过的 / 想看的）。
+    (icon: Icons.video_library_rounded, label: '追片'),
     (icon: Icons.settings_rounded, label: '设置'),
   ];
 
@@ -213,7 +212,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     });
     _tabNodes[index].requestFocus();
     _showChrome();
-    if (index == 4) unawaited(AppScope.of(context).checkFavoriteUpdates());
+    // 收藏更新检查已下移到 ImmersiveLibraryPage.initState。
   }
 
   Widget _pageAt(BuildContext context, int index) {
@@ -222,8 +221,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
       0 => const ImmersiveHomePage(),
       1 => const ImmersiveSearchPage(),
       2 => const ImmersiveLivePage(),
-      3 => const ImmersiveHistoryPage(),
-      4 => const ImmersiveFavoritesPage(),
+      3 => const ImmersiveLibraryPage(),
       _ => Padding(
         padding: EdgeInsets.only(top: ImmersiveMetrics.of(context).contentTop),
         child: SettingsPage(key: _settingsKey),

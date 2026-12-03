@@ -7,9 +7,8 @@ import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../core/platform/window_service.dart';
 import '../../core/theme/app_theme.dart';
-import '../pages/favorites_page.dart';
-import '../pages/history_page.dart';
 import '../pages/home_page.dart';
+import '../pages/library_page.dart';
 import '../pages/live_page.dart';
 import '../pages/search_page.dart';
 import '../pages/settings_page.dart';
@@ -65,15 +64,12 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
       outline: Icons.live_tv_outlined,
       label: '直播',
     ),
+    // 历史与收藏合并成「追片」一个 Tab：两者是同一件事的两面
+    // （看过的 / 想看的），拆成两个 Tab 只是让底部横条多一格。
     _NavItem(
-      icon: Icons.history_rounded,
-      outline: Icons.history_rounded,
-      label: '历史',
-    ),
-    _NavItem(
-      icon: Icons.favorite_rounded,
-      outline: Icons.favorite_border_rounded,
-      label: '收藏',
+      icon: Icons.video_library_rounded,
+      outline: Icons.video_library_outlined,
+      label: '追片',
     ),
     _NavItem(
       icon: Icons.settings_rounded,
@@ -151,8 +147,8 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
     if (index == _index) return;
     setState(() => _index = index);
     _indicator.animateTo(index.toDouble(), curve: Curves.easeOutCubic);
-    // 进入「收藏」时静默检查一次更新（AppState 内部 30 分钟节流）。
-    if (index == 4) unawaited(AppScope.of(context).checkFavoriteUpdates());
+    // 收藏更新检查已下移到 LibraryPage.initState：合并后收藏是追片页的
+    // 第二个分页，点开 Tab 不等于打开收藏分页。
   }
 
   @override
@@ -243,8 +239,7 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
         const HomePage(),
         const SearchPage(),
         const LivePage(),
-        const HistoryPage(),
-        const FavoritesPage(),
+        const LibraryPage(),
         SettingsPage(key: _settingsKey),
       ],
     );
