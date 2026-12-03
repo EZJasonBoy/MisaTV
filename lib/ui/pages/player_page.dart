@@ -3700,250 +3700,282 @@ class _PlayerPageState extends State<PlayerPage>
                     ),
                   ],
                 ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  if (!_isMobile && !_live)
-                    IconButton(
-                      tooltip: '上一集',
-                      onPressed: _index > 0
-                          ? () => _switchTo(_index - 1)
-                          : null,
-                      icon: Icon(
-                        Icons.skip_previous_rounded,
-                        color: _index > 0 ? Colors.white : Colors.white24,
-                      ),
-                    ),
-                  if (!_isMobile)
-                    IconButton(
-                      tooltip: _playing ? '暂停' : '播放',
-                      onPressed: _togglePlay,
-                      icon: Icon(
-                        _playing
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        color: Colors.white,
-                      ),
-                    ),
-                  if (!_isMobile && !_live)
-                    IconButton(
-                      tooltip: '下一集',
-                      onPressed: _index + 1 < _episodes.length
-                          ? () => _switchTo(_index + 1)
-                          : null,
-                      icon: Icon(
-                        Icons.skip_next_rounded,
-                        color: _index + 1 < _episodes.length
-                            ? Colors.white
-                            : Colors.white24,
-                      ),
-                    ),
-                  IconButton(
-                    tooltip: '刷新（重新取流）',
-                    onPressed: (_refreshing || _resolving)
-                        ? null
-                        : _refreshPlayback,
-                    icon: _refreshing
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                Colors.white,
-                              ),
+              // 控制条按可用宽度自适应：
+              //   · 宽屏原样铺开；
+              //   · 窄屏（分屏 / 小窗口）自动收起文字标签，只留图标；
+              //   · 仍然放不下时整条可横向滚动，绝不溢出。
+              //
+              // 修的是「窗口最小宽度被这排固定宽度按钮顶到 920px、
+              // 导致 Windows 分屏分不了」——以前靠窗口不能缩小来掩盖溢出，
+              // 现在把伸缩交给布局本身。
+              LayoutBuilder(
+                builder: (context, barConstraints) {
+                  // 每个 IconButton 约 48，文字按钮约 90~110，7 个 _barAction
+                  // 各约 70。实测全展开约 900+，低于 1000 就先收文字。
+                  final compact = barConstraints.maxWidth < 1000;
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        if (!_isMobile && !_live)
+                          IconButton(
+                            tooltip: '上一集',
+                            onPressed: _index > 0
+                                ? () => _switchTo(_index - 1)
+                                : null,
+                            icon: Icon(
+                              Icons.skip_previous_rounded,
+                              color: _index > 0 ? Colors.white : Colors.white24,
                             ),
-                          )
-                        : Icon(
-                            Icons.refresh_rounded,
-                            color: (_resolving || _index < 0)
-                                ? Colors.white24
-                                : Colors.white,
                           ),
-                  ),
-                  IconButton(
-                    tooltip: '音量 ${(_volume * 100).round()}%（↑/↓ 调节）',
-                    onPressed: _showVolume,
-                    icon: Icon(_volumeIcon, color: Colors.white),
-                  ),
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            if (!_live)
-                              Tooltip(
-                                message: '弹幕：点击开关，长按调节速度 / 屏占 / 屏蔽词',
-                                child: _barAction(
-                                  icon: Icons.chat_bubble_outline_rounded,
-                                  label: '弹幕',
-                                  active: _danmakuEnabled,
-                                  onTap: _toggleDanmaku,
-                                  onLongPress: _showDanmakuPanel,
-                                ),
-                              ),
-                            if (_mdkEnabled && !_live)
-                              _barAction(
-                                icon: Icons.subtitles_outlined,
-                                label: '字幕',
-                                active: _subtitleStatus.isNotEmpty,
-                                onTap: _showSubtitlePanel,
-                              ),
-                            // 多音轨的视频直接给入口，不用再进「播放设置」里翻。
-                            if (_mdkEnabled &&
-                                !_live &&
-                                _audioOptions.length > 1)
-                              _barAction(
-                                icon: Icons.graphic_eq_rounded,
-                                label: '音轨',
-                                onTap: _showAudioTracks,
-                              ),
-                            if (!_live && _isMobile) ...[
-                              Tooltip(
-                                message: _skipIntro > 0
-                                    ? '点按以当前进度覆盖片头，长按精确调整/清除${_skipInheritedFrom.isEmpty ? '' : '（来自$_skipInheritedFrom）'}'
-                                    : '点按以当前进度设为片头，长按精确设置',
-                                child: _barAction(
-                                  icon: Icons.first_page_rounded,
-                                  label: _skipIntro > 0
-                                      ? '片头 ${_fmt(Duration(seconds: _skipIntro))}'
-                                      : '片头',
-                                  active: _skipIntro > 0,
-                                  onTap: _markSkipIntroFromCurrent,
-                                  onLongPress: _showSkipSettings,
-                                ),
-                              ),
-                              Tooltip(
-                                message: _skipOutro > 0
-                                    ? '点按以当前剩余时长覆盖片尾，长按精确调整/清除${_skipInheritedFrom.isEmpty ? '' : '（来自$_skipInheritedFrom）'}'
-                                    : '点按以当前剩余时长设为片尾，长按精确设置',
-                                child: _barAction(
-                                  icon: Icons.last_page_rounded,
-                                  label: _skipOutro > 0
-                                      ? '片尾 ${_fmt(Duration(seconds: _skipOutro))}'
-                                      : '片尾',
-                                  active: _skipOutro > 0,
-                                  onTap: _markSkipOutroFromCurrent,
-                                  onLongPress: _showSkipSettings,
-                                ),
-                              ),
-                            ] else if (!_live)
-                              Tooltip(
-                                message: '跳过片头 / 片尾：${_skipSummary()}',
-                                child: _barAction(
-                                  icon: Icons.content_cut_rounded,
-                                  label: '跳过',
-                                  active: _skipIntro > 0 || _skipOutro > 0,
-                                  onTap: _showSkipSettings,
-                                ),
-                              ),
-                            _barAction(
-                              icon: Icons.analytics_outlined,
-                              label: '详情',
-                              active: _detailsVisible,
-                              onTap: _toggleDetails,
-                              onLongPress: _showDetailsSettings,
+                        if (!_isMobile)
+                          IconButton(
+                            tooltip: _playing ? '暂停' : '播放',
+                            onPressed: _togglePlay,
+                            icon: Icon(
+                              _playing
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded,
+                              color: Colors.white,
                             ),
-                            IconButton(
-                              tooltip: '播放设置（画面比例 / 音轨 / 外部播放器）',
-                              onPressed: _showPlaybackSettings,
-                              icon: const Icon(
-                                Icons.tune_rounded,
-                                color: Colors.white,
-                              ),
+                          ),
+                        if (!_isMobile && !_live)
+                          IconButton(
+                            tooltip: '下一集',
+                            onPressed: _index + 1 < _episodes.length
+                                ? () => _switchTo(_index + 1)
+                                : null,
+                            icon: Icon(
+                              Icons.skip_next_rounded,
+                              color: _index + 1 < _episodes.length
+                                  ? Colors.white
+                                  : Colors.white24,
                             ),
-                            if (_mpvReady)
-                              TextButton.icon(
-                                onPressed: _openWithMpv,
-                                icon: const Icon(
-                                  Icons.open_in_new_rounded,
-                                  color: Colors.white70,
-                                  size: 18,
-                                ),
-                                label: const Text(
-                                  'MPV',
-                                  style: TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 12,
+                          ),
+                        IconButton(
+                          tooltip: '刷新（重新取流）',
+                          onPressed: (_refreshing || _resolving)
+                              ? null
+                              : _refreshPlayback,
+                          icon: _refreshing
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                      Colors.white,
+                                    ),
                                   ),
+                                )
+                              : Icon(
+                                  Icons.refresh_rounded,
+                                  color: (_resolving || _index < 0)
+                                      ? Colors.white24
+                                      : Colors.white,
                                 ),
-                              ),
-                            TextButton.icon(
-                              onPressed: _showSpeed,
-                              icon: const Icon(
-                                Icons.speed_rounded,
-                                color: Colors.white70,
-                                size: 18,
-                              ),
-                              label: Text(
-                                '${_rate.toStringAsFixed(_rate % 1 == 0 ? 0 : 2)}x',
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                            // 设备流转：把这一集推给局域网内另一台 MisaTV。
-                            //
-                            // TV 版**只保留接收**、不提供推送：电视通常是被推的
-                            // 那一端（手机/电脑上选片更方便），而且推送逻辑会把
-                            // flow_client 与整个发现流程拉进编译单元。
-                            if (!_live && !kMisaTv)
-                              TextButton.icon(
-                                onPressed: _flowToDevice,
-                                icon: const Icon(
-                                  Icons.devices_rounded,
-                                  color: Colors.white70,
-                                  size: 18,
-                                ),
-                                label: const Text(
-                                  '流转',
-                                  style: TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ),
-                          ],
                         ),
-                      ),
-                    ),
-                  ),
-                  // TV 版强制横屏，不需要手动切换（电视机没有竖屏形态）。
-                  if (_isAndroid && !kMisaTv)
-                    IconButton(
-                      tooltip: _portraitFullscreen ? '横屏全屏' : '竖屏全屏',
-                      onPressed: () {
-                        unawaited(
-                          _applyAndroidOrientation(
-                            portrait: !_portraitFullscreen,
-                            manual: true,
+                        IconButton(
+                          tooltip: '音量 ${(_volume * 100).round()}%（↑/↓ 调节）',
+                          onPressed: _showVolume,
+                          icon: Icon(_volumeIcon, color: Colors.white),
+                        ),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  if (!_live)
+                                    Tooltip(
+                                      message: '弹幕：点击开关，长按调节速度 / 屏占 / 屏蔽词',
+                                      child: _barAction(
+                                        icon: Icons.chat_bubble_outline_rounded,
+                                        label: '弹幕',
+                                        active: _danmakuEnabled,
+                                        onTap: _toggleDanmaku,
+                                        compact: compact,
+                                        onLongPress: _showDanmakuPanel,
+                                      ),
+                                    ),
+                                  if (_mdkEnabled && !_live)
+                                    _barAction(
+                                      icon: Icons.subtitles_outlined,
+                                      label: '字幕',
+                                      active: _subtitleStatus.isNotEmpty,
+                                      onTap: _showSubtitlePanel,
+                                      compact: compact,
+                                    ),
+                                  // 多音轨的视频直接给入口，不用再进「播放设置」里翻。
+                                  if (_mdkEnabled &&
+                                      !_live &&
+                                      _audioOptions.length > 1)
+                                    _barAction(
+                                      icon: Icons.graphic_eq_rounded,
+                                      label: '音轨',
+                                      onTap: _showAudioTracks,
+                                      compact: compact,
+                                    ),
+                                  if (!_live && _isMobile) ...[
+                                    Tooltip(
+                                      message: _skipIntro > 0
+                                          ? '点按以当前进度覆盖片头，长按精确调整/清除${_skipInheritedFrom.isEmpty ? '' : '（来自$_skipInheritedFrom）'}'
+                                          : '点按以当前进度设为片头，长按精确设置',
+                                      child: _barAction(
+                                        icon: Icons.first_page_rounded,
+                                        label: _skipIntro > 0
+                                            ? '片头 ${_fmt(Duration(seconds: _skipIntro))}'
+                                            : '片头',
+                                        active: _skipIntro > 0,
+                                        onTap: _markSkipIntroFromCurrent,
+                                        compact: compact,
+                                        onLongPress: _showSkipSettings,
+                                      ),
+                                    ),
+                                    Tooltip(
+                                      message: _skipOutro > 0
+                                          ? '点按以当前剩余时长覆盖片尾，长按精确调整/清除${_skipInheritedFrom.isEmpty ? '' : '（来自$_skipInheritedFrom）'}'
+                                          : '点按以当前剩余时长设为片尾，长按精确设置',
+                                      child: _barAction(
+                                        icon: Icons.last_page_rounded,
+                                        label: _skipOutro > 0
+                                            ? '片尾 ${_fmt(Duration(seconds: _skipOutro))}'
+                                            : '片尾',
+                                        active: _skipOutro > 0,
+                                        onTap: _markSkipOutroFromCurrent,
+                                        compact: compact,
+                                        onLongPress: _showSkipSettings,
+                                      ),
+                                    ),
+                                  ] else if (!_live)
+                                    Tooltip(
+                                      message: '跳过片头 / 片尾：${_skipSummary()}',
+                                      child: _barAction(
+                                        icon: Icons.content_cut_rounded,
+                                        label: '跳过',
+                                        active:
+                                            _skipIntro > 0 || _skipOutro > 0,
+                                        onTap: _showSkipSettings,
+                                        compact: compact,
+                                      ),
+                                    ),
+                                  _barAction(
+                                    icon: Icons.analytics_outlined,
+                                    label: '详情',
+                                    active: _detailsVisible,
+                                    onTap: _toggleDetails,
+                                    compact: compact,
+                                    onLongPress: _showDetailsSettings,
+                                  ),
+                                  IconButton(
+                                    tooltip: '播放设置（画面比例 / 音轨 / 外部播放器）',
+                                    onPressed: _showPlaybackSettings,
+                                    icon: const Icon(
+                                      Icons.tune_rounded,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                  if (_mpvReady)
+                                    TextButton.icon(
+                                      onPressed: _openWithMpv,
+                                      icon: const Icon(
+                                        Icons.open_in_new_rounded,
+                                        color: Colors.white70,
+                                        size: 18,
+                                      ),
+                                      label: compact
+                                          ? const SizedBox.shrink()
+                                          : const Text(
+                                              'MPV',
+                                              style: TextStyle(
+                                                color: Colors.white70,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                    ),
+                                  TextButton.icon(
+                                    onPressed: _showSpeed,
+                                    icon: const Icon(
+                                      Icons.speed_rounded,
+                                      color: Colors.white70,
+                                      size: 18,
+                                    ),
+                                    label: compact
+                                        ? const SizedBox.shrink()
+                                        : Text(
+                                            '${_rate.toStringAsFixed(_rate % 1 == 0 ? 0 : 2)}x',
+                                            style: const TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                  ),
+                                  // 设备流转：把这一集推给局域网内另一台 MisaTV。
+                                  //
+                                  // TV 版**只保留接收**、不提供推送：电视通常是被推的
+                                  // 那一端（手机/电脑上选片更方便），而且推送逻辑会把
+                                  // flow_client 与整个发现流程拉进编译单元。
+                                  if (!_live && !kMisaTv)
+                                    TextButton.icon(
+                                      onPressed: _flowToDevice,
+                                      icon: const Icon(
+                                        Icons.devices_rounded,
+                                        color: Colors.white70,
+                                        size: 18,
+                                      ),
+                                      label: compact
+                                          ? const SizedBox.shrink()
+                                          : const Text(
+                                              '流转',
+                                              style: TextStyle(
+                                                color: Colors.white70,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                    ),
+                                ],
+                              ),
+                            ),
                           ),
-                        );
-                      },
-                      icon: Icon(
-                        _portraitFullscreen
-                            ? Icons.stay_current_landscape_rounded
-                            : Icons.stay_current_portrait_rounded,
-                        color: Colors.white70,
-                        size: 20,
-                      ),
+                        ),
+                        // TV 版强制横屏，不需要手动切换（电视机没有竖屏形态）。
+                        if (_isAndroid && !kMisaTv)
+                          IconButton(
+                            tooltip: _portraitFullscreen ? '横屏全屏' : '竖屏全屏',
+                            onPressed: () {
+                              unawaited(
+                                _applyAndroidOrientation(
+                                  portrait: !_portraitFullscreen,
+                                  manual: true,
+                                ),
+                              );
+                            },
+                            icon: Icon(
+                              _portraitFullscreen
+                                  ? Icons.stay_current_landscape_rounded
+                                  : Icons.stay_current_portrait_rounded,
+                              color: Colors.white70,
+                              size: 20,
+                            ),
+                          ),
+                        IconButton(
+                          tooltip: '全屏（F / Enter）',
+                          onPressed: _toggleFullscreen,
+                          icon: Icon(
+                            _fullscreen
+                                ? Icons.fullscreen_exit_rounded
+                                : Icons.fullscreen_rounded,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
                     ),
-                  IconButton(
-                    tooltip: '全屏（F / Enter）',
-                    onPressed: _toggleFullscreen,
-                    icon: Icon(
-                      _fullscreen
-                          ? Icons.fullscreen_exit_rounded
-                          : Icons.fullscreen_rounded,
-                      color: Colors.white,
-                    ),
-                  ),
-                ],
+                  );
+                },
               ),
             ],
           ),
@@ -3977,12 +4009,18 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   /// 底栏的文字按钮（支持长按，「详情」靠长按打开自定义面板）。
+  /// 底栏的一个「图标 + 文字」动作。
+  ///
+  /// [compact] 为真时只画图标：窄窗口 / 分屏下把横向空间让出来，
+  /// 否则这一排固定宽度按钮会把窗口最小宽度顶到 900+，用户就没法分屏。
+  /// 悬停仍有 tooltip（多数由调用方的 Tooltip 包裹），功能不丢。
   Widget _barAction({
     required IconData icon,
     required String label,
     required VoidCallback onTap,
     VoidCallback? onLongPress,
     bool active = false,
+    bool compact = false,
   }) {
     final color = active ? Colors.white : Colors.white70;
     return InkWell(
@@ -3990,13 +4028,15 @@ class _PlayerPageState extends State<PlayerPage>
       onTap: onTap,
       onLongPress: onLongPress,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 8, vertical: 8),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, color: color, size: 18),
-            const SizedBox(width: 4),
-            Text(label, style: TextStyle(color: color, fontSize: 12)),
+            if (!compact) ...[
+              const SizedBox(width: 4),
+              Text(label, style: TextStyle(color: color, fontSize: 12)),
+            ],
           ],
         ),
       ),

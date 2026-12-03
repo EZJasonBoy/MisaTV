@@ -78,8 +78,18 @@ ValueListenable<bool> get windowFullScreen => _observer.fullScreen;
 /// 基准是 2K（2560×1440）下的 1280×820：取工作区宽度的 50%，这样 1080p 下
 /// 约为 960×620、4K 下约为 1920×1230，相对占屏比例与 2K 保持一致，而不是
 /// 固定像素导致小屏过大、大屏过小。
-const double _minWindowWidth = 920.0;
-const double _minWindowHeight = 620.0;
+/// 窗口最小尺寸。
+///
+/// **它决定能不能分屏**：Windows 分屏（Win+←）会把窗口压到工作区一半，
+/// 1366 宽的屏幕只有 683、1080p 只有 960。以前这里是 920，1366 屏直接
+/// 分不了屏，1080p 也只剩几像素余量。
+///
+/// 920 这个数字原本是为了迁就播放器底部那一排固定宽度的按钮（18 个
+/// 图标 / 文字按钮，实测约 900px 且不会换行）。现在播放器底栏改成了
+/// 可横向滚动 + 按宽度收窄标签（见 _playerControlBar），不再需要窗口
+/// 去迁就它，所以这里可以降到「界面仍然可用」的下限。
+const double _minWindowWidth = 420.0;
+const double _minWindowHeight = 380.0;
 
 bool get _isDesktopWindow =>
     defaultTargetPlatform == TargetPlatform.windows ||
