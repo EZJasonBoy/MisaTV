@@ -35,15 +35,23 @@ void main() {
   }
 
   void makeRuntime() {
-    put('runtime/jre/bin/java.exe');
+    put(p.join('runtime', 'jre', JvmRuntime.javaRelativePath));
     put('runtime/d2j/dex-tools-v2.4.jar');
     for (final name in _libNames) {
       put('runtime/libs/$name', 'y' * 2048);
     }
     put('runtime/shims/keep.txt');
-    put('runtime/python/python.exe');
+    put(p.join('runtime', 'python', PyRuntime.executableRelativePath));
     put('runtime/python/runner.py');
-    put('runtime/python/Lib/site-packages/requests/__init__.py');
+    put(
+      p.join(
+        'runtime',
+        'python',
+        PyRuntime.sitePackagesRelativePath,
+        'requests',
+        '__init__.py',
+      ),
+    );
     put('runtime/unidbg/unidbg-android-0.9.9.jar', 'y' * 2048);
     put('runtime/unidbg/unidbg-api-0.9.9.jar', 'y' * 2048);
   }
@@ -77,7 +85,7 @@ void main() {
 
   test('JVM 直连随包根目录，准备后清理 userdata 副本且不误删安装目录', () async {
     final copy = Directory(p.join(support.path, 'jvm', JvmRuntime.version));
-    File(p.join(copy.path, 'jre', 'bin', 'java.exe'))
+    File(p.join(copy.path, 'jre', JvmRuntime.javaRelativePath))
       ..parent.createSync(recursive: true)
       ..writeAsStringSync('old');
     final sibling = Directory(p.join(install.path, 'userdata'))
@@ -88,7 +96,7 @@ void main() {
 
     expect(
       await JvmRuntime.instance.javaExecutable(),
-      p.join(install.path, 'runtime', 'jre', 'bin', 'java.exe'),
+      p.join(install.path, 'runtime', 'jre', JvmRuntime.javaRelativePath),
     );
     expect(copy.existsSync(), isFalse);
     expect(sibling.existsSync(), isTrue);
@@ -100,7 +108,7 @@ void main() {
 
     await JvmRuntime.instance.remove();
     expect(
-      File(p.join(install.path, 'runtime', 'jre', 'bin', 'java.exe'))
+      File(p.join(install.path, 'runtime', 'jre', JvmRuntime.javaRelativePath))
           .existsSync(),
       isTrue,
     );
@@ -119,7 +127,7 @@ void main() {
 
     expect(
       await JvmRuntime.instance.javaExecutable(),
-      p.join(copy.path, 'jre', 'bin', 'java.exe'),
+      p.join(copy.path, 'jre', JvmRuntime.javaRelativePath),
     );
     expect(
       File(p.join(copy.path, 'libs', _libNames.first)).existsSync(),
@@ -141,8 +149,14 @@ void main() {
     await PyRuntime.instance.remove();
 
     expect(
-      File(p.join(install.path, 'runtime', 'python', 'python.exe'))
-          .existsSync(),
+      File(
+        p.join(
+          install.path,
+          'runtime',
+          'python',
+          PyRuntime.executableRelativePath,
+        ),
+      ).existsSync(),
       isTrue,
     );
     expect(Directory(p.join(support.path, 'python')).existsSync(), isFalse);
