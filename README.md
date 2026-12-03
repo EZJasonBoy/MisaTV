@@ -85,7 +85,8 @@ Linux 目前没有 Flutter runner 或发布包；更新器只会选择明确标�
 - [X] TVBus P2P 直播（Android）：按直播源 `core.so` 下载 Go 引擎并播放 `tvbus://` 频道；Java 包装随 APK，Go 引擎不随包
 - [X] 自定义直播 UA：可设全局默认，也可只对某个直播接口生效（按地址片段 / 正则匹配），列表与频道流都带上
 - [X] WebDAV 只读直连（OpenList / AList / Nextcloud / 群晖 / 坚果云）
-- [X] 内容过滤（R18 屏蔽，关闭需密码）、备份导出 / 导入、收藏 / 历史 / 搜索历史
+- [X] 「功能」页：内容过滤（R18 屏蔽，关闭需密码）、一起看房间、接收设备流转
+- [X] 备份导出 / 导入、收藏 / 历史 / 搜索历史
 - [X] 外观：浅色 / 深色 / 跟随系统、5 种主题色、响应式布局、沉浸观影模式
 - [X] 桌面细节：自绘无边框标题栏、老板键 / 托盘、播放时阻止休眠、鼠标静止自动隐藏光标与控制栏
 - [ ] 音频源码直通（SPDIF / HDMI 比特流）、超分辨率 —— libmdk 未提供对应接口，不做假开关
@@ -223,13 +224,13 @@ lib/
   services/   配置解析、CMS、聚合搜索、直播与 EPG、播放解析、JS / PY / JAR / Node 蜘蛛、
               本地中继、网盘登录、WebDAV、磁力、字幕、弹幕、豆瓣元数据
   state/      AppState（ChangeNotifier）
-  ui/         页面、沉浸页、组件、底部悬浮导航
+  ui/         页面（含追片 / 功能页）、沉浸页、组件、底部悬浮导航
 assets/       JS 支持库、Python 运行时桥、JVM shims 与源码、字体、图标
 tool/         各平台随包运行时准备、TV 字体裁剪、图标与发布辅助脚本
 test/         纯逻辑与 widget 单测（配置解析、影片解析、中继、去广告、字幕、弹幕、磁力…）
 ```
 
-数据存储键、Windows 渲染与关窗退出、设置页折叠规范等开发约定见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+数据存储键、Windows 渲染与关窗退出、底部导航与「功能」页、设置页折叠规范等开发约定见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 
 ## 随包运行时与平台隔离
 

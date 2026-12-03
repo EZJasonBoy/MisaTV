@@ -312,6 +312,82 @@ jar 系蜘蛛**不读 `ext` 里的网盘凭据**，必须由应用主动落盘�
 3. **`115` 与 `quark` / `uc` / `baidu` 一样是硬门槛**：确认访客态后要从 `driveTokens` 里过滤掉，
    否则蜘蛛拿半个会话去取流只回空数据。
 
+## 底部导航与「功能」页
+
+常规外壳（`AppShell`）与沉浸外壳（`ImmersiveShell`，TV 版也走它）共用同一组
+底部 / 顶部 Tab，**两处必须同步改**：
+
+```
+首页 / 搜索 / 直播 / 追片 / 功能 / 设置
+```
+
+| Tab | 说明 |
+| --- | --- |
+| 追片 | 由原来的「历史」与「收藏」两个 Tab 合并而成，页内用 `LibraryTab` 分两页（见下） |
+| 功能 | 一次设置、长期生效、**状态需要一眼看到**的开关。目前是：一起看、接收设备流转、内容过滤 |
+
+### 为什么要有「功能」页
+
+设置页收纳的是**配置**（订阅、外观、网盘、快捷键），入口深、默认折叠；而内容过滤、
+一起看这类功能是日常会用到、且「到底开没开」必须一眼确认的。放进设置第三层折叠里
+既不好找，也无法确认状态。所以单独一页，卡片式平铺。
+
+新增同类功能直接往 `FeaturesPage` 的 `ListView` 里加 `_FeatureCard` 即可。
+
+### 追片（历史 + 收藏）
+
+两者本来就是同一件事的两面（看过的 / 想看的），拆成两个 Tab 只是让底部横条多一格。
+合并后：
+
+- `lib/ui/widgets/library_tabs.dart` 的 `LibraryTab` 枚举统一两个分页的顺序与文案，
+  **两套外壳不要各写一份下标映射**，否则迟早失调；
+- 常规版 `LibraryPage` 用自绘分段条 `LibrarySegmentedTabs`（带数量）；
+- 沉浸 / TV 版 `ImmersiveLibraryPage` 用可聚焦胶囊，遥控器方向键 + 确定键切页；
+- 四个原页面（常规 / 沉浸的 history 与 favorites）都有 `embedded` 参数：作为分页
+  嵌入时**不再画自己的大标题**，也**不再加自己的 gutter / contentTop** —— 外层已经
+  加过一次，重复会把窄屏内容挤出边界（实测 390px 宽溢出 8~9px）；
+- 窄屏（< 720）标题与胶囊分两行，胶囊区可横向滚动；宽屏同一行且胶囊区用
+  `Expanded` 兜底，窗口被拖窄也不会溢出。
+
+### 一起看
+
+**建房 / 加入房间在「功能」页，不在播放器。** 房间是一个局域网状态
+（房主广播、观众轮询），与「正在播什么」无关；放在播放器里等于「必须先开播才能组队」。
+
+边界：
+
+| 位置 | 负责 |
+| --- | --- |
+| `ui/widgets/watch_party_panel.dart`（功能页） | 建房、加入、显示房间码 / 地址 / 正在看、退出房间 |
+| `ui/pages/player/party_part.dart`（播放器） | **只做跟随**：房主进度广播、观众进度校正 |
+
+两条不能退回的约束：
+
+1. **关闭播放器不解散房间**。`PlayerPage.dispose` 只解绑监听，不调 `leave()`。
+   房主关掉播放器只是暂时没在播，观众仍在等；换一集或重开播放器都能继续。
+   以前这里直接 `leave()`，是「必须开播放器」的真正来源。
+2. **`PartyRoom.open` 只看房间码**，不要求 `state != null`。state 只能由播放器发布，
+   旧语义让「先在功能页建房、再打开播放器」永远加入不了（对端 `/party` 一律 403）。
+
+### 接收设备流转
+
+与播放器里的「流转」方向相反：那个是**推送**（要有正在播的那一集，所以在播放器里），
+这里是**接收**（只需要一个局域网端点）。在「功能」页显式开关，默认关闭。
+
+```
+FlowReceiver（启动时全局安装，走 appNavigatorKey）
+  ← LanServer 的 /flow 端点（常驻）
+  ← LanDiscovery 被动应答 probe（只应答，不广播）
+```
+
+两个坑：
+
+1. **`LanDiscovery.listenOnly()` 不能顺手起 probeNow 定时器**。那样会把「被动就绪」
+   变成应用一启动就每 5 秒往 255.255.255.255 常驻广播，与「本机点流转前不会有任何
+   外发流量」直接矛盾。
+2. **`stopLanSyncServer()` 必须一并 `lanDiscovery.close()`**。只停 HTTP 不停 UDP 时，
+   本机会继续应答别人的 probe 并报出一个已关闭的端口，推送方连过来必然超时。
+
 ## 设置页折叠规范
 
 设置页里的**每个父分类都必须可折叠**：一律用 `_Section(collapsible: true, initiallyExpanded: false, summary: ...)`
@@ -327,7 +403,10 @@ jar 系蜘蛛**不读 `ext` 里的网盘凭据**，必须由应用主动落盘�
 | 内容与订阅 | 订阅配置 / 站点 / Kazumi 规则 / 直播源 / 导入诊断 |
 | 播放与外观 | 外观 / 界面与首页 / 播放行为 / 缓冲与缓存 / 画面与播放器 / 下载与网盘 / 网络 / 字幕与弹幕 / 运行时组件 / 性能 |
 | 网盘与数据 | 网盘账户 / WebDAV / 数据（备份、清理、运行日志） |
-| 安全与关于 | 内容过滤 / 隐私与快捷键（老板键） / 关于 |
+| 安全与关于 | 隐私与快捷键（老板键） / 关于 |
+
+> 内容过滤**不在设置页**：它是「一次设置、长期生效、状态要一眼可见」的功能，
+> 已移到独立的「功能」页（见下面「功能页」一节）。
 
 ### 检查更新
 
@@ -394,7 +473,7 @@ const bool kMisaTv = bool.fromEnvironment('MISA_TV');
 | --- | --- | --- |
 | 常规 UI 页面（`lib/ui/pages/`） | `AppShell` 强制走 `ImmersiveShell` | 电视只用遥控器，鼠标界面没意义 |
 | 常规详情页 | 换 `lib/ui/tv_detail_page.dart`（海报 + 简介 + 选集 + 播放） | `DetailPage` 两千多行，含剧照墙 / 演职员 / 影评，都要额外请求 |
-| 一起看 | 播放器入口加 `!kMisaTv` | 单台电视没有这个场景 |
+| 一起看 | 播放器入口整体移除，改由「功能」页建 / 加房间 | 建房与播放无关，不必先开播才能组队 |
 | 外部播放器管理 | 同上（TV 上没有 PotPlayer / MPV 可调起） | — |
 | Node 猫源运行时 | 不 stage `src/full/jniLibs`，`NodeHostPlugin` 在 TV 包直接报不可用 | TV  flavor 不包含 Node `.so` 与授权文件 |
 | `assets/jvm/**` | Gradle `resources.excludes`（**安卓全平台都不需要**） | 安卓走 ART / DexClassLoader，`JvmRuntime.jarSpiderReady()` 对 Android 直接返回 true |
@@ -572,7 +651,7 @@ Windows 错误报告留下进程快照克隆，表现为任务管理器里一堆
 | `kniephos.favorites` / `history` / `searchHistory` / `skipSegments` | 收藏、历史、搜索历史、跳过片头片尾 |
 | `kniephos.historyTombstones` | 历史墓碑（见「历史墓碑」一节） |
 | `kniephos.sourceSpeed` | 源搜索耗时档案（见「搜索耗时档案」一节） |
-| `kniephos.playerSettings` / `danmakuSettings` / `contentFilter` | 播放、弹幕、内容过滤设置 |
+| `kniephos.playerSettings` / `danmakuSettings` / `contentFilter` | 播放、弹幕、内容过滤设置（键名不变；内容过滤的入口在「功能」页） |
 | `kniephos.driveAccounts` / `xunleiAccount` / `davServers` / `proxy` | 网盘 Cookie（DPAPI 加密）、迅雷、WebDAV 与代理 |
 | `kniephos.assrtToken` | assrt 字幕 token（DPAPI 加密） |
 | `kniephos.customSubtitleApis` / `liveUaPolicy` / `movieQuotes` / `eulaAccepted` / `windowSize` | 字幕 API、自定义直播 UA、台词缓存、协议标记、窗口尺寸 |
@@ -742,7 +821,7 @@ JAR 源的**首次**调用要复制随包 JRE、做 jar→dex 转换、起 JVM�
 | 过滤 | 触发条件 |
 | --- | --- |
 | 结构化语法 | 用户在搜索框写了 `year:` / `type:` / `area:` / `-排除词` |
-| 内容过滤 | 用户在设置里开启的 R18 屏蔽 |
+| 内容过滤 | 用户在「功能」页开启的 R18 屏蔽 |
 
 如果以后确实需要「相关性过滤」，正确做法是**做成默认关闭的开关**，让用户自己
 决定承担误杀风险，而不是替用户决定。
@@ -880,7 +959,8 @@ JS / PY 也各有自己的执行器池。**不要把这两个层次混为一谈*
 备份格式（原生 / 旧版 Win-Box / `user-config.json`）、合并导出、本地直播源、本地中继（含 WebDAV 鉴权与
 `/bt` Range 取流）、m3u8 去广告、VIP 解析、字幕与弹幕（屏蔽词、屏占、排轨）、豆瓣元数据与封面补全、
 WebDAV（PROPFIND 解析）、磁力（magnet 解析 / 选片 / piece 位序）、
-内容过滤（关键词归一 / 多字段匹配 / 密码摘要）、影视台词、本地包路径改写、网盘 Cookie 四通道落盘。
+内容过滤（关键词归一 / 多字段匹配 / 密码摘要）、影视台词、本地包路径改写、网盘 Cookie 四通道落盘、
+「追片」分页与「功能」页（卡片状态、窄屏不溢出）、一起看房间可加入性、设备发现的被动就绪语义。
 
 不覆盖：真实源站网络、真实 QuickJS / Python / JVM / unidbg / TVBus / fvp 解码的端到端调用，以及跨平台视觉黄金图。仓库已有 widget 测试（沉浸 / TV、设置页等），Android 另有 JVM 单元测试覆盖广告文本匹配、存储权限声明和网盘登录闸门。
 
