@@ -373,11 +373,14 @@ class _PlayerPageState extends State<PlayerPage>
   int _lastPartyPushAt = 0;
   bool _partyMismatchNotified = false;
 
-  /// 一起看：本集因网盘源无法分发地址时记下 provider，用于提示。
+  /// 一起看：本集是网盘源时记下 provider，用于提示「地址有时效」。
   String _partyMediaBlocked = '';
 
   /// 一起看：地址过长而无法自动分享时只提示一次。
   bool _partyMediaTooLongNotified = false;
+
+  /// 一起看：网盘地址分享的时效提醒只弹一次。
+  bool _partyMediaDriveNotified = false;
 
   /// 一起看：已消费的共享地址序号，避免重复起播。
   int _partyMediaAppliedSeq = 0;

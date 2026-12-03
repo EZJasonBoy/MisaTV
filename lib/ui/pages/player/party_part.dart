@@ -30,9 +30,11 @@ extension _PlayerPartyExt on _PlayerPageState {
       startMs: media.positionMs,
     );
     if (!ok) {
+      // 网盘地址的常见失败原因是**过期**（签名有时效），不是「绑定了对方账号」。
+      // 所以先引导重发，再引导自备片源。
       _toast(
-        '房主分享的地址播不了：可能是网盘直链（绑定对方账号）或已失效。'
-        '请自备可播的同一部片，或让房主换个源。',
+        '房主分享的地址播不了：多半是地址已过期（网盘直链有时效）。'
+        '让房主重新播放一次，或自备可播的同一部片。',
       );
     }
   }
@@ -108,8 +110,11 @@ extension _PlayerPartyExt on _PlayerPageState {
   /// 把当前这一集打包成可发给房间的载荷。
   ///
   /// 只在房主侧有意义（观众没有取链能力）；观众侧返回 null。
-  /// 网盘源不打包：直链绑房主登录态，发出去也播不了，还会把无效地址
-  /// 塞进协议字段。
+  ///
+  /// **网盘源照发。** 取链确实要 Cookie，但拿到的是 CDN 签名直链，签名在
+  /// URL 自己身上，播放阶段通常不再校验账号 Cookie。真正会失效的是时效
+  /// （几十分钟到几小时）与会话刷新，那是「可能过期」，不是「一定播不了」，
+  /// 不能因此把整个网盘场景砍掉。风险由 UI 提示 + 观众侧失败提示兜住。
   PartyMedia? _buildPartyMedia(Duration position) {
     final play = _currentPlay;
     if (play == null || play.url.trim().isEmpty) return null;
@@ -117,18 +122,8 @@ extension _PlayerPartyExt on _PlayerPageState {
     // 本机中继地址在别人机器上无效，不发。
     if (LocalRelay.instance.isRelayUrl(url)) return null;
     if (url.contains('127.0.0.1') || url.contains('localhost')) return null;
-    // 网盘直链绑定房主账号，发过去必然失败，别让观众白等。
-    final provider = _app.providerForPlay(play);
-    if (provider.isNotEmpty) {
-      // 网盘源（夸克 / UC / 百度 / 115 / 哔哩）：直链绑房主登录态，
-      // 发到公网房间既播不了、又可能泄露凭据，直接不发。
-      if (_partyMediaBlocked != provider) {
-        _partyMediaBlocked = provider;
-        _toast('本集是网盘源，无法随房间分享给朋友（网盘直链绑定你自己的账号）');
-      }
-      return null;
-    }
-    _partyMediaBlocked = '';
+    // 记下本集是不是网盘源：只用于提示风险，不阻止发送。
+    _partyMediaBlocked = _app.providerForPlay(play);
     final media = PartyMedia(
       url: url,
       headers: PartyMedia.sanitizeHeaders(play.headers),
@@ -137,6 +132,11 @@ extension _PlayerPartyExt on _PlayerPageState {
       flag: _flag,
       positionMs: position.inMilliseconds,
     );
+    // 网盘直链：提醒房主有时效，观众打不开就重发一次。
+    if (_partyMediaBlocked.isNotEmpty && !_partyMediaDriveNotified) {
+      _partyMediaDriveNotified = true;
+      _toast('已分享网盘地址；这类地址通常几十分钟后失效，观众打不开时重新播放一次即可');
+    }
     // 地址过长塞不进协议字段时，明确让房主知道要手动发。
     if (!_app.watchParty.mediaSharedAutomatically) {
       if (!_partyMediaTooLongNotified) {

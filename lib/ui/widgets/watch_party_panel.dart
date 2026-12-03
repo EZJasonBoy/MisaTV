@@ -7,9 +7,10 @@ import '../../state/app_state.dart';
 /// 一起看的房间管理：建房 / 加入 / 查看 / 退出。
 ///
 /// 走 Syncplay 公共服务器，所以跨网也能用，不需要穿透、不需要装额外软件。
-/// 房间**只同步进度**，不传播放地址 —— 网盘直链绑定房主的登录态，
-/// 传过去观众也放不了，这一点必须在界面上说清楚，不能让用户以为
-/// 「加进房间就能看」。
+///
+/// 房间会**同时分发本集播放地址**（见 PartyMedia）：房主取到的直链随房间
+/// 发给所有人，观众就算没有任何订阅也能直接播同一部片。地址可能是带时效的
+/// 网盘直链，所以界面上要提醒「过期就让房主重发」。
 class WatchPartyPanel extends StatelessWidget {
   const WatchPartyPanel({super.key, required this.app});
 
@@ -174,9 +175,9 @@ class _EntryView extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              '房间只同步进度，不共享片源：每个人都要能自己播同一部片。'
-              '网盘源（夸克 / UC / 百度 / 115）的直链绑定各自账号，无法跨设备一起看；'
-              '公开直链与部分需要 Referer 的源通常可以。',
+              '房主播放后，这集的播放地址会随房间发给大家，没有订阅也能直接看。'
+              '网盘地址通常几十分钟后失效，打不开时让房主重新播放一次即可。'
+              '地址过长时会自动分享失败，需要房主手动发送。',
               style: theme.textTheme.labelSmall?.copyWith(
                 color: theme.colorScheme.onSurface.withValues(alpha: 0.72),
                 height: 1.5,
@@ -256,8 +257,9 @@ class _RoomView extends StatelessWidget {
         Text(
           party.hosting
               ? '把服务器地址、房间名和你的昵称发给朋友，让他们在这里「加入房间」。'
-              : '打开播放器播房主正在看的那部片，进度会自动跟随。'
-                    '房间不共享片源，你需要自己也有这部片。',
+                    '你播放后，这一集的地址会自动发到房间。'
+              : '打开播放器即可：房主分享的地址会自动播放，进度也会跟随。'
+                    '地址失效时请让房主重新播放一次。',
           style: theme.textTheme.labelSmall?.copyWith(
             color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
             height: 1.5,
