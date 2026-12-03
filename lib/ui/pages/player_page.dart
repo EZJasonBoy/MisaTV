@@ -46,7 +46,6 @@ import '../../services/player/sleep_timer.dart';
 import '../../services/relay/local_relay.dart';
 import '../../services/relay/play_seek_probe.dart';
 import '../../services/relay/play_speed_meter.dart';
-import '../../services/party/party_room.dart';
 import '../../services/jar_spider/hyms_native.dart';
 import '../../services/mpv_extension.dart';
 import '../../services/play_page_unwrap.dart';
@@ -622,21 +621,15 @@ class _PlayerPageState extends State<PlayerPage>
       );
     }
     _syncSleepInhibitor();
-    // 一起看：房主把进度广播到局域网（内部按 800ms 节流）。
-    final party = _app.watchParty;
-    if (party.hosting && !_live) {
+    // 一起看：把本地进度上报给 Syncplay 房间。
+    //
+    // 房间里每个人都有同样义务上报（不再区分房主 / 观众），否则别人的
+    // 前向延迟补偿拿不到你的时间戳。1.5 秒一次足够，Syncplay 本身也有节流。
+    if (!_live && _app.watchParty.active) {
       final now = DateTime.now().millisecondsSinceEpoch;
       if (now - _lastPartyPushAt >= 1500) {
         _lastPartyPushAt = now;
-        party.publish(
-          PartyState(
-            title: _detail.name,
-            episodeName: _episodeName,
-            episodeIndex: _index,
-            positionMs: value.position.inMilliseconds,
-            playing: value.isPlaying,
-          ),
-        );
+        unawaited(_publishPartyState());
       }
     }
     if (!_live && value.isCompleted && !_completedHandled) {

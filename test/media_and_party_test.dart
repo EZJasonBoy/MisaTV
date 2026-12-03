@@ -1,8 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/models/local_media.dart';
 import 'package:kniephos/models/media_server.dart';
-import 'package:kniephos/services/party/party_room.dart';
-import 'package:kniephos/services/party/watch_party.dart';
 
 void main() {
   group('媒体服务器配置', () {
@@ -54,54 +52,6 @@ void main() {
       expect(isLocalVideoFile(r'D:\movies\a.mkv'), isTrue);
       expect(isLocalVideoFile('/mnt/a.MP4'), isTrue);
       expect(isLocalVideoFile('/mnt/a.nfo'), isFalse);
-    });
-  });
-
-  group('一起看', () {
-    test('房主地址归一：补协议、去尾斜杠', () {
-      expect(
-        normalizeLanBase(' 192.168.1.5:9979/ '),
-        'http://192.168.1.5:9979',
-      );
-      expect(normalizeLanBase('http://host:1///'), 'http://host:1');
-      expect(normalizeLanBase(''), '');
-    });
-
-    test('房间状态 JSON 往返', () {
-      const state = PartyState(
-        title: '某剧',
-        episodeName: '第 3 集',
-        episodeIndex: 2,
-        positionMs: 61000,
-        playing: true,
-        updatedAt: 123,
-        sender: '客厅',
-      );
-      final restored = PartyState.fromJson(state.toJson());
-      expect(restored.title, '某剧');
-      expect(restored.episodeIndex, 2);
-      expect(restored.positionMs, 61000);
-      expect(restored.playing, isTrue);
-      expect(restored.sender, '客厅');
-    });
-
-    test('房间有房间码即可加入，发布状态只补充内容', () {
-      // 语义变更：房间的可加入性只看房间码，不要求已有播放状态。
-      // 建房现在发生在「功能 → 一起看」，那时房主还没打开播放器，
-      // 旧语义（必须 publish 过）会让「先建房、后开播」永远加入不了。
-      final room = PartyRoom();
-      expect(room.open, isFalse);
-      room
-        ..code = 'ABC123'
-        ..hostName = '客厅';
-      expect(room.open, isTrue, reason: '有房间码就能被加入');
-      expect(room.state, isNull);
-      room.publish(const PartyState(title: '某剧', updatedAt: 1));
-      expect(room.open, isTrue);
-      expect(room.revision, 1);
-      room.clear();
-      expect(room.open, isFalse);
-      expect(room.revision, 0);
     });
   });
 }

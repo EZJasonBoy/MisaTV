@@ -240,7 +240,6 @@ class AppState extends ChangeNotifier {
   /// 「一起看」房间状态（房主 / 观众）。
   late final WatchPartyService watchParty = WatchPartyService(
     deviceName: () => syncDeviceName,
-    server: () => lanServer,
   );
 
   /// 本机显示名：用户没填时用系统主机名。
