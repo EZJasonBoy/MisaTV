@@ -116,5 +116,54 @@ void main() {
       final target = Directory(p.join(tmp.path, 'out', 'python'));
       expect(BundledRuntime.seed('python', target, exeDir: tmp.path), isFalse);
     });
+
+    test('seed 目标即随包目录时不自复制', () {
+      final bundled = makeBundled('jre', {'bin/java.exe': 'java'});
+      expect(BundledRuntime.seed('jre', bundled, exeDir: tmp.path), isTrue);
+      expect(
+        File(p.join(bundled.path, 'bin/java.exe')).readAsStringSync(),
+        'java',
+      );
+    });
+
+    test('安装目录可写时 directMode 为真且探针不留文件', () {
+      makeBundled('jre', {'bin/java.exe': 'java'});
+      BundledRuntime.debugExeDir = tmp.path;
+      BundledRuntime.resetDirectCache();
+      addTearDown(() {
+        BundledRuntime.debugExeDir = null;
+        BundledRuntime.resetDirectCache();
+      });
+      expect(BundledRuntime.directMode, isTrue);
+      expect(
+        File(p.join(tmp.path, 'runtime', '.misa-write-probe')).existsSync(),
+        isFalse,
+      );
+    });
+
+    test('安装目录不可写时 directMode 为假', () {
+      makeBundled('jre', {'bin/java.exe': 'java'});
+      BundledRuntime.debugExeDir = tmp.path;
+      BundledRuntime.debugWritable = false;
+      BundledRuntime.resetDirectCache();
+      addTearDown(() {
+        BundledRuntime.debugExeDir = null;
+        BundledRuntime.debugWritable = null;
+        BundledRuntime.resetDirectCache();
+      });
+      expect(BundledRuntime.directMode, isFalse);
+    });
+
+    test('没有随包目录时 directMode 为假', () {
+      BundledRuntime.debugExeDir = tmp.path;
+      BundledRuntime.debugWritable = true;
+      BundledRuntime.resetDirectCache();
+      addTearDown(() {
+        BundledRuntime.debugExeDir = null;
+        BundledRuntime.debugWritable = null;
+        BundledRuntime.resetDirectCache();
+      });
+      expect(BundledRuntime.directMode, isFalse);
+    });
   });
 }

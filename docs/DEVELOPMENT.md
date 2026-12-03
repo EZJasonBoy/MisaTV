@@ -263,7 +263,7 @@ JVM 里的 jar 蜘蛛（自带 OkHttp）与 JS 蜘蛛的 curl 子进程——这
 | --- | --- |
 | `.js` | QuickJS 在独立 isolate 执行，`req()` 由 curl 子进程提供同步语义；脚本落盘缓存 6 小时，断网回退旧缓存。超时**不能**用 `Isolate.immediate` 强杀（会把原生 runtime 拆掉，之后 native 代码访问已释放内存 → `quickjs_c_bridge.dll` 里 c0000409 闪退），要用 `beforeNextEvent` 等当前原生调用回到事件循环后再终止 |
 | `.js.md5` 猫源 | 不是 QuickJS 脚本，而是 CatVodOpen 的 Node 服务包；先校验 32 位 MD5，再启动 Node，通过 stdio NDJSON 调用 bundle 内的 Fastify `inject()`。Windows 使用随包 Node，macOS 已接入准备脚本但发布 CI 未启用，普通 Android 使用 APK 内 arm64 Node，TV 版不包含 |
-| `.py` | Windows / macOS：发布包内置 Python 3.11 与 requests/lxml 等依赖，首次使用复制到用户目录，`assets/python_runner/runner.py` 是桥；Android：Chaquopy 内置 CPython 3.12，进程内跑同一份 runner（见下） |
+| `.py` | Windows / macOS：发布包内置 Python 3.11 与 requests/lxml 等依赖，安装目录可写时直连随包目录、否则复制到用户目录，`assets/python_runner/runner.py` 是桥；Android：Chaquopy 内置 CPython 3.12，进程内跑同一份 runner（见下） |
 | `jar` / DEX | 桌面：随包 JRE 17 + dex2jar，若含 `classes.dex` 先转换，再反射调用 `stubs.jar` 里的 `SpiderRunner`；Android：ART / DexClassLoader，不需要 JRE。dex2jar 对 R8「去掉构造器」的 `NEW` 误译由 `DexJarRepair` 修正 |
 | 加固壳 | Windows / macOS：首次用 unidbg ARM 桥解包，缓存到 `jvm_cache/payloads/<jar>/`；之后用 shell-shim（纯 Java 影子 `DexNative`）加载缓存，不再启动模拟器 |
 
@@ -467,8 +467,10 @@ GitHub 资产统一走 `https://gh-proxy.com/`（`ghProxyUrl` / `ghProxyCandidat
 直连只作最后兜底；非 GitHub 镜像（华为云 / 清华 / PyPI / Maven）保持原样。
 覆盖 MPV 整合包、沉浸标题字体、GitHub API 更新检查与更新包下载。
 Windows 发布包的 JRE / dex2jar / Maven 宿主库 / Python 依赖 / Node / unidbg 均由
-`tool/prepare_windows_runtimes.ps1` 在构建期放入 `runtime/`，应用首次使用只做本地复制，
-不测速、不联网；下载逻辑仅保留给损坏包或旧版本安装。macOS 的
+`tool/prepare_windows_runtimes.ps1` 在构建期放入 `runtime/`。安装目录可写时应用
+直连 `runtime/`（shims / runner / 依赖也写在那里），准备完成后清理 userdata 旧副本；
+安装目录只读时回落复制到 userdata。两条路都不测速、不联网；下载逻辑仅保留给损坏包
+或旧版本安装。macOS 的
 `tool/prepare_macos_runtimes.sh` 已实现，但发布 CI 尚未执行，详见下节。
 
 Yaozhi MPV：设置项初始化时静默请求 latest release，只有已安装且远端数字版本更高

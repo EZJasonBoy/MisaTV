@@ -1,5 +1,9 @@
 part of '../settings_page.dart';
 
+/// 直连模式下告诉用户运行时就在安装目录里，没有 userdata 副本。
+String _runtimeLocationHint(String base) =>
+    BundledRuntime.directMode ? '$base（直连安装目录 runtime，无 userdata 副本）' : base;
+
 class _MpvExtensionTile extends StatefulWidget {
   const _MpvExtensionTile();
 
@@ -321,9 +325,11 @@ class _JvmRuntimeTileState extends State<_JvmRuntimeTile> {
               ),
               const SizedBox(height: 2),
               Text(
-                _installed
-                    ? 'JAR / DEX 蜘蛛源可运行（JRE 17 + dex2jar）'
-                    : '随包内置，首次使用自动准备，无需下载',
+                _runtimeLocationHint(
+                  _installed
+                      ? 'JAR / DEX 蜘蛛源可运行（JRE 17 + dex2jar）'
+                      : '随包内置，首次使用自动准备，无需下载',
+                ),
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
                   height: 1.4,
@@ -418,9 +424,11 @@ class _ArmBridgeTileState extends State<_ArmBridgeTile> {
               ),
               const SizedBox(height: 2),
               Text(
-                _installed
-                    ? '加固壳（Guard / DexNative）源可解包（unidbg 0.9.9 · dynarmic）'
-                    : '随包内置，首次解包时自动准备，无需下载',
+                _runtimeLocationHint(
+                  _installed
+                      ? '加固壳（Guard / DexNative）源可解包（unidbg 0.9.9 · dynarmic）'
+                      : '随包内置，首次解包时自动准备，无需下载',
+                ),
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
                   height: 1.4,
@@ -521,11 +529,13 @@ class _PythonRuntimeTileState extends State<_PythonRuntimeTile> {
               ),
               const SizedBox(height: 2),
               Text(
-                _builtIn
-                    ? '随 APK 内置（Python 3.12 + requests/lxml），PY 蜘蛛源可直接运行'
-                    : _installed
-                    ? 'PY 蜘蛛源可运行（Python 3.11 + requests/lxml）'
-                    : '随包内置，首次使用自动准备，无需下载',
+                _runtimeLocationHint(
+                  _builtIn
+                      ? '随 APK 内置（Python 3.12 + requests/lxml），PY 蜘蛛源可直接运行'
+                      : _installed
+                      ? 'PY 蜘蛛源可运行（Python 3.11 + requests/lxml）'
+                      : '随包内置，首次使用自动准备，无需下载',
+                ),
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
                   height: 1.4,

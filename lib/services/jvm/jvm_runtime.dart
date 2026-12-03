@@ -24,7 +24,8 @@ class JvmProgress {
 
 /// Windows / macOS 发布包内置的 JVM 运行时（JAR / DEX 蜘蛛源依赖）。
 ///
-/// 随包包含 JRE 17、dex2jar 2.4 与 Maven 宿主库；首次使用复制到用户目录。
+/// 随包包含 JRE 17、dex2jar 2.4 与 Maven 宿主库；安装目录可写时直连随包目录，
+/// 只读安装目录 / macOS 才复制到用户目录。
 /// 下载逻辑只保留给损坏包或旧版本安装，正常发布包不会访问网络。
 /// Android 兼容层（stubs / shims，约 300 KB）随应用内置。
 ///
@@ -146,10 +147,18 @@ class JvmRuntime {
   Future<Directory> _dir() async {
     final cached = _cachedDir;
     if (cached != null) return cached;
-    final support = await getApplicationSupportDirectory();
-    final dir = Directory(p.join(support.path, 'jvm', version));
+    // 安装目录可写时直连随包根目录（jre/d2j/libs/shims 都在其下），不写副本。
+    final dir = BundledRuntime.directMode
+        ? BundledRuntime.root()!
+        : await _copyDir();
     _cachedDir = dir;
     return dir;
+  }
+
+  /// userdata 里的工作副本目录（只读安装目录 / macOS 用）。
+  Future<Directory> _copyDir() async {
+    final support = await getApplicationSupportDirectory();
+    return Directory(p.join(support.path, 'jvm', version));
   }
 
   /// 已安装时取运行时目录（不触发安装）。
@@ -261,13 +270,33 @@ class JvmRuntime {
   }
 
   Future<void> remove() async {
-    final dir = await _dir();
+    // 只删 userdata 副本；直连模式下随包目录属于安装包，不能删。
+    final dir = await _copyDir();
     try {
       if (dir.existsSync()) dir.deleteSync(recursive: true);
     } catch (_) {
       // 删除失败（文件被占用）时保留原状，下次启动可重试
     }
     _cachedInstalled = null;
+  }
+
+  @visibleForTesting
+  void debugReset() {
+    _cachedDir = null;
+    _cachedInstalled = null;
+    _installing = null;
+  }
+
+  /// 直连随包后 userdata 旧副本不再被使用，best-effort 清掉省磁盘。
+  Future<void> _purgeCopy() async {
+    try {
+      final copy = await _copyDir();
+      if (!copy.existsSync()) return;
+      copy.deleteSync(recursive: true);
+      AppLog.i('jvm', '安装目录可写，直连随包运行时并清理副本 ${copy.path}');
+    } catch (_) {
+      // 旧副本被占用时保留，下次准备再清
+    }
   }
 
   Future<Directory> _install() async {
@@ -298,9 +327,11 @@ class JvmRuntime {
       if (!await installed()) {
         throw StateError('JVM 运行时安装不完整（缺少 jre 或 dex2jar）');
       }
-      _removeOldVersions(dir);
+      // 直连模式下 dir 是随包根目录，_removeOldVersions 会扫到安装目录并误删。
+      if (!BundledRuntime.directMode) _removeOldVersions(dir);
       AppLog.i('jvm', 'JVM 运行时安装完成');
       _setProgress('JVM 运行时已就绪', 1);
+      if (BundledRuntime.directMode) await _purgeCopy();
       return dir;
     } catch (e, s) {
       AppLog.e('jvm', 'JVM 运行时安装失败', e, s);

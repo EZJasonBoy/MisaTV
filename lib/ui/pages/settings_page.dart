@@ -23,6 +23,7 @@ import '../../services/artwork/artwork_service.dart';
 import '../../services/artwork/tmdb_auth.dart';
 import '../../services/backup_data.dart';
 import '../../services/boss_key/boss_key_service.dart';
+import '../../services/bundled_runtime.dart';
 import '../../services/content_filter.dart';
 import '../../services/update/update_service.dart';
 import '../../services/danmaku/danmaku_endpoints.dart';

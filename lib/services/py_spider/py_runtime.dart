@@ -22,7 +22,8 @@ class PyRuntimeProgress {
 
 /// TVBox .py 蜘蛛的 Python 运行时。
 ///
-/// - Windows / macOS：优先复制发布包内置的 Python 3.11 与 requests/lxml 等依赖；
+/// - Windows / macOS：优先使用发布包内置的 Python 3.11 与 requests/lxml 等依赖
+///   （安装目录可写时直连随包目录，否则复制到用户目录）；
 ///   只有损坏包或旧版本安装才回落对应平台的官方运行时与 PyPI wheel。
 /// - Android：CPython 由 Chaquopy 随 APK 内置（Android 10+ 禁止执行应用数据目录
 ///   里下载的可执行文件，不能照搬桌面的 python.exe）。这里只负责把
@@ -130,12 +131,21 @@ class PyRuntime {
   Future<Directory> _dir() async {
     final cached = _cachedDir;
     if (cached != null) return cached;
-    final support = await getApplicationSupportDirectory();
-    final dir = Directory(
-      p.join(support.path, 'python', _isAndroid ? 'android' : version),
-    );
+    // 安装目录可写时直连随包 Python，runner / 依赖也写在那里，不写副本。
+    final bundled = BundledRuntime.directMode
+        ? BundledRuntime.locate('python')
+        : null;
+    final dir = bundled ?? await _copyDir();
     _cachedDir = dir;
     return dir;
+  }
+
+  /// userdata 里的工作副本目录（只读安装目录 / macOS 用）。
+  Future<Directory> _copyDir() async {
+    final support = await getApplicationSupportDirectory();
+    return Directory(
+      p.join(support.path, 'python', _isAndroid ? 'android' : version),
+    );
   }
 
   /// 已确认安装后取运行时目录（不触发安装；供每次调用复用）。
@@ -215,13 +225,34 @@ class PyRuntime {
   }
 
   Future<void> remove() async {
-    final dir = await _dir();
+    // 只删 userdata 副本；直连模式下随包目录属于安装包，不能删。
+    final dir = await _copyDir();
     try {
       if (dir.existsSync()) dir.deleteSync(recursive: true);
     } catch (_) {
       // 删除失败（文件被占用）时保留原状，下次启动可重试
     }
     _cachedInstalled = null;
+  }
+
+  @visibleForTesting
+  void debugReset() {
+    _cachedDir = null;
+    _cachedInstalled = null;
+    _installing = null;
+    _patching = null;
+  }
+
+  /// 直连随包后 userdata 旧副本不再被使用，best-effort 清掉省磁盘。
+  Future<void> _purgeCopy() async {
+    try {
+      final copy = await _copyDir();
+      if (!copy.existsSync()) return;
+      copy.deleteSync(recursive: true);
+      AppLog.i('py', '安装目录可写，直连随包运行时并清理副本 ${copy.path}');
+    } catch (_) {
+      // 旧副本被占用时保留，下次准备再清
+    }
   }
 
   Future<Directory> _install() async {
@@ -246,6 +277,7 @@ class PyRuntime {
       }
       AppLog.i('py', 'Python 运行时安装完成');
       _setProgress('Python 运行时已就绪', 1);
+      if (BundledRuntime.directMode) await _purgeCopy();
       return dir;
     } catch (e, s) {
       AppLog.e('py', 'Python 运行时安装失败', e, s);

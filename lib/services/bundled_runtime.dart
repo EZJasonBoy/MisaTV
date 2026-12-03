@@ -1,29 +1,42 @@
 /// 随包运行时：Windows 放在 `<exe>/runtime/<name>`，macOS 放在
-/// `<app>/Contents/Resources/runtime/<name>`。安装时优先从这里复制，
-/// 不再走网络下载；随包缺失才回落原有的下载逻辑。
+/// `<app>/Contents/Resources/runtime/<name>`。
 ///
-/// 之所以「复制」而不是直接使用：安装目录里还要写 shims、版本标记和缓存，
-/// 直接指向程序目录会在只读安装位置失败。
+/// Windows 安装目录可写时直连随包目录（[directMode]），不再往 userdata 复制整份
+/// 副本；只读安装目录与 macOS 仍走复制：运行时要往自己目录写 shims、版本标记和
+/// 缓存，而 macOS 往签名过的 .app 包内写文件会破坏签名。随包缺失才回落下载逻辑。
 library;
 
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 class BundledRuntime {
   const BundledRuntime._();
 
-  /// 随包目录；不存在或非桌面平台返回 null。
-  /// [exeDir] 仅供测试注入；注入时跳过平台限制。
-  static Directory? locate(String name, {String? exeDir}) {
-    if (!Platform.isWindows && !Platform.isMacOS && exeDir == null) return null;
+  /// 测试注入的 exe 目录；注入时跳过平台限制。
+  @visibleForTesting
+  static String? debugExeDir;
+
+  /// 测试注入的安装目录可写性；null 表示真实探测。
+  @visibleForTesting
+  static bool? debugWritable;
+
+  static bool? _directCache;
+
+  /// 随包根目录（`runtime/` 或 `Contents/Resources/runtime/`）；不存在返回 null。
+  static Directory? root({String? exeDir}) {
+    final injected = exeDir ?? debugExeDir;
+    if (!Platform.isWindows && !Platform.isMacOS && injected == null) {
+      return null;
+    }
     try {
-      final base = exeDir ?? File(Platform.resolvedExecutable).parent.path;
-      for (final root in [
+      final base = injected ?? File(Platform.resolvedExecutable).parent.path;
+      for (final path in [
         p.join(base, 'runtime'),
         p.join(base, '..', 'Resources', 'runtime'),
       ]) {
-        final dir = Directory(p.join(root, name));
+        final dir = Directory(path);
         if (dir.existsSync()) return dir;
       }
       return null;
@@ -32,11 +45,52 @@ class BundledRuntime {
     }
   }
 
+  /// 随包目录；不存在或非桌面平台返回 null。
+  /// [exeDir] 仅供测试注入；注入时跳过平台限制。
+  static Directory? locate(String name, {String? exeDir}) {
+    final base = root(exeDir: exeDir);
+    if (base == null) return null;
+    final dir = Directory(p.join(base.path, name));
+    return dir.existsSync() ? dir : null;
+  }
+
+  /// 安装目录可写时直连随包运行时，省掉 userdata 里整份副本。
+  /// 仅 Windows：macOS 往 .app 包内写 shims / runner 会破坏代码签名。
+  static bool get directMode {
+    final cached = _directCache;
+    if (cached != null) return cached;
+    final exeDir = debugExeDir;
+    var ok = false;
+    if (Platform.isWindows || exeDir != null) {
+      final base = root(exeDir: exeDir);
+      if (base != null) ok = debugWritable ?? _probeWritable(base);
+    }
+    _directCache = ok;
+    return ok;
+  }
+
+  @visibleForTesting
+  static void resetDirectCache() => _directCache = null;
+
+  /// 真实写一个探针文件再删掉：ACL 可能允许建目录却不允许写文件。
+  static bool _probeWritable(Directory dir) {
+    try {
+      final probe = File(p.join(dir.path, '.misa-write-probe'));
+      probe.writeAsStringSync('ok', flush: true);
+      probe.deleteSync();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 把 `<exe>/runtime/<name>` 复制到 target。
   /// 仅补充缺失文件，不覆盖用户目录中已有的文件；返回 true 表示随包内容已复制。
   static bool seed(String name, Directory target, {String? exeDir}) {
     final src = locate(name, exeDir: exeDir);
     if (src == null) return false;
+    // 直连模式下 target 就是随包目录本身，自复制会无限递归。
+    if (p.equals(src.path, target.path)) return true;
     try {
       _copyTree(src, target);
       return true;
