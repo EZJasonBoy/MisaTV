@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../core/platform/window_service.dart';
+import '../pages/features_page.dart';
 import '../pages/settings_page.dart';
 import 'immersive_home_page.dart';
 import 'immersive_library_page.dart';
@@ -53,6 +54,8 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     (icon: Icons.live_tv_rounded, label: '直播'),
     // 历史与收藏合并成「追片」：两者是同一件事的两面（看过的 / 想看的）。
     (icon: Icons.video_library_rounded, label: '追片'),
+    // 功能：一次设置、长期生效的开关（如内容过滤）。
+    (icon: Icons.widgets_rounded, label: '功能'),
     (icon: Icons.settings_rounded, label: '设置'),
   ];
 
@@ -222,6 +225,11 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
       1 => const ImmersiveSearchPage(),
       2 => const ImmersiveLivePage(),
       3 => const ImmersiveLibraryPage(),
+      // 功能页与设置页一样用常规页面：它是表单式的开关列表，
+      4 => Padding(
+        padding: EdgeInsets.only(top: ImmersiveMetrics.of(context).contentTop),
+        child: const FeaturesPage(),
+      ),
       _ => Padding(
         padding: EdgeInsets.only(top: ImmersiveMetrics.of(context).contentTop),
         child: SettingsPage(key: _settingsKey),

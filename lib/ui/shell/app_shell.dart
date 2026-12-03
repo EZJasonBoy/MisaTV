@@ -7,6 +7,7 @@ import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../core/platform/window_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../pages/features_page.dart';
 import '../pages/home_page.dart';
 import '../pages/library_page.dart';
 import '../pages/live_page.dart';
@@ -70,6 +71,13 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
       icon: Icons.video_library_rounded,
       outline: Icons.video_library_outlined,
       label: '追片',
+    ),
+    // 功能：一次设置、长期生效的开关（如内容过滤），从设置页的深层折叠里
+    // 提出来，让状态一眼可见。
+    _NavItem(
+      icon: Icons.widgets_rounded,
+      outline: Icons.widgets_outlined,
+      label: '功能',
     ),
     _NavItem(
       icon: Icons.settings_rounded,
@@ -240,6 +248,7 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
         const SearchPage(),
         const LivePage(),
         const LibraryPage(),
+        const FeaturesPage(),
         SettingsPage(key: _settingsKey),
       ],
     );

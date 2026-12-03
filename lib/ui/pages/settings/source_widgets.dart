@@ -802,41 +802,6 @@ class _PlaySummary extends StatelessWidget {
   }
 }
 
-/// 内容过滤区块折叠时的摘要：开关状态与屏蔽词数量。
-class _ContentFilterSummary extends StatelessWidget {
-  const _ContentFilterSummary({required this.app});
-  final AppState app;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final hint = theme.textTheme.labelSmall?.copyWith(
-      color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
-    );
-    final filter = app.contentFilter;
-    final lock = filter.hasPassword ? ' · 已设置关闭密码' : '';
-    return Row(
-      children: [
-        Text(
-          '${filter.enabled ? 'R18 过滤已开启' : 'R18 过滤已关闭'}$lock',
-          style: theme.textTheme.bodyMedium?.copyWith(
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Flexible(
-          child: Text(
-            '${filter.keywords.length} 个屏蔽词 · 点击展开管理',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: hint,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 /// 主题模式的中文名，设置页的标题栏与折叠摘要共用。
 String _themeModeLabel(ThemeMode mode) => switch (mode) {
   ThemeMode.light => '浅色',

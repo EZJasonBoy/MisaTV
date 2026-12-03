@@ -24,7 +24,6 @@ import '../../services/artwork/tmdb_auth.dart';
 import '../../services/backup_data.dart';
 import '../../services/boss_key/boss_key_service.dart';
 import '../../services/bundled_runtime.dart';
-import '../../services/content_filter.dart';
 import '../../services/update/update_service.dart';
 import '../../services/danmaku/danmaku_endpoints.dart';
 import '../../services/danmaku/danmaku_models.dart';
@@ -1961,54 +1960,6 @@ class SettingsPageState extends State<SettingsPage> {
                   ],
                 ],
                 if (_pageIndex == _safetyPage) ...[
-                  _Section(
-                    title: '内容过滤',
-                    icon: Icons.shield_outlined,
-                    collapsible: true,
-                    initiallyExpanded: false,
-                    trailing: Text(
-                      app.contentFilter.enabled ? '已开启' : '已关闭',
-                      style: theme.textTheme.labelSmall,
-                    ),
-                    summary: _ContentFilterSummary(app: app),
-                    child: Column(
-                      children: [
-                        SwitchListTile.adaptive(
-                          value: app.contentFilter.enabled,
-                          onChanged: (v) =>
-                              _toggleContentFilter(context, app, v),
-                          title: const Text('屏蔽 R18 / 成人内容'),
-                          subtitle: const Text(
-                            '开启时设置关闭密码，关闭过滤必须输入该密码，防止儿童误关；命中关键词的条目与分类会从首页、分类与搜索结果里隐藏',
-                          ),
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                        _ActionRow(
-                          icon: Icons.rule_rounded,
-                          title: '屏蔽关键词',
-                          subtitle: app.contentFilter.keywords.isEmpty
-                              ? '未设置关键词（当前不会过滤任何内容）'
-                              : '${app.contentFilter.keywords.join(' · ')}'
-                                    '${app.contentFilter.enabled ? '' : '（过滤已关闭，暂不生效）'}',
-                          onTap: () => _editContentFilterKeywords(context),
-                        ),
-                        const Divider(height: 24),
-                        Text(
-                          '关键词不区分大小写，会匹配片名、备注、类型、地区、标签与来源名称；'
-                          '分类名（如「伦理片」）命中时会从分类栏隐藏，其内容也不会出现在搜索结果里。'
-                          '过滤只影响浏览与搜索，收藏和历史记录不会被删除；'
-                          '关闭过滤需要输入开启时设置的密码。',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.5,
-                            ),
-                            height: 1.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
                   _Section(
                     title: '隐私与快捷键',
                     icon: Icons.keyboard_outlined,
