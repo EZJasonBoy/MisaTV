@@ -82,9 +82,14 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   void _restoreOrientation() {
     if (!_landscapeApplied) return;
     _landscapeApplied = false;
-    unawaited(
-      SystemChrome.setPreferredOrientations(const <DeviceOrientation>[]),
-    );
+    // TV 版**不解除**横屏锁定：那个包整个 UI 只有横屏形态，解除后设备默认
+    // 竖屏会漏进来（调试机 / 手机跑 TV 包都能复现），表现为退出播放器后整页
+    // 竖过来。它也没有「退出沉浸」的入口，不需要还原给系统。
+    if (!kMisaTv) {
+      unawaited(
+        SystemChrome.setPreferredOrientations(const <DeviceOrientation>[]),
+      );
+    }
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
   }
 

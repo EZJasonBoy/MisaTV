@@ -559,7 +559,11 @@ class _PlayerPageState extends State<PlayerPage>
     _immersiveMode = _app.playerSettings.immersiveMode;
     // 移动端播放时自动横屏：进入播放器即请求横屏，并隐藏系统栏（沉浸模式）
     // 避免系统状态栏/导航栏的白色条盖住播放器按键；退出时（dispose）恢复。
-    if (_isMobile && _app.playerSettings.autoLandscape) {
+    //
+    // TV 版**无条件**横屏，不看 autoLandscape 设置：那个包只有横屏形态，
+    // 让它受一个「普通 App 竖屏播放」的开关控制没有任何意义，关掉就会
+    // 在播放器里竖过来。
+    if (_isMobile && (kMisaTv || _app.playerSettings.autoLandscape)) {
       unawaited(
         SystemChrome.setPreferredOrientations(<DeviceOrientation>[
           DeviceOrientation.landscapeLeft,
@@ -2524,9 +2528,10 @@ class _PlayerPageState extends State<PlayerPage>
         (defaultTargetPlatform == TargetPlatform.windows ||
             defaultTargetPlatform == TargetPlatform.linux ||
             defaultTargetPlatform == TargetPlatform.macOS);
-    // 沉浸观影模式下回到外壳仍要保持全屏，不能把系统栏放出来。
+    // 沉浸观影 / TV 版回到外壳仍要保持全屏，不能把系统栏放出来。
+    // TV 包整个 UI 只有沉浸形态，它不读 immersiveMode 设置，所以这里也要认 kMisaTv。
     final keepImmersive =
-        _immersiveMode &&
+        (_immersiveMode || kMisaTv) &&
         !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android;
     if (_fullscreen && isDesktop && !_immersiveMode) {
@@ -2541,10 +2546,17 @@ class _PlayerPageState extends State<PlayerPage>
         keepImmersive ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
       );
     }
-    // 移动端自动横屏：离开播放器时恢复系统默认方向。
-    // 沉浸观影模式下保持横屏，否则回到大屏外壳会立刻竖屏闪一下。
+    // 移动端自动横屏：离开播放器时恢复方向。
+    //
+    // 三条分支必须分清，否则会出现在大屏外壳里被竖屏卡住（TV 版尤其明显）：
+    //   · TV 版：**强制横屏**。电视外壳本身就是横屏布局，解除锁定会让
+    //     设备默认竖屏的状态漏进来，返回后整页旋转；真实的电视机虽然不会是
+    //     竖屏，但调试机 / 手机跑 TV 包时会。
+    //   · 沉浸观影：保持横屏，否则回到大屏外壳会立刻竖屏闪一下。
+    //   · 其它（普通竖屏 App 形态）：解除锁定，交还系统。
     if (_opened && _isMobile) {
-      if (_immersiveMode &&
+      final forceLandscape = kMisaTv || _immersiveMode;
+      if (forceLandscape &&
           !kIsWeb &&
           defaultTargetPlatform == TargetPlatform.android) {
         unawaited(
@@ -3901,7 +3913,8 @@ class _PlayerPageState extends State<PlayerPage>
                       ),
                     ),
                   ),
-                  if (_isAndroid)
+                  // TV 版强制横屏，不需要手动切换（电视机没有竖屏形态）。
+                  if (_isAndroid && !kMisaTv)
                     IconButton(
                       tooltip: _portraitFullscreen ? '横屏全屏' : '竖屏全屏',
                       onPressed: () {
