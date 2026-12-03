@@ -40,6 +40,9 @@ class WatchPartyService extends ChangeNotifier {
   String get myName => deviceName();
 
   /// 创建房间（会顺带启动局域网服务）。
+  ///
+  /// 建房**不要求正在播放**：从「功能」页建房时播放器还没打开，
+  /// 房间先空着等房主开播（见 [PartyRoom.open]）。
   Future<String> startHost() async {
     final lan = server();
     final port = await lan.start();

@@ -4,6 +4,7 @@ import '../../app.dart';
 import '../../state/app_state.dart';
 import '../widgets/content_filter_panel.dart';
 import '../widgets/glass.dart';
+import '../widgets/watch_party_panel.dart';
 
 /// 功能页：集中放置「一次设置、长期生效」的功能开关。
 ///
@@ -45,6 +46,28 @@ class FeaturesPage extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 18),
+                _FeatureCard(
+                  title: '一起看',
+                  icon: Icons.groups_rounded,
+                  trailing: ListenableBuilder(
+                    listenable: app.watchParty,
+                    builder: (context, _) => Text(
+                      app.watchParty.active
+                          ? (app.watchParty.hosting ? '房主' : '观众')
+                          : '未组队',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: app.watchParty.active
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurface.withValues(
+                                alpha: 0.6,
+                              ),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  child: WatchPartyPanel(app: app),
+                ),
+                const SizedBox(height: 16),
                 _FeatureCard(
                   title: '接收设备流转',
                   icon: Icons.cast_connected_rounded,

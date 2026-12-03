@@ -12,6 +12,7 @@ import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/features_page.dart';
+import 'package:kniephos/ui/widgets/glass.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Future<AppState> _app() async {
@@ -45,17 +46,27 @@ Widget _wrap(AppState app, Widget home) => AppScope(
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  /// 按标题定位某张功能卡片里的开关。
+  /// 滚到某张卡片再按标题定位它里面的开关。
   ///
-  /// 功能页会有多张卡片、多个开关，按 index 取 first 会随卡片顺序变化而
-  /// 静默指错控件（加「接收设备流转」时正是这样失效的）。
-  SwitchListTile switchInCard(WidgetTester tester, String cardTitle) {
-    final card = find.ancestor(
-      of: find.text(cardTitle),
-      matching: find.byType(Column),
+  /// 功能页有 3 张卡片、上千像素高，视口外的卡片根本不在树的可命中区域，
+  /// 必须先 scrollUntilVisible；按 index 取 first 也会随卡片顺序变化而
+  /// 静默指错控件（加卡片时正是这样失效的）。
+  Future<SwitchListTile> switchInCard(
+    WidgetTester tester,
+    String cardTitle,
+  ) async {
+    final title = find.text(cardTitle);
+    await tester.scrollUntilVisible(
+      title,
+      120,
+      scrollable: find.byType(Scrollable).first,
     );
+    await tester.pump();
+    final card = find
+        .ancestor(of: title, matching: find.byType(GlassPanel))
+        .first;
     return tester.widget<SwitchListTile>(
-      find.descendant(of: card.first, matching: find.byType(SwitchListTile)),
+      find.descendant(of: card, matching: find.byType(SwitchListTile)),
     );
   }
 
@@ -65,14 +76,25 @@ void main() {
     await tester.pump();
 
     expect(find.text('功能'), findsOneWidget);
+    // 三张卡片都在：一起看 / 接收设备流转 / 内容过滤。
+    // 顺序按当前布局，视口外的卡片由 switchInCard 负责滚动。
+    expect(find.text('一起看'), findsOneWidget);
+    expect(find.text('创建房间'), findsOneWidget);
+    expect(find.text('加入房间'), findsOneWidget);
+
     // 接收设备流转：默认不开启，避免应用一启动就在局域网里可见。
     expect(find.text('接收设备流转'), findsOneWidget);
     expect(find.text('允许其他设备推送到本机'), findsOneWidget);
-    expect(switchInCard(tester, '接收设备流转').value, isFalse);
+    expect((await switchInCard(tester, '接收设备流转')).value, isFalse);
+
     // 内容过滤：默认关闭。
-    expect(find.text('内容过滤'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('屏蔽 R18 / 成人内容'),
+      160,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('屏蔽 R18 / 成人内容'), findsOneWidget);
-    expect(switchInCard(tester, '内容过滤').value, isFalse);
+    expect((await switchInCard(tester, '内容过滤')).value, isFalse);
   });
 
   testWidgets('内容过滤开启后开关与状态同步', (tester) async {
@@ -84,7 +106,7 @@ void main() {
     await tester.pumpWidget(_wrap(app, const FeaturesPage()));
     await tester.pump();
 
-    expect(switchInCard(tester, '内容过滤').value, isTrue);
+    expect((await switchInCard(tester, '内容过滤')).value, isTrue);
   });
 
   // 真实的 HTTP 服务不能在 testWidgets 的 fake_async 里启动（会留下

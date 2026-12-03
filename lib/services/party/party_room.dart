@@ -74,7 +74,12 @@ class PartyRoom {
   /// 每次发布 +1，观众可据此判断是否有新状态（比时间戳更稳）。
   int revision = 0;
 
-  bool get open => code.isNotEmpty && state != null;
+  /// 房间是否可被加入。
+  ///
+  /// **只看房间码**，不要求已有播放状态：从「功能」页建房时房间里还没有片子
+  /// （房主还没打开播放器），这时别人也应该能先加入、等房主开播。
+  /// 旧实现要求 state != null，导致「先建房、后开播」永远加入不了。
+  bool get open => code.isNotEmpty;
 
   void publish(PartyState next) {
     state = next;

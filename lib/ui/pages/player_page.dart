@@ -47,7 +47,6 @@ import '../../services/relay/local_relay.dart';
 import '../../services/relay/play_seek_probe.dart';
 import '../../services/relay/play_speed_meter.dart';
 import '../../services/party/party_room.dart';
-import '../../services/party/watch_party.dart';
 import '../../services/jar_spider/hyms_native.dart';
 import '../../services/mpv_extension.dart';
 import '../../services/play_page_unwrap.dart';
@@ -2470,10 +2469,14 @@ class _PlayerPageState extends State<PlayerPage>
       );
     }
     BossKeyService.instance.unbindPlayer(this);
-    // 一起看：房主关掉播放器就散场；观众停止轮询。
+    // 一起看：只解绑监听，**不散场**。
+    //
+    // 房间的生命周期归「功能 → 一起看」管：房主关掉播放器只是暂时没在播，
+    // 房间应当保留（换一集 / 重开播放器都能继续），观众也还在等房主。
+    // 以前这里直接 leave()，等于「关播放器即散场」，所以建房 / 加入
+    // 只能发生在播放器里。
     if (_partyBound) {
       _app.watchParty.removeListener(_onPartyUpdate);
-      if (_app.watchParty.active) _app.watchParty.leave();
       _partyBound = false;
     }
     if (_opened) _saveProgress();
@@ -3405,20 +3408,8 @@ class _PlayerPageState extends State<PlayerPage>
                             color: Colors.white,
                           ),
                   ),
-                // 一起看：TV 版移除（单台电视没有「一起看」的使用场景）。
-                if (!mini && _isDesktop && !kMisaTv)
-                  IconButton(
-                    tooltip: _app.watchParty.active ? '一起看（进行中）' : '一起看（局域网同看）',
-                    onPressed: _showWatchParty,
-                    icon: Icon(
-                      _app.watchParty.active
-                          ? Icons.groups_rounded
-                          : Icons.groups_outlined,
-                      color: _app.watchParty.active
-                          ? const Color(0xFF7DD3FC)
-                          : Colors.white,
-                    ),
-                  ),
+                // 一起看入口已移到「功能」页：建房 / 加入房间与播放无关，
+                // 放在播放器里等于「必须先开播才能组队」。播放器只负责跟随。
                 if (_isDesktop)
                   IconButton(
                     tooltip: _mini ? '回归正常窗口' : '小窗播放（始终置顶）',

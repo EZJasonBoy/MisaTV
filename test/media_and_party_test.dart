@@ -85,13 +85,17 @@ void main() {
       expect(restored.sender, '客厅');
     });
 
-    test('房间只有发布后才是 open', () {
+    test('房间有房间码即可加入，发布状态只补充内容', () {
+      // 语义变更：房间的可加入性只看房间码，不要求已有播放状态。
+      // 建房现在发生在「功能 → 一起看」，那时房主还没打开播放器，
+      // 旧语义（必须 publish 过）会让「先建房、后开播」永远加入不了。
       final room = PartyRoom();
       expect(room.open, isFalse);
       room
         ..code = 'ABC123'
         ..hostName = '客厅';
-      expect(room.open, isFalse);
+      expect(room.open, isTrue, reason: '有房间码就能被加入');
+      expect(room.state, isNull);
       room.publish(const PartyState(title: '某剧', updatedAt: 1));
       expect(room.open, isTrue);
       expect(room.revision, 1);
