@@ -1,3 +1,5 @@
+// 假 bundle 里的 ${classesJson} 后紧跟分号，花括号是必要的；lint 误判。
+// ignore_for_file: unnecessary_brace_in_string_interps
 import 'dart:convert';
 import 'dart:io';
 
@@ -16,26 +18,38 @@ void main() {
       return;
     }
     final root = await Directory.systemTemp.createTemp('kniephos-catvod-test-');
-    var source = '''
-async function Rtt() {
-  return {
-    inject: async function (request) {
-      if (request.url === '/config') {
-        return {statusCode: 200, body: JSON.stringify({video: {sites: [{
-          key: 'demo', name: '演示源', type: 3, api: '/spider/demo/3',
-          searchable: 1, quickSearch: 1, filterable: 1
-        }]}})};
-      }
-      if (request.url === '/spider/demo/3' || request.url === '/spider/demo/3/home') {
-        return {statusCode: 200, body: JSON.stringify({class: [
-          {type_id: 'movie', type_name: '电影'}
-        ], list: []})};
-      }
-      return {statusCode: 404, body: '{}'};
-    }
-  };
-}
+    // 假 bundle 必须像真 CatVodOpen 一样**自己起 HTTP 服务**。
+    // runner 现在的契约是「以 index.js 为主脚本启动、等它 listen、再走 HTTP
+    // 转发」；旧测试按旧契约写成了导出 Rtt(inject 对象)，与当前实现不符。
+    // 假 bundle 的行数由传入的分类决定：测试后面会改脚本再拉一次，
+    // 用来验证「脚本变了 → runner 重启 → 拿到新配置」。
+    String fakeBundle(String classesJson) =>
+        '''
+import http from 'node:http';
+
+const PORT = Number(process.env.PORT || 9988);
+const config = {video: {sites: [{
+  key: 'demo', name: '演示源', type: 3, api: '/spider/demo/3',
+  searchable: 1, quickSearch: 1, filterable: 1
+}]}};
+const classes = ${classesJson};
+
+http.createServer((req, res) => {
+  res.setHeader('content-type', 'application/json');
+  if (req.url === '/config') {
+    res.end(JSON.stringify(config));
+    return;
+  }
+  if (req.url && req.url.startsWith('/spider/demo/3')) {
+    res.end(JSON.stringify({class: classes, list: []}));
+    return;
+  }
+  res.statusCode = 404;
+  res.end('{}');
+}).listen(PORT, '127.0.0.1');
 ''';
+    const oneClass = '[{"type_id":"movie","type_name":"电影"}]';
+    var source = fakeBundle(oneClass);
     var checksum = md5.convert(utf8.encode(source)).toString();
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
@@ -71,9 +85,9 @@ async function Rtt() {
     final home = jsonDecode(await service.invoke(site, 'home', const []));
     expect((home as Map)['class'], hasLength(1));
 
-    source = source.replaceFirst(
-      "{type_id: 'movie', type_name: '电影'}",
-      "{type_id: 'movie', type_name: '电影'}, {type_id: 'series', type_name: '剧集'}",
+    source = fakeBundle(
+      '[{"type_id":"movie","type_name":"电影"},'
+      '{"type_id":"series","type_name":"剧集"}]',
     );
     checksum = md5.convert(utf8.encode(source)).toString();
     await service.loadConfig(url);
