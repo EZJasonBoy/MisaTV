@@ -4801,6 +4801,7 @@ class AppState extends ChangeNotifier {
 
   Future<int> startLanSyncServer() async {
     final port = await lanServer.start();
+    _lanServerRunning = true;
     // 端口可用后立刻进入「被动就绪」：只应答别人的流转探测，不广播。
     // 这样即使本机从没点过流转，别的设备也能在列表里看到本机。
     lanDiscovery
@@ -4814,6 +4815,13 @@ class AppState extends ChangeNotifier {
   Future<void> stopLanSyncServer() async {
     if (watchParty.hosting) watchParty.leave();
     await lanServer.stop();
+    _lanServerRunning = false;
+    // HTTP 端点已经关了，UDP 侧必须一起停：否则本机仍会应答别人的 probe
+    // 并报出一个已关闭的端口，推送方连上来只会超时。
+    //
+    // 注意顺序：这里**不能**只调 lanDiscovery.stop()（那个是「收起主动寻找」，
+    // 故意保留 socket 以便继续被动应答）。端口没了就要彻底关闭。
+    await lanDiscovery.close();
     notifyListeners();
   }
 
@@ -4823,6 +4831,31 @@ class AppState extends ChangeNotifier {
 
   /// 设备流转是否已就绪（发现服务在跑）。
   bool get flowReady => lanDiscovery.running;
+
+  /// 本机是否正在**接收**别的设备推来的流转。
+  ///
+  /// 接收与「推送」是两件事：推送必须打开播放器（要有正在播的那一集），
+  /// 而接收只是一个 HTTP 端点 + UDP 被动应答，不需要播放器。
+  /// 以前这个端点随启动常驻、界面上完全看不到，用户想确认「我这台能不能被推」
+  /// 只能靠猜；现在它由功能页显式开关，状态一眼可见。
+  bool get flowReceiveEnabled => _lanServerRunning;
+
+  bool _lanServerRunning = false;
+
+  /// 打开 / 关闭接收端。
+  ///
+  /// 关掉后本机不再应答别人的 probe，也不会再收到流转推送（推送方会超时）。
+  Future<void> setFlowReceiveEnabled(bool enabled) async {
+    if (enabled == flowReceiveEnabled) return;
+    if (enabled) {
+      final port = await startLanSyncServer();
+      AppLog.i('lan', '设备流转接收已开启：端口 $port');
+    } else {
+      await stopLanSyncServer();
+      AppLog.i('lan', '设备流转接收已关闭');
+    }
+    notifyListeners();
+  }
 
   /// 临时开启设备流转：启动局域网服务 + UDP 发现。
   ///
@@ -4848,14 +4881,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 收起设备流转（面板关闭 / 流转完成 / 用户取消）。
+  /// 收起「主动寻找」（面板关闭 / 流转完成 / 用户取消）。
   ///
-  /// 注意：正在播放不受影响，只是不再被发现、不再接收新的推送。
+  /// 只停 UDP 广播与设备列表：HTTP 接收端点是常驻的，不受这里影响。
   Future<void> stopFlow() async {
     if (!lanDiscovery.running) return;
     // 只停 UDP（不再广播 / 不再刷新设备列表）。
     //
-    // **不停 HTTP 服务**：那是接收端点，别的设备 probe 过来时要靠它应答。
+    // **不停 HTTP 服务**：那是接收端点，别的设备要能随时推过来。
     // 只监听本机端口、不产生任何广播，开销可以忽略；停了会导致本机
     // 既发现不了别人、也收不到推送。
     await lanDiscovery.stop();

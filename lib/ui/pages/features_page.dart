@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app.dart';
+import '../../state/app_state.dart';
 import '../widgets/content_filter_panel.dart';
 import '../widgets/glass.dart';
 
@@ -44,6 +45,21 @@ class FeaturesPage extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 18),
+                _FeatureCard(
+                  title: '接收设备流转',
+                  icon: Icons.cast_connected_rounded,
+                  trailing: Text(
+                    app.flowReceiveEnabled ? '已开启' : '已关闭',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: app.flowReceiveEnabled
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  child: _FlowReceiveSection(app: app),
+                ),
+                const SizedBox(height: 16),
                 _FeatureCard(
                   title: '内容过滤',
                   icon: Icons.shield_outlined,
@@ -113,6 +129,115 @@ class _FeatureCard extends StatelessWidget {
           child,
         ],
       ),
+    );
+  }
+}
+
+/// 接收设备流转：本机是否接受别的设备推过来的播放。
+///
+/// 与播放器里的「流转」按钮方向相反 —— 那个是**推送**（需要打开播放器，
+/// 因为要有「正在播的这一集」），这里是**接收**（只需要一个局域网端点）。
+/// 地址只在本机展示，用于在同一网段里确认对方填对了目标。
+class _FlowReceiveSection extends StatefulWidget {
+  const _FlowReceiveSection({required this.app});
+
+  final AppState app;
+
+  @override
+  State<_FlowReceiveSection> createState() => _FlowReceiveSectionState();
+}
+
+class _FlowReceiveSectionState extends State<_FlowReceiveSection> {
+  List<String> _addresses = const [];
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAddresses();
+  }
+
+  Future<void> _loadAddresses() async {
+    if (!widget.app.flowReceiveEnabled) return;
+    try {
+      final list = await widget.app.lanSyncAddresses();
+      if (mounted) setState(() => _addresses = list);
+    } catch (_) {
+      // 拿不到网卡列表时只显示提示，不影响开关
+    }
+  }
+
+  Future<void> _toggle(bool enabled) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.app.setFlowReceiveEnabled(enabled);
+      if (!enabled) {
+        setState(() => _addresses = const []);
+      } else {
+        await _loadAddresses();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('切换接收流转失败：$e')));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final enabled = widget.app.flowReceiveEnabled;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SwitchListTile.adaptive(
+          value: enabled,
+          onChanged: _busy ? null : _toggle,
+          title: const Text('允许其他设备推送到本机'),
+          subtitle: const Text(
+            '开启后本机会在局域网里可见，对方在播放器里点「流转」即可把当前这一集推过来；'
+            '推送过来会直接开始播放，正在播放时会先询问',
+          ),
+          contentPadding: EdgeInsets.zero,
+        ),
+        const Divider(height: 20),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(
+            Icons.lan_rounded,
+            color: theme.colorScheme.onSurface.withValues(alpha: 0.72),
+          ),
+          title: const Text('本机地址'),
+          subtitle: Text(
+            enabled
+                ? (_addresses.isEmpty
+                      ? '正在获取…'
+                      : '${_addresses.first} · 设备名 ${widget.app.syncDeviceName}')
+                : '接收已关闭，其他设备找不到本机',
+          ),
+          trailing: enabled
+              ? IconButton(
+                  tooltip: '刷新',
+                  onPressed: _loadAddresses,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                )
+              : null,
+        ),
+        const Divider(height: 20),
+        Text(
+          '设备发现走 UDP 9981，流转请求走局域网 HTTP，只在本网段可达。'
+          '接收不需要打开播放器；推送需要先在播放器里打开要流转的那一集。'
+          '若对方找不到本机，检查两台设备是否在同一网段，以及防火墙是否放行。',
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+            height: 1.5,
+          ),
+        ),
+      ],
     );
   }
 }

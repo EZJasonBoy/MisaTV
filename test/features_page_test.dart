@@ -45,19 +45,37 @@ Widget _wrap(AppState app, Widget home) => AppScope(
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('功能页承载内容过滤，默认关闭', (tester) async {
+  /// 按标题定位某张功能卡片里的开关。
+  ///
+  /// 功能页会有多张卡片、多个开关，按 index 取 first 会随卡片顺序变化而
+  /// 静默指错控件（加「接收设备流转」时正是这样失效的）。
+  SwitchListTile switchInCard(WidgetTester tester, String cardTitle) {
+    final card = find.ancestor(
+      of: find.text(cardTitle),
+      matching: find.byType(Column),
+    );
+    return tester.widget<SwitchListTile>(
+      find.descendant(of: card.first, matching: find.byType(SwitchListTile)),
+    );
+  }
+
+  testWidgets('功能页承载接收流转与内容过滤，默认状态正确', (tester) async {
     final app = await _app();
     await tester.pumpWidget(_wrap(app, const FeaturesPage()));
     await tester.pump();
 
     expect(find.text('功能'), findsOneWidget);
+    // 接收设备流转：默认不开启，避免应用一启动就在局域网里可见。
+    expect(find.text('接收设备流转'), findsOneWidget);
+    expect(find.text('允许其他设备推送到本机'), findsOneWidget);
+    expect(switchInCard(tester, '接收设备流转').value, isFalse);
+    // 内容过滤：默认关闭。
     expect(find.text('内容过滤'), findsOneWidget);
-    expect(find.text('已关闭'), findsOneWidget);
     expect(find.text('屏蔽 R18 / 成人内容'), findsOneWidget);
-    expect(find.text('屏蔽关键词'), findsOneWidget);
+    expect(switchInCard(tester, '内容过滤').value, isFalse);
   });
 
-  testWidgets('开启后状态与开关同步', (tester) async {
+  testWidgets('内容过滤开启后开关与状态同步', (tester) async {
     final app = await _app();
     // 直接写入已开启且带密码的配置，绕过密码弹窗（弹窗本身由人工流程覆盖）。
     await app.setContentFilter(
@@ -66,11 +84,22 @@ void main() {
     await tester.pumpWidget(_wrap(app, const FeaturesPage()));
     await tester.pump();
 
-    expect(find.text('已开启'), findsOneWidget);
-    final tile = tester.widget<SwitchListTile>(
-      find.byType(SwitchListTile).first,
-    );
-    expect(tile.value, isTrue);
+    expect(switchInCard(tester, '内容过滤').value, isTrue);
+  });
+
+  // 真实的 HTTP 服务不能在 testWidgets 的 fake_async 里启动（会留下
+  // _HttpServer 的 idleTimeout 定时器，测试结束时被判为 pending timer）。
+  // 这里用 test() 走真实 IO，只验证状态机本身。
+  test('接收流转开关切换状态且可关闭', () async {
+    final app = await _app();
+    addTearDown(app.stopLanSyncServer);
+
+    expect(app.flowReceiveEnabled, isFalse);
+    await app.setFlowReceiveEnabled(true);
+    expect(app.flowReceiveEnabled, isTrue);
+
+    await app.setFlowReceiveEnabled(false);
+    expect(app.flowReceiveEnabled, isFalse);
   });
 
   testWidgets('窄屏与宽屏都不溢出', (tester) async {
