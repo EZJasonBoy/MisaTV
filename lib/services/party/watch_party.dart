@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../../core/logging/app_log.dart';
+import 'party_media.dart';
 import 'syncplay_client.dart';
 import 'syncplay_endpoint.dart';
 
@@ -39,6 +40,26 @@ class WatchPartyService extends ChangeNotifier {
 
   /// 房间当前在放的片名（由任何成员上报）。
   String currentFileName = '';
+
+  /// 房主分发过来的本集可播地址；null 表示还没有、或观众端解码失败。
+  ///
+  /// 这是「没有订阅也能跟着看」的唯一来源。注意它**可能播不了**
+  /// （网盘直链绑房主账号），播放失败时的处置在播放器侧。
+  PartyMedia? sharedMedia;
+
+  /// 收到新媒体的序号：播放器据此判断要不要重新起播，
+  /// 避免每次 notifyListeners 都重复打开播放器。
+  int sharedMediaSeq = 0;
+
+  /// 最近一次广播播放地址时是否成功装进协议字段。
+  /// false 表示地址过长，需要用户在界面上手动发给朋友。
+  bool mediaSharedAutomatically = true;
+
+  /// 房主自己分发的地址（回显用，避免房主也走「接收」路径）。
+  PartyMedia? _outgoingMedia;
+
+  /// 当前房间共享的播放地址（房主看自己发的，观众看收到的）。
+  PartyMedia? get activeMedia => hosting ? _outgoingMedia : sharedMedia;
 
   String? _myName;
 
@@ -130,7 +151,21 @@ class WatchPartyService extends ChangeNotifier {
 
   void _onRoomEvent(SyncplayRoomEvent event) {
     if (event.kind == SyncplayRoomEventKind.fileChanged) {
-      currentFileName = event.fileName;
+      // 文件名可能是「剧名 · 集名」，也可能承载着编码后的播放地址。
+      final media = PartyMedia.decode(event.fileName);
+      if (media != null) {
+        final changed = sharedMedia?.url != media.url;
+        sharedMedia = media;
+        currentFileName = media.episodeName.isEmpty
+            ? media.title
+            : '${media.title} · ${media.episodeName}';
+        if (changed) {
+          sharedMediaSeq++;
+          AppLog.i('party', '收到房间共享播放地址（${media.title} ${media.episodeName}）');
+        }
+      } else {
+        currentFileName = event.fileName;
+      }
     } else if (event.kind == SyncplayRoomEventKind.joined) {
       if (event.room.isNotEmpty) roomCode = event.room;
     }
@@ -145,20 +180,39 @@ class WatchPartyService extends ChangeNotifier {
   }
 
   /// 上报本地播放状态。[force] 表示这是用户显式操作，其他端应直接对齐。
+  ///
+  /// [media] 非空时，把播放地址一并分发到房间（见 [PartyMedia]）。只在地址
+  /// 变化时发送，避免每 1.5 秒重复塞一次长字符串。
   Future<void> publish({
     required String title,
     required String episodeName,
     required double positionSeconds,
     required bool paused,
     bool force = false,
+    PartyMedia? media,
   }) async {
     final client = _client;
     if (client == null || !active) return;
     // 片名进房间：Syncplay 用文件名判断「大家看的是不是同一集」。
     final label = episodeName.isEmpty ? title : '$title · $episodeName';
-    if (currentFileName != label) {
-      currentFileName = label;
-      unawaited(client.setFile(name: label));
+    // 优先发「片名 + 播放地址」的编码载荷；装不下就退回纯片名，
+    // 并让 UI 提示用户可以手动发地址。
+    String? payload;
+    if (media != null) {
+      final candidate = media.encode();
+      if (candidate != null) {
+        payload = candidate;
+        mediaSharedAutomatically = true;
+        _outgoingMedia = media;
+      } else {
+        mediaSharedAutomatically = false;
+        AppLog.w('party', '播放地址过长，无法随房间自动分发（${media.url.length} 字符）');
+      }
+    }
+    final nextName = payload ?? label;
+    if (currentFileName != nextName || (media != null && payload == null)) {
+      currentFileName = payload == null ? label : nextName;
+      unawaited(client.setFile(name: nextName));
     }
     try {
       await client.publish(
@@ -181,6 +235,9 @@ class WatchPartyService extends ChangeNotifier {
     roomCode = '';
     remote = null;
     currentFileName = '';
+    sharedMedia = null;
+    _outgoingMedia = null;
+    mediaSharedAutomatically = true;
     lastError = '';
     AppLog.i('party', '已退出一起看');
     notifyListeners();

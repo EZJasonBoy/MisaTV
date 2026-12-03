@@ -126,6 +126,10 @@ class SyncplayClient {
   }
 
   /// 告诉房间「现在放的是哪个文件」，用于别人判断是不是同一集。
+  ///
+  /// [name] 也可以承载 [PartyMedia] 编码后的载荷：Syncplay 协议没有 URL
+  /// 字段，而 Set.file.name 是唯一会被原样转发给全房间的自由字符串。
+  /// 客户端侧不解读它，只负责转发；解码在 service 层做。
   Future<void> setFile({
     required String name,
     double duration = 0,

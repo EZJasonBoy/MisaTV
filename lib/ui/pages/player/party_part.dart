@@ -10,13 +10,50 @@ part of '../player_page.dart';
 /// 到本地收到已经过去了一段时间），位置已经由服务层外推到「当下」，
 /// 所以这里的容差可以比旧的 4 秒小得多。
 extension _PlayerPartyExt on _PlayerPageState {
-  /// 收到房间里其他人的状态：校正进度 / 跟随播放暂停。
+  /// 播放房主分发过来的地址。
+  ///
+  /// 直接把地址喂给现有播放器，而不是新开页面：房间同步的是「同一集」，
+  /// 换页面会打断进度与弹幕状态。失败时明确告诉用户为什么 ——
+  /// 网盘地址 / 已过期是最常见的两种。
+  Future<void> _applySharedMedia(PartyMedia media) async {
+    if (_index < 0 || _index >= _episodes.length) return;
+    _toast('正在播放房主分享的地址…');
+    // 走 _openEpisode(play: ...) 而不是自己建 controller：换集、错误归因、
+    // 首帧看门狗、中继回落这些都在那条路径上，绕过它会丢一半稳定性。
+    final ok = await _openEpisode(
+      index: _index,
+      play: PlayResult(
+        url: media.url,
+        flag: media.flag.isEmpty ? '一起看' : media.flag,
+        headers: media.headers,
+      ),
+      startMs: media.positionMs,
+    );
+    if (!ok) {
+      _toast(
+        '房主分享的地址播不了：可能是网盘直链（绑定对方账号）或已失效。'
+        '请自备可播的同一部片，或让房主换个源。',
+      );
+    }
+  }
+
+  /// 收到房间里其他人的状态：先看有没有共享地址要播，再校正进度。
   void _onPartyUpdate() {
     if (!mounted) return;
     final party = _app.watchParty;
     if (!party.active) {
       _partyMismatchNotified = false;
       return;
+    }
+    // 观众拿到房主分发的播放地址：用当前播放器直接播它。
+    // 这一步解决了「没有订阅的观众怎么跟着看」。
+    if (!party.hosting && party.sharedMediaSeq != _partyMediaAppliedSeq) {
+      final media = party.sharedMedia;
+      if (media != null) {
+        _partyMediaAppliedSeq = party.sharedMediaSeq;
+        unawaited(_applySharedMedia(media));
+        return;
+      }
     }
     final remote = party.remote;
     if (remote == null) return;
@@ -49,6 +86,10 @@ extension _PlayerPartyExt on _PlayerPageState {
   }
 
   /// 把本地状态上报给房间。[force] 表示这是用户自己的显式操作。
+  ///
+  /// 同时把**本集可播地址**分发出去：房间只同步进度时，没有订阅的观众
+  /// 根本没法和房主看同一部，功能就废了。地址取原始直链（不 forceRelay），
+  /// 因为 127.0.0.1 的中继地址在别人机器上没有意义。
   Future<void> _publishPartyState({bool force = false}) async {
     final party = _app.watchParty;
     if (!party.active) return;
@@ -60,7 +101,50 @@ extension _PlayerPartyExt on _PlayerPageState {
       positionSeconds: position.inMilliseconds / 1000.0,
       paused: !(controller?.value.isPlaying ?? _playing),
       force: force,
+      media: _buildPartyMedia(position),
     );
+  }
+
+  /// 把当前这一集打包成可发给房间的载荷。
+  ///
+  /// 只在房主侧有意义（观众没有取链能力）；观众侧返回 null。
+  /// 网盘源不打包：直链绑房主登录态，发出去也播不了，还会把无效地址
+  /// 塞进协议字段。
+  PartyMedia? _buildPartyMedia(Duration position) {
+    final play = _currentPlay;
+    if (play == null || play.url.trim().isEmpty) return null;
+    final url = play.url.trim();
+    // 本机中继地址在别人机器上无效，不发。
+    if (LocalRelay.instance.isRelayUrl(url)) return null;
+    if (url.contains('127.0.0.1') || url.contains('localhost')) return null;
+    // 网盘直链绑定房主账号，发过去必然失败，别让观众白等。
+    final provider = _app.providerForPlay(play);
+    if (provider.isNotEmpty) {
+      // 网盘源（夸克 / UC / 百度 / 115 / 哔哩）：直链绑房主登录态，
+      // 发到公网房间既播不了、又可能泄露凭据，直接不发。
+      if (_partyMediaBlocked != provider) {
+        _partyMediaBlocked = provider;
+        _toast('本集是网盘源，无法随房间分享给朋友（网盘直链绑定你自己的账号）');
+      }
+      return null;
+    }
+    _partyMediaBlocked = '';
+    final media = PartyMedia(
+      url: url,
+      headers: PartyMedia.sanitizeHeaders(play.headers),
+      title: _detail.name,
+      episodeName: _episodeName,
+      flag: _flag,
+      positionMs: position.inMilliseconds,
+    );
+    // 地址过长塞不进协议字段时，明确让房主知道要手动发。
+    if (!_app.watchParty.mediaSharedAutomatically) {
+      if (!_partyMediaTooLongNotified) {
+        _partyMediaTooLongNotified = true;
+        _toast('播放地址太长，没能随房间自动分享；请在本页手动发给朋友');
+      }
+    }
+    return media;
   }
 
   /// 房间里的文件名与当前这一集是否匹配。

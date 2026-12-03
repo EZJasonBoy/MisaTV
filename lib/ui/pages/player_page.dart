@@ -43,6 +43,7 @@ import '../../services/player/network_speed_smoother.dart';
 import '../../services/player/external_players.dart';
 import '../../services/player/skip_segments.dart';
 import '../../services/player/sleep_timer.dart';
+import '../../services/party/party_media.dart';
 import '../../services/relay/local_relay.dart';
 import '../../services/relay/play_seek_probe.dart';
 import '../../services/relay/play_speed_meter.dart';
@@ -371,6 +372,15 @@ class _PlayerPageState extends State<PlayerPage>
   bool _partyBound = false;
   int _lastPartyPushAt = 0;
   bool _partyMismatchNotified = false;
+
+  /// 一起看：本集因网盘源无法分发地址时记下 provider，用于提示。
+  String _partyMediaBlocked = '';
+
+  /// 一起看：地址过长而无法自动分享时只提示一次。
+  bool _partyMediaTooLongNotified = false;
+
+  /// 一起看：已消费的共享地址序号，避免重复起播。
+  int _partyMediaAppliedSeq = 0;
 
   /// 播放器「详情」悬浮层开关与每秒刷新时钟 / 网速的计时器。
   bool _detailsVisible = false;
