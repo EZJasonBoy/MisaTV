@@ -1566,7 +1566,7 @@ class AppState extends ChangeNotifier {
       });
       return (text: liveJson, url: trimmed, baseUrl: '', name: label);
     }
-    if (!body.contains('{')) {
+    if (!body.contains('{') && !body.contains('[')) {
       throw AppException('返回内容不是 TVBox 订阅配置（可能是加密、图片或已失效的接口）');
     }
     // 实际取到配置的地址（可能是 GitHub 镜像）才是相对路径的解析基准。
@@ -1925,7 +1925,7 @@ class AppState extends ChangeNotifier {
           requireContent: true,
         );
       }
-      if (!body.contains('{')) {
+      if (!body.contains('{') && !body.contains('[')) {
         throw AppException('返回内容不是 TVBox 订阅配置（可能是加密、图片或已失效的接口）');
       }
       final outcome = await _importText(
@@ -2370,20 +2370,28 @@ class AppState extends ChangeNotifier {
       }
     }
     final warnings = <String>[];
-    var loaded = false;
-    try {
-      final outcome = await refreshProfile(selected.id, activate: activate);
-      selected = outcome.profile;
-      loaded = true;
-    } catch (e) {
-      warnings.add('默认子仓「${selected.name}」加载失败：$e');
+    final loaded = !selected.isLazy;
+    if (loaded && activate) {
+      // 已加载过的子仓：先同步切 active（不再等网络），随后后台刷新内容。
+      await activateProfile(selected.id);
     }
-    warnings.add('多仓共 ${children.length} 个子仓；仅加载「${selected.name}」，其余切换时拉取');
+    if (!loaded && activate) {
+      // ★ 不在导入链路里等第一个子仓：它的拉取阶梯最长 60 秒，源站失联时
+      //   用户看到的就是「转圈很久既没成功也没失败」。先落盘并返回成功，
+      //   再把首个子仓放到后台加载；失败时保留懒加载状态，用户可以在
+      //   订阅列表里切换 / 重试，不需要重启软件。
+      warnings.add('正在后台加载「${selected.name}」；失败时可在订阅列表切换或重试');
+    } else {
+      warnings.add('多仓共 ${children.length} 个子仓；其余子仓切换时才拉取，不会合并全部站点');
+    }
+    // 已加载的子仓也要刷一次（refreshDepot / 同地址重导入依赖它更新内容）；
+    // 统一放到后台，失败不影响本次导入结果。
+    unawaited(_loadDepotChildInBackground(selected.id, activate: activate));
     notifyListeners();
     AppLog.i(
       'import',
       '导入多仓 name=$depotName children=${children.length} '
-          'selected=${selected.name} loaded=$loaded',
+          'selected=${selected.name} loaded=$loaded activate=$activate',
     );
     return ImportOutcome(
       profile: selected,
@@ -2392,6 +2400,46 @@ class AppState extends ChangeNotifier {
       mergedCount: loaded ? 1 : 0,
       depotChildCount: children.length,
     );
+  }
+
+  /// 后台加载 / 刷新多仓的子仓。
+  ///
+  /// 导入与「刷新多仓」都不能阻塞在这里（见 [_importDepot]）。加载期间如果
+  /// 用户手动切到了别的档案，就不再抢 active，避免「刚点 B，几秒后又被 A
+  /// 顶回去」。
+  Future<void> _loadDepotChildInBackground(
+    String id, {
+    required bool activate,
+  }) async {
+    final before = _profileById(id);
+    if (before == null) return;
+    final previousActive = activeProfileId;
+    AppLog.i('import', '多仓子仓后台加载开始 name=${before.name} activate=$activate');
+    try {
+      // activate=false：只刷新 rawJson，不改变当前配置；成功后由这里决定
+      // 是否切换 active（用户没动过才切）。
+      await refreshProfile(id, activate: false);
+      if (_profileById(id) == null) return;
+      if (!activate) {
+        notifyListeners();
+        return;
+      }
+      if (activeProfileId != previousActive && activeProfileId != id) {
+        AppLog.i('import', '多仓子仓加载完成，但用户已切换档案，保持当前选择');
+        return;
+      }
+      activeProfileId = id;
+      _loadActiveConfig();
+      _syncGlobalJar();
+      await store.setActiveProfileId(activeProfileId);
+      await store.setActiveSiteKey(activeSiteKey);
+      notifyListeners();
+      AppLog.i('import', '多仓子仓后台加载完成 name=${before.name}');
+    } catch (e, s) {
+      // 失败保留 isLazy：下次切换 / 刷新会重试，不影响已保存的其他子仓。
+      AppLog.w('import', '多仓子仓后台加载失败 name=${before.name}', e, s);
+      notifyListeners();
+    }
   }
 
   String _resolveDepotChildUrl(String raw, String baseUrl) {
