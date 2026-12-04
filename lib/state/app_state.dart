@@ -248,6 +248,19 @@ class AppState extends ChangeNotifier {
     return custom.isEmpty ? defaultSyncDeviceName() : custom;
   }
 
+  /// 修改局域网里展示的设备名（同步 / 一起看 / 设备流转共用）。
+  ///
+  /// 设备发现与服务端都持有 `() => syncDeviceName` 回调，改名后下一轮公告
+  /// 立即生效，不需要重启。
+  Future<void> setDeviceName(String value) async {
+    final name = value.trim();
+    syncSettings = syncSettings.copyWith(
+      deviceName: name.length > 32 ? name.substring(0, 32) : name,
+    );
+    await store.saveSyncSettings(syncSettings);
+    notifyListeners();
+  }
+
   /// 磁力（BT）播放编排：桌面端在 main 里注入；Web 版为 null。
   TorrentPlay? torrentPlay;
 
@@ -1143,6 +1156,7 @@ class AppState extends ChangeNotifier {
     if (!playerWindow) xunleiCloudService.load();
     davService.load();
     syncSettings = store.loadSyncSettings();
+    _flowReceiveWanted = store.flowReceiveEnabled;
     mediaServers.load();
     localMedia.load();
     videoDownloads.loadIfNeeded();
@@ -4854,7 +4868,12 @@ class AppState extends ChangeNotifier {
     lanDiscovery
       ..localPort = port
       ..platform = flowDevicePlatform;
-    unawaited(lanDiscovery.listenOnly());
+    // 必须等绑定结果：bind 失败时 UI 仍显示「已开启」，别的设备却永远找不到，
+    // 这是之前最难排查的一种状态。
+    final discoveryReady = await lanDiscovery.listenOnly();
+    if (!discoveryReady) {
+      AppLog.w('lan', 'UDP ${LanDiscovery.discoveryPort} 绑定失败：本机无法被自动发现');
+    }
     notifyListeners();
     return port;
   }
@@ -4889,16 +4908,37 @@ class AppState extends ChangeNotifier {
 
   bool _lanServerRunning = false;
 
+  /// 用户上次保存的「允许被找到」偏好。启动时 main 据此决定是否拉起接收端。
+  bool _flowReceiveWanted = false;
+  bool get flowReceiveWanted => _flowReceiveWanted;
+
   /// 打开 / 关闭接收端。
   ///
   /// 关掉后本机不再应答别人的 probe，也不会再收到流转推送（推送方会超时）。
   Future<void> setFlowReceiveEnabled(bool enabled) async {
-    if (enabled == flowReceiveEnabled) return;
+    if (enabled == _flowReceiveWanted && enabled == flowReceiveEnabled) return;
     if (enabled) {
-      final port = await startLanSyncServer();
-      AppLog.i('lan', '设备流转接收已开启：端口 $port');
+      try {
+        final port = await startLanSyncServer();
+        if (!lanDiscovery.running) {
+          throw AppException(
+            'UDP ${LanDiscovery.discoveryPort} 绑定失败，本机暂时无法被自动发现；'
+            '请在推送端手动填写本机地址，或检查端口占用/防火墙',
+          );
+        }
+        _flowReceiveWanted = true;
+        await store.setFlowReceiveEnabled(true);
+        AppLog.i('lan', '设备流转接收已开启：端口 $port');
+      } catch (e) {
+        await stopLanSyncServer();
+        _flowReceiveWanted = false;
+        await store.setFlowReceiveEnabled(false);
+        rethrow;
+      }
     } else {
       await stopLanSyncServer();
+      _flowReceiveWanted = false;
+      await store.setFlowReceiveEnabled(false);
       AppLog.i('lan', '设备流转接收已关闭');
     }
     notifyListeners();
@@ -4939,7 +4979,12 @@ class AppState extends ChangeNotifier {
     // 只监听本机端口、不产生任何广播，开销可以忽略；停了会导致本机
     // 既发现不了别人、也收不到推送。
     await lanDiscovery.stop();
-    AppLog.i('lan', '设备流转已收起（接收端点保持可用）');
+    // 用户关掉了「允许被找到」：推送面板用完顺带把临时拉起的接收端也收掉，
+    // 保持功能页开关与实际监听状态一致。
+    if (!_flowReceiveWanted && _lanServerRunning) {
+      await stopLanSyncServer();
+    }
+    AppLog.i('lan', '设备流转已收起');
     notifyListeners();
   }
 
