@@ -23,6 +23,7 @@ import 'services/cms_source.dart';
 import 'services/fonts/hero_fonts.dart';
 import 'services/jar_spider_service.dart';
 import 'services/js_spider_service.dart';
+import 'services/js_spider/node_cat_vod.dart';
 import 'services/live/tvbus.dart';
 import 'services/live_service.dart';
 import 'services/local_store.dart';
@@ -249,6 +250,8 @@ Future<void> _bootstrap(
       davAuth: (id) => state.davService.authHeader(id),
       btSource: () => state.torrentPlay,
       jvmProxyPort: () => sourceService.jar.activeHostProxyPort,
+      // 猫源 Node 进程端口：按 id 取（进程没起来时顺手拉起，不联网）。
+      catVodPort: (id) => NodeCatVodService.shared.ensurePort(id),
       // 边播边缓存：目录固定放在应用数据下，开关与容量上限跟着设置实时走。
       cacheDir: () => p.join(support, 'cache', 'stream'),
       cacheEnabled: () => state.playerSettings.streamCache,
@@ -269,6 +272,8 @@ Future<void> _bootstrap(
     }
     // 订阅里的代理规则（`rules[].hosts`）命中的请求走中继的通用代理口。
     ProxyRules.relayBase = () => LocalRelay.instance.baseUrl;
+    // 猫源 bundle 返回的自指地址（封面 / 播放代理）改写成中继的稳定路由。
+    NodeCatVodService.shared.relayBaseUrl = () => LocalRelay.instance.baseUrl;
     appShutdown = () async {
       // 每一步都独立限时：任何一步卡住（JVM 不退、管道挂住、中继 close 等待
       // 活跃连接）都不能拖住整个退出。以前 `sourceService.shutdown()` 里的

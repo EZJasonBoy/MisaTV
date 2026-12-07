@@ -79,7 +79,14 @@ class JsSpiderService {
     var items = MovieParser.toItems(body.movie, site.key);
     final classes = body.classes;
     if (items.isEmpty) {
-      final vodText = await _invoke(site, 'homeVod', const []);
+      // homeVod 只是兜底动作：真实猫源 bundle 大量不注册这个子路由（404），
+      // 抛错会把整个首页加载拖垮，这里按「没有推荐内容」处理。
+      String vodText = '';
+      try {
+        vodText = await _invoke(site, 'homeVod', const []);
+      } catch (_) {
+        vodText = '';
+      }
       if (vodText.trim().isNotEmpty) {
         final vodBody = MovieParser.parseJson(vodText);
         final vodItems = MovieParser.toItems(vodBody.movie, site.key);

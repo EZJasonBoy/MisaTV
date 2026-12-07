@@ -18,6 +18,7 @@ import 'core/theme/app_theme.dart';
 import 'services/cms_source.dart';
 import 'services/jar_spider_service.dart';
 import 'services/js_spider_service.dart';
+import 'services/js_spider/node_cat_vod.dart';
 import 'services/live_service.dart';
 import 'services/local_store.dart';
 import 'services/player/external_playlist.dart';
@@ -124,9 +125,11 @@ Future<void> runStandalonePlayerWindow(String payloadPath) async {
     purifyEnabled: () => state.playerSettings.m3u8Purify,
     davAuth: (id) => state.davService.authHeader(id),
     jvmProxyPort: () => sourceService.jar.activeHostProxyPort,
+    catVodPort: (id) => NodeCatVodService.shared.ensurePort(id),
     externalEpisodeResolver: externalPlaylist.resolveEpisode,
   );
   ProxyRules.relayBase = () => LocalRelay.instance.baseUrl;
+  NodeCatVodService.shared.relayBaseUrl = () => LocalRelay.instance.baseUrl;
 
   var closed = false;
   Future<void> shutdown() async {
