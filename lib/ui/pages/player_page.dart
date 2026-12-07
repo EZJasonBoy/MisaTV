@@ -404,6 +404,12 @@ class _PlayerPageState extends State<PlayerPage>
   /// 每帧回调都把瞬时码率直接画到屏幕上（会剧烈跳动、出现关键帧尖峰）。
   _MediaStats? _mediaStats;
 
+  /// 顶栏显示的当前视频分辨率（`宽×高`）；未知时为空串。
+  ///
+  /// 只在播放器尺寸变化时重算：[_onPlayerValue] 每次回调都会 setState，
+  /// 直接在 build 里读 fvp 的 MediaInfo 太浪费。
+  String _resolutionLabel = '';
+
   /// 平滑后的展示值，避免 libmdk 实时码率的尖峰直接上屏。
   final NetworkSpeedSmoother _netSmoother = NetworkSpeedSmoother();
   late AppState _app;
@@ -669,6 +675,7 @@ class _PlayerPageState extends State<PlayerPage>
     final controller = _controller;
     if (controller == null || !mounted) return;
     final value = controller.value;
+    _syncResolutionLabel(value);
     // libmdk 对未知时长的直播会给一个接近 Duration 上限的时长；识别到以后
     // 不再显示进度、弹幕与片头片尾逻辑。
     final live = _live || value.duration > const Duration(hours: 24);
@@ -965,6 +972,7 @@ class _PlayerPageState extends State<PlayerPage>
       _activeAudio = null;
       _errorLogged = false;
       _mediaStats = null;
+      _resolutionLabel = '';
       _netSmoother.reset();
       // 换集/换线路：中继的累计字节归零，否则上一集的流量会算进本集速度。
       PlaySpeedMeter.instance.reset();
@@ -1835,6 +1843,7 @@ class _PlayerPageState extends State<PlayerPage>
       _activeAudio = null;
       _errorLogged = false;
       _mediaStats = null;
+      _resolutionLabel = '';
       _netSmoother.reset();
       _live = false;
     });
@@ -2807,6 +2816,25 @@ class _PlayerPageState extends State<PlayerPage>
     });
   }
 
+  /// 同步顶栏的分辨率文案。
+  ///
+  /// 优先用 `VideoPlayerValue.size`；fvp 偶尔不给尺寸，这时只在还没有值时读一次
+  /// libmdk 的 MediaInfo 兜底（[_onPlayerValue] 回调很密，不能每次都读）。
+  void _syncResolutionLabel(VideoPlayerValue value) {
+    final w = value.size.width.round();
+    final h = value.size.height.round();
+    if (w > 0 && h > 0) {
+      final next = '$w×$h';
+      if (next != _resolutionLabel) _resolutionLabel = next;
+      return;
+    }
+    if (_resolutionLabel.isNotEmpty) return;
+    final stats = _readMediaStats();
+    final sw = stats?.width ?? 0;
+    final sh = stats?.height ?? 0;
+    if (sw > 0 && sh > 0) _resolutionLabel = '$sw×$sh';
+  }
+
   /// 每秒采样一次 fvp MediaInfo，并更新平滑后的网速展示值。
   void _updateDetailsStats() {
     final stats = _readMediaStats();
@@ -3482,7 +3510,8 @@ class _PlayerPageState extends State<PlayerPage>
                         ),
                       ),
                       HoverMarqueeText(
-                        '${_live ? '直播' : (_episodeName.isEmpty ? '正片' : _episodeName)} · ${_site.displayName} · $_flag',
+                        '${_live ? '直播' : (_episodeName.isEmpty ? '正片' : _episodeName)} · ${_site.displayName} · $_flag'
+                        '${_resolutionLabel.isEmpty ? '' : ' · $_resolutionLabel'}',
                         style: const TextStyle(
                           color: Colors.white70,
                           fontSize: 12,
