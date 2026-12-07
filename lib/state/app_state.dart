@@ -66,6 +66,7 @@ import '../services/source_service.dart';
 import '../services/spider_debug/spider_debug_service.dart';
 import '../services/subtitle/subtitle_service.dart';
 import '../services/sync/history_sync.dart';
+import '../services/sync/profile_name_sync.dart';
 import '../services/sync/sync_bundle.dart';
 import '../services/sync/sync_device.dart';
 import '../services/download/video_download_manager.dart';
@@ -106,6 +107,7 @@ class ImportPreview {
     required this.changed,
     this.warnings = const [],
     this.depotEntries = const [],
+    this.nameIsCustom = false,
   });
 
   final String text;
@@ -119,6 +121,11 @@ class ImportPreview {
   final int changed;
   final List<String> warnings;
   final List<MultiConfigEntry> depotEntries;
+
+  /// [name] 是否来自用户手填（否则是按 URL 自动生成的）。
+  ///
+  /// 只有用户手填的名字才写 `ConfigProfile.nameUpdatedAt` 并参与跨端同步。
+  final bool nameIsCustom;
 
   bool get isLiveOnly => siteCount == 0 && liveCount > 0;
   bool get isDepot => depotEntries.isNotEmpty;
@@ -285,6 +292,11 @@ class AppState extends ChangeNotifier {
   /// 详情页点演员 / 推荐条目后，让搜索页执行一次全源搜索（序号变化即触发）。
   String? pendingSearchKeyword;
   int pendingSearchSeq = 0;
+
+  /// 外部发起的搜索要锁定的站点 key；null = 搜全部源。
+  ///
+  /// 点播页的「仅搜索当前站点」用它把搜索范围收窄到当前选中的站点。
+  String? pendingSearchSiteKey;
 
   /// provider → Cookie；由本类维护，蜘蛛服务读取以注入 ext。
   final Map<String, String> driveTokens;
@@ -855,24 +867,12 @@ class AppState extends ChangeNotifier {
     profiles = [
       for (final p in profiles)
         if (p.id == profile.id)
-          ConfigProfile(
-            id: p.id,
-            name: p.name,
-            url: p.url,
-            baseUrl: p.baseUrl,
+          p.copyWith(
             rawJson: rawJson,
-            importedAt: p.importedAt,
             report: profile.report,
-            siteCount: p.siteCount,
             liveCount: effective.lives.length,
-            lastRefreshAt: p.lastRefreshAt,
-            deletedSiteKeys: p.deletedSiteKeys,
             deletedLiveKeys: deletedLiveKeys.toList(),
-            addedSiteKeys: p.addedSiteKeys,
             addedLiveKeys: addedLiveKeys.toList(),
-            depotId: p.depotId,
-            depotName: p.depotName,
-            depotOrder: p.depotOrder,
           )
         else
           p,
@@ -1056,27 +1056,7 @@ class AppState extends ChangeNotifier {
           baseUrl: p.resolveBaseUrl,
           jarReady: jarReady,
         );
-        updated.add(
-          ConfigProfile(
-            id: p.id,
-            name: p.name,
-            url: p.url,
-            baseUrl: p.baseUrl,
-            rawJson: p.rawJson,
-            importedAt: p.importedAt,
-            report: parsed.report,
-            siteCount: p.siteCount,
-            liveCount: p.liveCount,
-            lastRefreshAt: p.lastRefreshAt,
-            deletedSiteKeys: p.deletedSiteKeys,
-            deletedLiveKeys: p.deletedLiveKeys,
-            addedSiteKeys: p.addedSiteKeys,
-            addedLiveKeys: p.addedLiveKeys,
-            depotId: p.depotId,
-            depotName: p.depotName,
-            depotOrder: p.depotOrder,
-          ),
-        );
+        updated.add(p.copyWith(report: parsed.report));
       } catch (_) {
         updated.add(p);
       }
@@ -1449,6 +1429,7 @@ class AppState extends ChangeNotifier {
       url: payload.url,
       baseUrl: payload.baseUrl,
       name: payload.name,
+      nameIsCustom: payload.nameIsCustom,
     );
   }
 
@@ -1460,12 +1441,19 @@ class AppState extends ChangeNotifier {
       url: payload.url,
       baseUrl: payload.baseUrl,
       name: payload.name,
+      nameIsCustom: payload.nameIsCustom,
     );
   }
 
   Future<ImportPreview> previewImportText(String text, {String? name}) async {
     if (text.trim().isEmpty) throw AppException('请粘贴配置 JSON');
-    return _buildImportPreview(text, url: '', baseUrl: '', name: name);
+    return _buildImportPreview(
+      text,
+      url: '',
+      baseUrl: '',
+      name: name,
+      nameIsCustom: (name ?? '').trim().isNotEmpty,
+    );
   }
 
   /// 确认预览后真正落盘（沿用预览阶段已经拉到的原文，避免二次请求）。
@@ -1475,6 +1463,7 @@ class AppState extends ChangeNotifier {
       url: preview.url,
       baseUrl: preview.baseUrl,
       name: preview.name,
+      nameIsCustom: preview.nameIsCustom,
     );
   }
 
@@ -1508,22 +1497,27 @@ class AppState extends ChangeNotifier {
     return trimmed.substring(0, cut) + trimmed.substring(cut + 4);
   }
 
-  Future<({String text, String url, String baseUrl, String name})>
+  Future<({String text, String url, String baseUrl, String name, bool nameIsCustom})>
   _loadImportUrl(String url, {String? name}) async {
     final trimmed = url.trim();
     if (trimmed.isEmpty) throw AppException('请输入订阅地址');
+    final custom = (name ?? '').trim().isNotEmpty;
     // CatVodOpen 的 `.js.md5` 是 Node.js 服务包，不是 QuickJS 蜘蛛。
     // 必须先把 bundle 启动起来读取它生成的完整 `/config`，再导入各站点；
     // 旧实现只造一条指向 6.6MB bundle 的 type=3 源，QuickJS 既不支持 Node
     // 内置模块，也不支持入口的 top-level await，必然加载失败。
     final md5Spider = _catJsMd5Target(trimmed);
     if (md5Spider != null) {
-      final label = (name ?? '').trim().isNotEmpty
-          ? name!.trim()
-          : _nameFromUrl(trimmed, profiles.length + 1);
+      final label = custom ? name!.trim() : _nameFromUrl(trimmed, profiles.length + 1);
       AppLog.i('import', '识别为猫源 Node 服务，地址=${redactUrl(trimmed)}');
       final text = await NodeCatVodService.shared.loadConfig(trimmed);
-      return (text: text, url: trimmed, baseUrl: '', name: label);
+      return (
+        text: text,
+        url: trimmed,
+        baseUrl: '',
+        name: label,
+        nameIsCustom: custom,
+      );
     }
     // 先只读开头几十 KB：直播单常常有好几 MB 且生成很慢，整份下完再判断
     // 会让导入卡几十秒甚至超时。开头认出是 M3U / TXT 就直接登记为直播订阅，
@@ -1553,15 +1547,19 @@ class AppState extends ChangeNotifier {
             probeHead.isNotEmpty &&
             _looksLikeLiveList(probeHead));
     if (probedLive) {
-      final label = (name ?? '').trim().isNotEmpty
-          ? name!.trim()
-          : _nameFromUrl(trimmed, profiles.length + 1);
+      final label = custom ? name!.trim() : _nameFromUrl(trimmed, profiles.length + 1);
       final liveJson = jsonEncode({
         'lives': [
           {'name': label, 'api': trimmed, 'type': 0, 'timeout': 30},
         ],
       });
-      return (text: liveJson, url: trimmed, baseUrl: '', name: label);
+      return (
+        text: liveJson,
+        url: trimmed,
+        baseUrl: '',
+        name: label,
+        nameIsCustom: custom,
+      );
     }
     final res = await _fetchSubscription(trimmed);
     final raw = res.body;
@@ -1570,15 +1568,19 @@ class AppState extends ChangeNotifier {
     final body = ConfigParser.decodePayload(raw);
     if (_looksLikeLiveList(body)) {
       // 直播列表不是 TVBox 配置：包成只含 live 的配置，直播页即可直接使用。
-      final label = (name ?? '').trim().isNotEmpty
-          ? name!.trim()
-          : _nameFromUrl(trimmed, profiles.length + 1);
+      final label = custom ? name!.trim() : _nameFromUrl(trimmed, profiles.length + 1);
       final liveJson = jsonEncode({
         'lives': [
           {'name': label, 'api': trimmed, 'type': 0, 'timeout': 30},
         ],
       });
-      return (text: liveJson, url: trimmed, baseUrl: '', name: label);
+      return (
+        text: liveJson,
+        url: trimmed,
+        baseUrl: '',
+        name: label,
+        nameIsCustom: custom,
+      );
     }
     if (!body.contains('{') && !body.contains('[')) {
       throw AppException('返回内容不是 TVBox 订阅配置（可能是加密、图片或已失效的接口）');
@@ -1589,6 +1591,7 @@ class AppState extends ChangeNotifier {
       url: trimmed,
       baseUrl: res.url,
       name: (name ?? '').trim(),
+      nameIsCustom: custom,
     );
   }
 
@@ -1597,6 +1600,7 @@ class AppState extends ChangeNotifier {
     required String url,
     required String baseUrl,
     String? name,
+    bool nameIsCustom = false,
   }) {
     final body = ConfigParser.decodePayload(text);
     final parsed = ConfigParser.parse(
@@ -1623,6 +1627,7 @@ class AppState extends ChangeNotifier {
           '多仓：共 ${parsed.multiUrls.length} 个子仓；导入后仅加载第一个，其余切换时拉取',
         ],
         depotEntries: parsed.multiUrls,
+        nameIsCustom: nameIsCustom,
       );
     }
     final current = activeProfile;
@@ -1679,6 +1684,7 @@ class AppState extends ChangeNotifier {
       removed: removed,
       changed: changed,
       warnings: parsed.warnings,
+      nameIsCustom: nameIsCustom,
     );
   }
 
@@ -1877,23 +1883,41 @@ class AppState extends ChangeNotifier {
 
   Future<ImportOutcome> importFromJson(String text, {String? name}) async {
     if (text.trim().isEmpty) throw AppException('请粘贴配置 JSON');
-    return _importText(text, url: '', name: name ?? '本地配置');
+    return _importText(
+      text,
+      url: '',
+      name: name ?? '本地配置',
+      nameIsCustom: (name ?? '').trim().isNotEmpty,
+    );
   }
 
   /// 本地文本导入（本地 .json / 本地 .py / 本地包生成的配置）。
   Future<ImportOutcome> importFromLocalText(String text, {String? name}) {
     if (text.trim().isEmpty) throw AppException('本地配置文件为空');
-    return _importText(text, url: '', name: name);
+    return _importText(
+      text,
+      url: '',
+      name: name,
+      nameIsCustom: (name ?? '').trim().isNotEmpty,
+    );
   }
 
   /// 重新拉取某个订阅并就地替换（保留该档案已删除源的墓碑）。
+  ///
+  /// [overrideUrl] 用于「改订阅地址」：先用新地址拉取，成功后在 [_importText]
+  /// 末尾与 url / baseUrl / rawJson 一起落盘；任何失败都不会写 `profiles`，
+  /// 相当于自动回滚到原地址与原内容。
+  /// [clearLocalEdits] 为 true 时丢弃旧订阅的删除墓碑与本地并入的源：它们属于
+  /// 旧订阅，套到新订阅上会误删同 key 的源。
   Future<ImportOutcome> refreshProfile(
     String id, {
     bool activate = true,
+    String? overrideUrl,
+    bool clearLocalEdits = false,
   }) async {
     final profile = _profileById(id);
     if (profile == null) throw AppException('配置不存在');
-    final url = profile.url.trim();
+    final url = (overrideUrl ?? profile.url).trim();
     if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(url)) {
       throw AppException('本地配置没有可刷新的订阅地址');
     }
@@ -1912,6 +1936,7 @@ class AppState extends ChangeNotifier {
           replaceProfileId: id,
           activate: activate,
           requireContent: true,
+          clearLocalEdits: clearLocalEdits,
         );
         AppLog.i(
           'import',
@@ -1937,6 +1962,7 @@ class AppState extends ChangeNotifier {
           replaceProfileId: id,
           activate: activate,
           requireContent: true,
+          clearLocalEdits: clearLocalEdits,
         );
       }
       if (!body.contains('{') && !body.contains('[')) {
@@ -1950,6 +1976,7 @@ class AppState extends ChangeNotifier {
         replaceProfileId: id,
         activate: activate,
         requireContent: true,
+        clearLocalEdits: clearLocalEdits,
       );
       AppLog.i(
         'import',
@@ -2037,6 +2064,8 @@ class AppState extends ChangeNotifier {
       savedAt: DateTime.now(),
       siteCount: profile.siteCount,
       liveCount: profile.liveCount,
+      url: profile.url,
+      baseUrl: profile.resolveBaseUrl,
     );
     final list = [
       snapshot,
@@ -2059,13 +2088,20 @@ class AppState extends ChangeNotifier {
   }
 
   /// 回滚到某个订阅快照；回滚前会先把当前版本记入历史，可再次撤回。
+  ///
+  /// 快照里带地址时连地址一起还原：快照的 rawJson 含相对路径，按档案当前
+  /// （可能已改过）的地址解析会指到错误的源。
   Future<ImportOutcome> restoreProfileSnapshot(ConfigSnapshot snapshot) async {
     final profile = _profileById(snapshot.profileId);
     if (profile == null) throw AppException('原订阅已不存在，无法回滚');
+    final url = snapshot.url.trim().isNotEmpty ? snapshot.url.trim() : profile.url;
+    final baseUrl = snapshot.baseUrl.trim().isNotEmpty
+        ? snapshot.baseUrl.trim()
+        : profile.resolveBaseUrl;
     return _importText(
       snapshot.rawJson,
-      url: profile.url,
-      baseUrl: profile.resolveBaseUrl,
+      url: url,
+      baseUrl: baseUrl,
       name: profile.name,
       replaceProfileId: profile.id,
     );
@@ -2085,6 +2121,8 @@ class AppState extends ChangeNotifier {
     String? replaceProfileId,
     bool activate = true,
     bool requireContent = false,
+    bool nameIsCustom = false,
+    bool clearLocalEdits = false,
   }) async {
     text = ConfigParser.decodePayload(text);
     var parsed = ConfigParser.parse(
@@ -2127,14 +2165,24 @@ class AppState extends ChangeNotifier {
         }
       }
     }
-    final deletedKeys = existing?.deletedSiteKeys ?? const <String>[];
-    final deletedLiveKeys = existing?.deletedLiveKeys ?? const <String>[];
-    final addedKeys = existing?.addedSiteKeys ?? const <String>[];
-    final addedLiveKeys = [
-      for (final key in existing?.addedLiveKeys ?? const <String>[])
-        if (!deletedLiveKeys.contains(key)) key,
-    ];
-    final merged = mergeAddedSites(rawJson, existing, addedKeys);
+    final deletedKeys = clearLocalEdits
+        ? const <String>[]
+        : existing?.deletedSiteKeys ?? const <String>[];
+    final deletedLiveKeys = clearLocalEdits
+        ? const <String>[]
+        : existing?.deletedLiveKeys ?? const <String>[];
+    final addedKeys = clearLocalEdits
+        ? const <String>[]
+        : existing?.addedSiteKeys ?? const <String>[];
+    final addedLiveKeys = clearLocalEdits
+        ? const <String>[]
+        : [
+            for (final key in existing?.addedLiveKeys ?? const <String>[])
+              if (!deletedLiveKeys.contains(key)) key,
+          ];
+    final merged = clearLocalEdits
+        ? rawJson
+        : mergeAddedSites(rawJson, existing, addedKeys);
     if (merged != rawJson) {
       rawJson = merged;
       parsed = ConfigParser.parse(
@@ -2144,7 +2192,9 @@ class AppState extends ChangeNotifier {
       );
     }
     // 本地并入的直播线路同样要保活：否则刷新一次就被远端内容冲掉。
-    final mergedLives = mergeAddedLives(rawJson, existing, addedLiveKeys);
+    final mergedLives = clearLocalEdits
+        ? rawJson
+        : mergeAddedLives(rawJson, existing, addedLiveKeys);
     if (mergedLives != rawJson) {
       rawJson = mergedLives;
       parsed = ConfigParser.parse(
@@ -2172,6 +2222,9 @@ class AppState extends ChangeNotifier {
     final profileName = (name ?? '').trim().isNotEmpty
         ? name!.trim()
         : existing?.name ?? _nameFromUrl(url, profiles.length + 1);
+    // 只有用户手填且与原名不同（或新建）才记时间戳；刷新 / 回滚 / 自动生成
+    // 一律沿用原值，避免一次无意义重导入把对端更新的名字压掉。
+    final nameChanged = existing == null || existing.name != profileName;
     final profile = ConfigProfile(
       id: existing?.id ?? 'p${now.millisecondsSinceEpoch}',
       name: profileName,
@@ -2190,6 +2243,9 @@ class AppState extends ChangeNotifier {
       depotId: existing?.depotId ?? '',
       depotName: existing?.depotName ?? '',
       depotOrder: existing?.depotOrder ?? 0,
+      nameUpdatedAt: (nameIsCustom && nameChanged)
+          ? now.millisecondsSinceEpoch
+          : existing?.nameUpdatedAt,
     );
 
     if (existing != null) {
@@ -2307,26 +2363,15 @@ class AppState extends ChangeNotifier {
           break;
         }
       }
-      final childName = entry.name.trim().isNotEmpty
+      // 用户改名 / 同步采纳的名字优先：否则下一次仓库刷新会用条目名把它覆盖。
+      final childName = existing?.nameUpdatedAt != null
+          ? existing!.name
+          : entry.name.trim().isNotEmpty
           ? entry.name.trim()
           : existing?.name ?? _nameFromUrl(childUrl, i + 1);
       if (existing != null && !existing.isLazy) {
         children.add(
-          ConfigProfile(
-            id: existing.id,
-            name: existing.name,
-            url: existing.url,
-            baseUrl: existing.baseUrl,
-            rawJson: existing.rawJson,
-            importedAt: existing.importedAt,
-            report: existing.report,
-            siteCount: existing.siteCount,
-            liveCount: existing.liveCount,
-            lastRefreshAt: existing.lastRefreshAt,
-            deletedSiteKeys: existing.deletedSiteKeys,
-            deletedLiveKeys: existing.deletedLiveKeys,
-            addedSiteKeys: existing.addedSiteKeys,
-            addedLiveKeys: existing.addedLiveKeys,
+          existing.copyWith(
             depotId: depotId,
             depotName: depotName,
             depotOrder: i,
@@ -2351,6 +2396,7 @@ class AppState extends ChangeNotifier {
             depotId: depotId,
             depotName: depotName,
             depotOrder: i,
+            nameUpdatedAt: existing?.nameUpdatedAt,
           ),
         );
       }
@@ -2779,33 +2825,79 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> renameProfile(String id, String name) async {
+    final next = name.trim();
+    if (next.isEmpty) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    var changed = false;
     profiles = profiles
-        .map(
-          (p) => p.id == id
-              ? ConfigProfile(
-                  id: p.id,
-                  name: name.trim().isEmpty ? p.name : name.trim(),
-                  url: p.url,
-                  baseUrl: p.baseUrl,
-                  rawJson: p.rawJson,
-                  importedAt: p.importedAt,
-                  report: p.report,
-                  siteCount: p.siteCount,
-                  liveCount: p.liveCount,
-                  lastRefreshAt: p.lastRefreshAt,
-                  deletedSiteKeys: p.deletedSiteKeys,
-                  deletedLiveKeys: p.deletedLiveKeys,
-                  addedSiteKeys: p.addedSiteKeys,
-                  addedLiveKeys: p.addedLiveKeys,
-                  depotId: p.depotId,
-                  depotName: p.depotName,
-                  depotOrder: p.depotOrder,
-                )
-              : p,
-        )
+        .map((p) {
+          if (p.id != id || p.name == next) return p;
+          changed = true;
+          return p.copyWith(name: next, nameUpdatedAt: nowMs);
+        })
         .toList();
+    if (!changed) return;
     await _persistProfiles();
     notifyListeners();
+  }
+
+  /// 改名 / 改订阅地址。
+  ///
+  /// 地址有变化时立即按新地址刷新；刷新失败时名称已保存，地址与内容保持原样
+  /// （不会把可用订阅改成不可用）。只改名时返回 `null`，不发起任何请求。
+  Future<ImportOutcome?> updateProfile(
+    String id, {
+    String? name,
+    String? url,
+    bool activate = true,
+  }) async {
+    final profile = _profileById(id);
+    if (profile == null) throw AppException('配置不存在');
+
+    final nextName = (name ?? '').trim();
+    if (nextName.isNotEmpty && nextName != profile.name) {
+      await renameProfile(id, nextName);
+    }
+
+    final nextUrl = (url ?? '').trim();
+    if (nextUrl.isEmpty || nextUrl == profile.url.trim()) return null;
+
+    if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(nextUrl)) {
+      throw AppException('订阅地址必须以 http:// 或 https:// 开头');
+    }
+    if (profile.isDepotChild) {
+      throw AppException('多仓子仓的地址由仓库列表决定，不能单独修改');
+    }
+    final key = normalizeProfileUrlKey(nextUrl);
+    for (final other in profiles) {
+      if (other.id == id) continue;
+      final otherUrl = other.url.trim();
+      if (otherUrl.isEmpty) continue;
+      if (normalizeProfileUrlKey(otherUrl) == key) {
+        throw AppException('该地址已存在于订阅「${other.name}」');
+      }
+    }
+
+    final wasActiveVod = activeProfileId == id;
+    final outcome = await refreshProfile(
+      id,
+      activate: activate,
+      overrideUrl: nextUrl,
+      clearLocalEdits: true,
+    );
+
+    // 新地址可能返回纯直播订阅：它不能再当点播档案用，重选一个点播档案。
+    final updated = _profileById(id);
+    if (wasActiveVod && updated != null && updated.isLiveOnly) {
+      activeProfileId = vodProfiles.isNotEmpty ? vodProfiles.first.id : null;
+      _loadActiveConfig();
+      await store.setActiveProfileId(activeProfileId);
+      await store.setActiveSiteKey(activeSiteKey);
+    }
+    // activate=false 时 _importText 不会回收旧订阅的 jar，这里补一次。
+    if (!activate) await _purgeUnusedJars();
+    notifyListeners();
+    return outcome;
   }
 
   /// 编辑一条站点：名称 / 地址 / 类型 / 可搜索 / ext / jar / timeout。
@@ -3013,24 +3105,14 @@ class AppState extends ChangeNotifier {
     profiles = [
       for (final p in profiles)
         if (p.id == profile.id)
-          ConfigProfile(
-            id: p.id,
-            name: p.name,
-            url: p.url,
+          p.copyWith(
             baseUrl: profile.baseUrl,
             rawJson: rawJson,
-            importedAt: p.importedAt,
             report: parsed.report,
             siteCount: effective.sites.length,
             liveCount: effective.lives.length,
-            lastRefreshAt: p.lastRefreshAt,
             deletedSiteKeys: tombstones,
-            deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: addedKeys,
-            addedLiveKeys: p.addedLiveKeys,
-            depotId: p.depotId,
-            depotName: p.depotName,
-            depotOrder: p.depotOrder,
           )
         else
           p,
@@ -3146,24 +3228,14 @@ class AppState extends ChangeNotifier {
     profiles = [
       for (final p in profiles)
         if (p.id == profile.id)
-          ConfigProfile(
-            id: p.id,
-            name: p.name,
-            url: p.url,
+          p.copyWith(
             baseUrl: profile.baseUrl,
             rawJson: rawJson,
-            importedAt: p.importedAt,
             report: parsed.report,
             siteCount: parsed.config.sites.length,
             liveCount: parsed.config.lives.length,
-            lastRefreshAt: p.lastRefreshAt,
             deletedSiteKeys: tombstones,
-            deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: addedKeys,
-            addedLiveKeys: p.addedLiveKeys,
-            depotId: p.depotId,
-            depotName: p.depotName,
-            depotOrder: p.depotOrder,
           )
         else
           p,
@@ -3208,24 +3280,10 @@ class AppState extends ChangeNotifier {
     profiles = [
       for (final p in profiles)
         if (p.id == profile.id)
-          ConfigProfile(
-            id: p.id,
-            name: p.name,
-            url: p.url,
-            baseUrl: p.baseUrl,
-            rawJson: p.rawJson,
-            importedAt: p.importedAt,
-            report: p.report,
+          p.copyWith(
             siteCount: effective.sites.length,
-            liveCount: p.liveCount,
-            lastRefreshAt: p.lastRefreshAt,
             deletedSiteKeys: tombstones,
-            deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: addedKeys,
-            addedLiveKeys: p.addedLiveKeys,
-            depotId: p.depotId,
-            depotName: p.depotName,
-            depotOrder: p.depotOrder,
           )
         else
           p,
@@ -3287,24 +3345,13 @@ class AppState extends ChangeNotifier {
     profiles = [
       for (final p in profiles)
         if (p.id == profile.id)
-          ConfigProfile(
-            id: p.id,
-            name: p.name,
-            url: p.url,
+          p.copyWith(
             baseUrl: profile.baseUrl,
             rawJson: rawJson,
-            importedAt: p.importedAt,
             report: parsed.report,
             siteCount: parsed.config.sites.length,
             liveCount: parsed.config.lives.length,
-            lastRefreshAt: p.lastRefreshAt,
-            deletedSiteKeys: p.deletedSiteKeys,
-            deletedLiveKeys: p.deletedLiveKeys,
             addedSiteKeys: addedKeys,
-            addedLiveKeys: p.addedLiveKeys,
-            depotId: p.depotId,
-            depotName: p.depotName,
-            depotOrder: p.depotOrder,
           )
         else
           p,
@@ -4291,10 +4338,14 @@ class AppState extends ChangeNotifier {
   }
 
   /// 跳转到搜索页并搜索该片名（详情页相关推荐 / 演职员共用）。
-  void requestSearch(String keyword) {
+  ///
+  /// [siteKey] 非空时搜索页只查这一个站点（点播页「仅搜索当前站点」用）；
+  /// 为空时搜全部源，并且不会继承搜索框里手工置顶的源。
+  void requestSearch(String keyword, {String? siteKey}) {
     final k = keyword.trim();
     if (k.isEmpty) return;
     pendingSearchKeyword = k;
+    pendingSearchSiteKey = siteKey;
     pendingSearchSeq++;
     notifyListeners();
   }
@@ -4719,7 +4770,7 @@ class AppState extends ChangeNotifier {
 
   // ---- 多端同步 ----
 
-  /// 打包当前的历史 / 收藏 / 片头片尾（WebDAV 与局域网共用）。
+  /// 打包当前的历史 / 收藏 / 片头片尾 / 订阅自定义名称（WebDAV 与局域网共用）。
   SyncBundle buildSyncBundle() => SyncBundle(
     exportedAt: DateTime.now().millisecondsSinceEpoch,
     deviceName: syncDeviceName,
@@ -4730,6 +4781,7 @@ class AppState extends ChangeNotifier {
     ),
     favorites: favorites,
     skips: skipSegments,
+    profileNames: profileNameRecordsOf(profiles),
   );
 
   /// 合并另一台设备的数据包。
@@ -4739,6 +4791,8 @@ class AppState extends ChangeNotifier {
     );
     final mergedFavorites = mergeSyncFavorites(favorites, bundle.favorites);
     final mergedSkips = mergeSyncSkips(skipSegments, bundle.skips);
+    // 只改订阅名称，不重新拉取 / 解析订阅内容；对端独有的订阅不会在这里导入。
+    final mergedNames = applyProfileNames(profiles, bundle.profileNames);
     var wrote = false;
     if (mergedFavorites.changed > 0) {
       favorites = mergedFavorites.items;
@@ -4750,16 +4804,23 @@ class AppState extends ChangeNotifier {
       await store.saveSkipSegments(skipSegments);
       wrote = true;
     }
+    if (mergedNames.touched > 0) {
+      profiles = mergedNames.items;
+      await _persistProfiles();
+      wrote = true;
+    }
     if (wrote) notifyListeners();
     AppLog.i(
       'sync',
       '合并同步包「${bundle.deviceName}」：历史 $historyAccepted · '
-          '收藏 ${mergedFavorites.changed} · 片头片尾 ${mergedSkips.changed}',
+          '收藏 ${mergedFavorites.changed} · 片头片尾 ${mergedSkips.changed} · '
+          '订阅名称 ${mergedNames.renamed}',
     );
     return SyncMergeReport(
       historyAccepted: historyAccepted,
       favoritesChanged: mergedFavorites.changed,
       skipsChanged: mergedSkips.changed,
+      profileNamesChanged: mergedNames.renamed,
       remoteDevice: bundle.deviceName,
     );
   }

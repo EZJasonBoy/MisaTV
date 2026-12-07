@@ -199,6 +199,7 @@ class LanServer {
             'history': report.historyAccepted,
             'favorites': report.favoritesChanged,
             'skips': report.skipsChanged,
+            'profileNames': report.profileNamesChanged,
           },
           'bundle': snapshot().toJson(),
         });
