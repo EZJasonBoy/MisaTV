@@ -543,12 +543,27 @@ class _SearchPageState extends State<SearchPage> {
     if (app.pendingSearchSeq != _handledSearchSeq) {
       _handledSearchSeq = app.pendingSearchSeq;
       final keyword = app.pendingSearchKeyword ?? '';
+      // 详情页发起的外部搜索默认搜全部源，不继承搜索框里手工置顶的源；
+      // 点播页发起的搜索会带上要锁定的站点（仅搜索当前站点）。
+      final requestedKey = app.pendingSearchSiteKey;
+      _pinnedSiteKey = requestedKey;
+      final pinned = requestedKey == null
+          ? null
+          : _pinnedSite(_searchableSites(app));
       if (keyword.trim().isNotEmpty) {
-        // 详情页发起的外部搜索默认搜全部源，不继承搜索框里手工置顶的源。
-        _pinnedSiteKey = null;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _search(keyword);
-        });
+        if (requestedKey != null && pinned == null) {
+          // 指定的站点不可搜索：提示并放弃，绝不退化成全源搜索。
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('当前站点不支持搜索')),
+            );
+          });
+        } else {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _search(keyword);
+          });
+        }
       }
     }
     final rawProgress = _progress;

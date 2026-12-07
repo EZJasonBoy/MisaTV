@@ -589,6 +589,7 @@ class _HomePageState extends State<HomePage> {
                           onImport: () => _showImport(context),
                           onPickSource: () => showSourcePicker(context),
                           hidden: _hidden,
+                          isNarrow: isNarrow,
                         ),
                       ),
                     ),
@@ -942,12 +943,16 @@ class _Header extends StatefulWidget {
     required this.onImport,
     required this.onPickSource,
     this.hidden = 0,
+    this.isNarrow = false,
   });
   final VoidCallback onImport;
   final VoidCallback onPickSource;
 
   /// 本页被内容过滤隐藏的条数；0 时不显示提示。
   final int hidden;
+
+  /// 窄屏（< 720）：搜索框收成站点行右侧的图标，点击展开成整行。
+  final bool isNarrow;
 
   @override
   State<_Header> createState() => _HeaderState();
@@ -962,6 +967,63 @@ class _HeaderState extends State<_Header> {
   late int _quoteIndex = _random.nextInt(_quotes.length);
   Timer? _quoteTimer;
   bool _quotesRequested = false;
+
+  /// 「仅搜索当前站点」输入框：回车后跳到搜索页并锁定当前站点。
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
+  bool _searchExpanded = false;
+
+  /// 当前站点是否可搜索：不可搜索时输入框置灰并说明原因。
+  bool _canSearchSite(SourceBean? site) => site != null && site.searchable == 1;
+
+  void _submitSiteSearch(AppState app) {
+    final site = app.activeSite;
+    final keyword = _searchController.text.trim();
+    if (site == null || keyword.isEmpty) return;
+    if (!_canSearchSite(site)) return;
+    _searchFocus.unfocus();
+    // 锁定当前站点：搜索页只查它，不会退化成全源搜索。
+    app.requestSearch(keyword, siteKey: site.key);
+    _searchController.clear();
+    if (widget.isNarrow && _searchExpanded) {
+      setState(() => _searchExpanded = false);
+    }
+  }
+
+  Widget _siteSearchField(AppState app, SourceBean? site) {
+    final theme = Theme.of(context);
+    final enabled = _canSearchSite(site);
+    final siteName = site?.displayName ?? '';
+    return Tooltip(
+      message: enabled ? '仅搜索「$siteName」' : '当前站点不支持搜索',
+      child: TextField(
+        controller: _searchController,
+        focusNode: _searchFocus,
+        enabled: enabled,
+        style: theme.textTheme.bodySmall,
+        textInputAction: TextInputAction.search,
+        onSubmitted: (_) => _submitSiteSearch(app),
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: enabled ? '搜索「$siteName」' : '当前站点不支持搜索',
+          prefixIcon: const Icon(Icons.search_rounded, size: 18),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 34,
+            minHeight: 34,
+          ),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 10,
+          ),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(999)),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(999),
+            borderSide: BorderSide(color: theme.dividerColor),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   void didChangeDependencies() {
@@ -1008,6 +1070,8 @@ class _HeaderState extends State<_Header> {
   @override
   void dispose() {
     _quoteTimer?.cancel();
+    _searchController.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -1174,6 +1238,41 @@ class _HeaderState extends State<_Header> {
                 ],
               ),
             ),
+            // 宽屏：站点行右侧直接放「仅搜索当前站点」输入框。
+            if (!widget.isNarrow) ...[
+              const SizedBox(width: 12),
+              SizedBox(width: 280, child: _siteSearchField(app, site)),
+            ] else ...[
+              // 窄屏：收成图标，点击展开成下面的一整行。
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: _canSearchSite(site)
+                    ? '仅搜索当前站点'
+                    : '当前站点不支持搜索',
+                onPressed: _canSearchSite(site)
+                    ? () {
+                        setState(() => _searchExpanded = !_searchExpanded);
+                        if (_searchExpanded) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) _searchFocus.requestFocus();
+                          });
+                        }
+                      }
+                    : null,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(
+                  width: 36,
+                  height: 36,
+                ),
+                padding: EdgeInsets.zero,
+                icon: Icon(
+                  _searchExpanded
+                      ? Icons.close_rounded
+                      : Icons.search_rounded,
+                  size: 20,
+                ),
+              ),
+            ],
             // 台词轮换关掉后导入按钮留在这条站点行，靠右和下面的筛选按钮同列。
             if (!app.showMovieQuotes) ...[
               const SizedBox(width: 8),
@@ -1191,6 +1290,10 @@ class _HeaderState extends State<_Header> {
             ],
           ],
         ),
+        if (widget.isNarrow && _searchExpanded) ...[
+          const SizedBox(height: 10),
+          _siteSearchField(app, site),
+        ],
       ],
     );
   }
