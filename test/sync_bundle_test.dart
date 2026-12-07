@@ -86,7 +86,11 @@ void main() {
       final bundle = SyncBundle.fromJson({
         'profileNames': {
           'https://a.example/x.json': {'url': '', 'name': 'x', 'updatedAt': 1},
-          'https://b.example/x.json': {'url': 'https://b.example/x.json', 'name': '', 'updatedAt': 1},
+          'https://b.example/x.json': {
+            'url': 'https://b.example/x.json',
+            'name': '',
+            'updatedAt': 1,
+          },
           'https://c.example/x.json': {
             'url': 'https://c.example/x.json',
             'name': '缺时间',

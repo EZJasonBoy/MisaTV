@@ -555,9 +555,8 @@ class _SearchPageState extends State<SearchPage> {
           // 指定的站点不可搜索：提示并放弃，绝不退化成全源搜索。
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('当前站点不支持搜索')),
-            );
+            ScaffoldMessenger.of(context)
+                .showSnackBar(const SnackBar(content: Text('当前站点不支持搜索')));
           });
         } else {
           WidgetsBinding.instance.addPostFrameCallback((_) {

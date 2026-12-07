@@ -186,12 +186,7 @@ void main() {
   test('没有中继基地址时原样返回', () {
     const body = '{"vod_pic":"http://127.0.0.1:19935/imageProxy"}';
     expect(
-      rewriteCatVodLoopbackUrls(
-        body,
-        relayBase: '  ',
-        id: 'abc',
-        port: 19935,
-      ),
+      rewriteCatVodLoopbackUrls(body, relayBase: '  ', id: 'abc', port: 19935),
       body,
     );
   });

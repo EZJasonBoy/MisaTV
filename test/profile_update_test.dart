@@ -90,7 +90,9 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    supportDir = await Directory.systemTemp.createTemp('kniephos-profile-test-');
+    supportDir = await Directory.systemTemp.createTemp(
+      'kniephos-profile-test-',
+    );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(pathProvider, (_) async => supportDir.path);
   });

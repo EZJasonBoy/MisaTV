@@ -117,7 +117,9 @@ http.createServer((req, res) => {
       markTestSkipped('测试机未安装 Node.js');
       return;
     }
-    final root = await Directory.systemTemp.createTemp('kniephos-catvod-relay-');
+    final root = await Directory.systemTemp.createTemp(
+      'kniephos-catvod-relay-',
+    );
     // 真实猫源会把「指向自己端口的绝对地址」写进响应（封面 / 播放代理）。
     const source = '''
 import http from 'node:http';

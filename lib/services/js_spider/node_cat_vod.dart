@@ -258,12 +258,7 @@ class NodeCatVodService {
   String _rewrite(String body, String id, int port) {
     final base = relayBaseUrl?.call() ?? '';
     if (base.isEmpty) return body;
-    return rewriteCatVodLoopbackUrls(
-      body,
-      relayBase: base,
-      id: id,
-      port: port,
-    );
+    return rewriteCatVodLoopbackUrls(body, relayBase: base, id: id, port: port);
   }
 
   /// 已分配给 Node 子进程的本地端口：每个猫源独立监听，避免两份包都抢 9988。
@@ -334,16 +329,11 @@ class NodeCatVodService {
       path = '${path.replaceFirst(RegExp(r'/+$'), '')}$route';
     }
     final reply = await process.request(
-      {
-        'op': 'invoke',
-        'path': path,
-        'body': _bodyFor(action, args),
-      },
+      {'op': 'invoke', 'path': path, 'body': _bodyFor(action, args)},
       // 这些动作是「有则用之」的兜底：真实 CatVod bundle 大量不注册对应子路由，
       // 路由不存在（404）时按「没有结果」返回空串，不能当硬错误把首页 / 搜索拖垮。
-      optional: action == 'homeVod' ||
-          action == 'homeVideo' ||
-          action == 'search',
+      optional:
+          action == 'homeVod' || action == 'homeVideo' || action == 'search',
     );
     return _rewrite(reply.body, id, process.port);
   }
@@ -751,7 +741,9 @@ class _NodeCatProcess {
             final pending = id == null ? null : _pending.remove(id);
             if (pending == null || pending.completer.isCompleted) return;
             if (message['ok'] == true) {
-              pending.completer.complete(_NodeCatReply('${message['body'] ?? ''}'));
+              pending.completer.complete(
+                _NodeCatReply('${message['body'] ?? ''}'),
+              );
               return;
             }
             final status = message['status'];

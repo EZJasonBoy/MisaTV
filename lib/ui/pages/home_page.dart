@@ -1246,9 +1246,7 @@ class _HeaderState extends State<_Header> {
               // 窄屏：收成图标，点击展开成下面的一整行。
               const SizedBox(width: 4),
               IconButton(
-                tooltip: _canSearchSite(site)
-                    ? '仅搜索当前站点'
-                    : '当前站点不支持搜索',
+                tooltip: _canSearchSite(site) ? '仅搜索当前站点' : '当前站点不支持搜索',
                 onPressed: _canSearchSite(site)
                     ? () {
                         setState(() => _searchExpanded = !_searchExpanded);
@@ -1266,9 +1264,7 @@ class _HeaderState extends State<_Header> {
                 ),
                 padding: EdgeInsets.zero,
                 icon: Icon(
-                  _searchExpanded
-                      ? Icons.close_rounded
-                      : Icons.search_rounded,
+                  _searchExpanded ? Icons.close_rounded : Icons.search_rounded,
                   size: 20,
                 ),
               ),

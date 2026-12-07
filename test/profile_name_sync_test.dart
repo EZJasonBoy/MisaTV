@@ -67,7 +67,12 @@ void main() {
         _profile(id: 'a', name: '我的订阅', nameUpdatedAt: 100),
         _profile(id: 'b', url: 'https://b.example/c.json'),
         _profile(id: 'c', url: '', name: '本地', nameUpdatedAt: 100),
-        _profile(id: 'd', url: 'https://d.example/c.json', name: '  ', nameUpdatedAt: 100),
+        _profile(
+          id: 'd',
+          url: 'https://d.example/c.json',
+          name: '  ',
+          nameUpdatedAt: 100,
+        ),
       ]);
       expect(records.keys, ['https://a.example/config.json']);
       expect(records.values.single.name, '我的订阅');
