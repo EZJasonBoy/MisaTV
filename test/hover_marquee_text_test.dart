@@ -29,8 +29,9 @@ void main() {
     );
     await tester.pump();
 
-    // 悬停后渲染首尾两份文本，配合横向位移动画形成无缝循环。
-    expect(find.text('这是一个特别长的体育比赛直播标题'), findsNWidgets(2));
+    // 悬停后渲染首尾两份文本，配合横向位移动画形成无缝循环；
+    // 另有一份透明占位文本保持原文本块高度（避免悬停时卡片布局跳动）。
+    expect(find.text('这是一个特别长的体育比赛直播标题'), findsNWidgets(3));
     await tester.pump(const Duration(seconds: 2));
 
     await gesture.moveTo(Offset.zero);
@@ -76,7 +77,8 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('另一个特别长的体育比赛直播标题'), findsNWidgets(2));
+    // 两份滚动文本 + 一份透明占位文本。
+    expect(find.text('另一个特别长的体育比赛直播标题'), findsNWidgets(3));
 
     await gesture.moveTo(const Offset(400, 400));
     await tester.pump();

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/ui/detail_opener.dart';
 import 'package:kniephos/ui/immersive/immersive_widgets.dart';
+import 'package:kniephos/ui/widgets/hover_marquee_text.dart';
 import 'package:kniephos/ui/widgets/poster_card.dart';
 
 void main() {
@@ -46,6 +47,52 @@ void main() {
     await tester.tap(find.byType(PosterCard));
     await tester.pump();
     expect(taps, 1);
+    await mouse.removePointer();
+  });
+
+  testWidgets('窄卡片悬停跑马灯不再触发 infinite size，卡片不会消失', (tester) async {
+    // 回归：跑马灯分支的 OverflowBox 曾在 Column 的无界高度下把自己撑成
+    // Size(w, Infinity)，release 下整张卡片不再绘制（首页固定列数时
+    // 表现为「鼠标移上去封面消失」）。
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 80,
+              height: 200,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: ColoredBox(color: Colors.blue.shade200)),
+                  HoverMarqueeText(
+                    '这是一个非常非常长的影片标题用来触发截断',
+                    maxLines: 2,
+                    style: const TextStyle(fontSize: 14),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final text = find.byType(HoverMarqueeText);
+    final before = tester.renderObject<RenderBox>(text).size;
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(text));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(tester.takeException(), isNull);
+    expect(tester.renderObject<RenderBox>(text).size, before);
+
+    // 移开鼠标停掉跑马灯，避免测试结束时还有活跃的 Ticker。
+    await mouse.moveTo(const Offset(700, 500));
+    await tester.pump();
     await mouse.removePointer();
   });
 
