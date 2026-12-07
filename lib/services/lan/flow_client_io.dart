@@ -13,11 +13,11 @@ class FlowClient {
   /// 把 [payload] 推给 [device]。
   ///
   /// 返回 null 表示成功；否则返回失败原因（可直接展示给用户）。
-  /// 超时给 15 秒：对端可能要弹确认框，用户点一下需要时间。
+  /// 超时给 30 秒：对端正在播放时会先弹确认框，用户点一下需要时间。
   static Future<String?> push({
     required LanDevice device,
     required FlowPayload payload,
-    Duration timeout = const Duration(seconds: 15),
+    Duration timeout = const Duration(seconds: 30),
   }) async {
     final url = '${device.baseUrl}/flow';
     AppLog.i(

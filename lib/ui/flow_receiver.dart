@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/logging/app_log.dart';
@@ -38,15 +40,21 @@ class FlowReceiver {
         return '对方已取消';
       }
       if (!context.mounted) return '本机界面已关闭';
-      await _openFlow(context, app, payload);
-      // 播放结束（用户退出播放器）后同步一次历史。
-      if (!payload.sentAtMs.isNegative) {
-        try {
-          await app.syncHistoryAfterFlow();
-        } catch (_) {
-          // 已在内部记日志，这里不再打扰用户
-        }
-        await onAfterClose?.call(payload);
+      // **开播后立刻应答，不能等播完**：`_openFlow` 会一直等到播放器被关掉，
+      // 而推送方只等十几秒 —— 等播完才回 ack 会让推送方超时、误判失败，
+      // 于是不退出本机播放器，用户看到的就是「推过去了，但我这台还在播」。
+      // 播完后的历史同步放到后台做。
+      final playing = _openFlow(context, app, payload);
+      unawaited(
+        playing.then(
+          (_) => _afterFlowClosed(app, payload, onAfterClose),
+          onError: (Object e) => AppLog.w('lan', '流转播放结束后的收尾失败', e),
+        ),
+      );
+      // 等播放器真的开起来再确认（最多 2 秒）；交给外部播放器时不会置位
+      // isPlayingSomething，到点也照常应答，避免推送方一直挂着。
+      for (var i = 0; i < 20 && !app.isPlayingSomething; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       return null;
     };
@@ -81,6 +89,21 @@ class FlowReceiver {
       ),
     );
     return ok == true;
+  }
+
+  /// 播放结束（用户退出播放器）后的收尾：同步一次历史，让推送方的进度合并到远端。
+  static Future<void> _afterFlowClosed(
+    AppState app,
+    FlowPayload payload,
+    Future<void> Function(FlowPayload payload)? onAfterClose,
+  ) async {
+    if (payload.sentAtMs.isNegative) return;
+    try {
+      await app.syncHistoryAfterFlow();
+    } catch (_) {
+      // 已在内部记日志，这里不再打扰用户
+    }
+    await onAfterClose?.call(payload);
   }
 
   static Future<void> _openFlow(

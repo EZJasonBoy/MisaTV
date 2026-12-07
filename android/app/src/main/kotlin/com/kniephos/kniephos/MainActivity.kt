@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -29,6 +30,7 @@ class MainActivity : FlutterActivity() {
         private const val SLEEP_CHANNEL = "com.kniephos.kniephos/sleep_inhibitor"
         private const val UPDATE_CHANNEL = "com.kniephos.kniephos/update_install"
         private const val IMPORT_CHANNEL = "com.kniephos.kniephos/file_import"
+        private const val WIFI_CHANNEL = "com.kniephos.kniephos/wifi"
         private const val OPEN_DOCUMENT_TREE_REQUEST = 0x4B4E
         private const val MAX_IMPORT_ENTRIES = 20_000
         private const val MAX_IMPORT_FILE_BYTES = 256L * 1024 * 1024
@@ -49,6 +51,10 @@ class MainActivity : FlutterActivity() {
     private val importExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingDirectoryImport: MethodChannel.Result? = null
+
+    /// 局域网设备发现用的组播锁：安卓 Wi-Fi 省电会过滤广播 / 组播 UDP，
+    /// 不持有这个锁时别的设备发来的发现探测经常收不到。
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     private fun installSpiderThreadCrashGuard() {
         if (spiderGuardInstalled) return
@@ -385,6 +391,12 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         pendingDirectoryImport = null
         importExecutor.shutdownNow()
+        try {
+            multicastLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Throwable) {
+            // 释放失败随系统回收。
+        }
+        multicastLock = null
         super.onDestroy()
     }
 
@@ -469,6 +481,45 @@ class MainActivity : FlutterActivity() {
                     return@setMethodCallHandler
                 }
                 startDirectoryImport(call.argument<String>("parentPath"), result)
+            }
+
+        // 局域网设备发现：持有 / 释放组播锁（见 Dart 侧 _WifiMulticastLock）。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WIFI_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "acquireMulticastLock" -> {
+                        try {
+                            val wifi = applicationContext
+                                .getSystemService(Context.WIFI_SERVICE) as WifiManager
+                            val lock = multicastLock ?: wifi
+                                .newMulticastLock("MisaTVLanDiscovery")
+                                .apply { setReferenceCounted(false) }
+                            if (!lock.isHeld) lock.acquire()
+                            multicastLock = lock
+                            result.success(true)
+                        } catch (t: Throwable) {
+                            result.error(
+                                "MULTICAST_LOCK_FAILED",
+                                t.message ?: t.toString(),
+                                null,
+                            )
+                        }
+                    }
+                    "releaseMulticastLock" -> {
+                        try {
+                            multicastLock?.let { if (it.isHeld) it.release() }
+                            multicastLock = null
+                            result.success(true)
+                        } catch (t: Throwable) {
+                            result.error(
+                                "MULTICAST_LOCK_FAILED",
+                                t.message ?: t.toString(),
+                                null,
+                            )
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
             }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATE_CHANNEL)

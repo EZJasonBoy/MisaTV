@@ -185,8 +185,9 @@ class _FlowDeviceSheetState extends State<_FlowDeviceSheet> {
                     Text(
                       '目标设备只要在「功能 → 接收设备流转」里开启接收即可，'
                       '不需要打开播放器。\n'
-                      '若一直找不到，检查两台设备是否在同一网段、'
-                      '防火墙是否拦截了 UDP $LanDiscovery.discoveryPort。',
+                      '若一直找不到：确认两台设备在同一网段；安卓需保持应用在前台；'
+                      'Windows 首次收到回包时防火墙会弹窗，需要放行 '
+                      'UDP $LanDiscovery.discoveryPort。',
                       textAlign: TextAlign.center,
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: theme.colorScheme.onSurface.withValues(
