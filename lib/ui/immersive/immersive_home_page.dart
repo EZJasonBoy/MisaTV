@@ -17,6 +17,7 @@ import 'focus_memory.dart';
 import 'hero_title_style.dart';
 import 'immersive_category_page.dart';
 import 'immersive_metrics.dart';
+import 'immersive_picker.dart';
 import 'immersive_widgets.dart';
 
 /// 沉浸观影首页：大屏海报轮播 + 横图卡片横向货架。
@@ -358,6 +359,17 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
           : splitMetaHints(item.area),
       actionLabel: canResume ? '继续播放' : '查看详情',
       onTap: () => openImmersiveItem(context, item, autoPlay: canResume),
+      // 次按钮：有历史时给「从头播放」，否则给「全源搜索」——
+      // 大屏上最常见的两个后续动作不必再进详情页找。
+      secondaryLabel: canResume ? '从头播放' : '全源搜索',
+      onSecondaryTap: canResume
+          ? () => openImmersiveItem(
+              context,
+              item,
+              autoPlay: true,
+              fromStart: true,
+            )
+          : () => app.requestSearch(item.name),
     );
   }
 
@@ -669,55 +681,42 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
                       ),
                     ),
                     const SizedBox(width: 6),
-                    PopupMenuButton<String>(
-                      tooltip: '切换源',
-                      initialValue: app.activeSiteKey,
-                      onSelected: (key) => app.setActiveSite(key),
-                      itemBuilder: (_) => [
-                        for (final site in app.usableSites)
-                          PopupMenuItem(
-                            value: site.key,
-                            child: Row(
-                              children: [
-                                Expanded(child: Text(site.displayName)),
-                                if (site.key == app.activeSiteKey)
-                                  Icon(
-                                    Icons.check_rounded,
-                                    size: 16,
-                                    color: theme.colorScheme.primary,
-                                  ),
-                              ],
-                            ),
-                          ),
-                      ],
-                      child: Padding(
+                    TextButton.icon(
+                      onPressed: () async {
+                        final key = await showImmersivePicker<String>(
+                          context,
+                          title: '切换源',
+                          options: [
+                            for (final site in app.usableSites)
+                              (label: site.displayName, value: site.key),
+                          ],
+                          selected: app.activeSiteKey,
+                        );
+                        if (key != null) app.setActiveSite(key);
+                      },
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
                           vertical: 6,
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth: m.compact ? 140 : 320,
-                              ),
-                              child: Text(
-                                app.activeSite?.displayName ?? '选择源',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            Icon(
-                              Icons.expand_more_rounded,
-                              size: 18,
-                              color: Colors.white.withValues(alpha: 0.56),
-                            ),
-                          ],
+                      ),
+                      icon: Icon(
+                        Icons.tune_rounded,
+                        size: 18,
+                        color: Colors.white.withValues(alpha: 0.72),
+                      ),
+                      label: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: m.compact ? 140 : 320,
+                        ),
+                        child: Text(
+                          app.activeSite?.displayName ?? '选择源',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                     ),

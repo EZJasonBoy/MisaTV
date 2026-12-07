@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app.dart';
 import '../../models/vod.dart';
@@ -9,6 +10,7 @@ import '../../state/app_state.dart';
 import 'immersive_category_page.dart';
 import 'immersive_metrics.dart';
 import 'immersive_widgets.dart';
+import 'tv_keys.dart';
 
 /// 沉浸观影搜索页：大搜索框 + 横图结果墙。
 class ImmersiveSearchPage extends StatefulWidget {
@@ -179,92 +181,105 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
     final theme = Theme.of(context);
     final m = ImmersiveMetrics.of(context);
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(m.gutter, m.contentTop, m.gutter, 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '搜索',
-            style: theme.textTheme.displaySmall?.copyWith(
-              fontWeight: FontWeight.w900,
-              letterSpacing: -1,
+    return Focus(
+      // 遥控器在输入框里按返回：先收起输入焦点（关掉软键盘），再按一次才退页面。
+      // 否则在 TV 上按返回会直接被外壳当成「回首页」，输入到一半的字全丢。
+      onKeyEvent: (node, event) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        if (!_focus.hasFocus) return KeyEventResult.ignored;
+        if (tvIntentOf(event.logicalKey, tvSemantics: true) != TvIntent.back) {
+          return KeyEventResult.ignored;
+        }
+        _focus.unfocus();
+        return KeyEventResult.handled;
+      },
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(m.gutter, m.contentTop, m.gutter, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '搜索',
+              style: theme.textTheme.displaySmall?.copyWith(
+                fontWeight: FontWeight.w900,
+                letterSpacing: -1,
+              ),
             ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '输入片名，跨源检索后可进入沉浸式详情页',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: Colors.white.withValues(alpha: 0.48),
+            const SizedBox(height: 6),
+            Text(
+              '输入片名，跨源检索后可进入沉浸式详情页',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: Colors.white.withValues(alpha: 0.48),
+              ),
             ),
-          ),
-          const SizedBox(height: 22),
-          Row(
-            children: [
-              Expanded(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 820),
-                  child: TextField(
-                    controller: _controller,
-                    focusNode: _focus,
-                    autofocus: false,
-                    textInputAction: TextInputAction.search,
-                    onSubmitted: _submit,
-                    style: theme.textTheme.titleMedium,
-                    decoration: InputDecoration(
-                      hintText: '搜索电影 / 剧集 / 综艺',
-                      prefixIcon: const Icon(Icons.search_rounded),
-                      suffixIcon: !_hasText
-                          ? null
-                          : IconButton(
-                              tooltip: '清空',
-                              icon: const Icon(Icons.close_rounded, size: 18),
-                              // 监听器会取消防抖、取消在途搜索并清空结果。
-                              onPressed: _controller.clear,
-                            ),
+            const SizedBox(height: 22),
+            Row(
+              children: [
+                Expanded(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 820),
+                    child: TextField(
+                      controller: _controller,
+                      focusNode: _focus,
+                      autofocus: false,
+                      textInputAction: TextInputAction.search,
+                      onSubmitted: _submit,
+                      style: theme.textTheme.titleMedium,
+                      decoration: InputDecoration(
+                        hintText: '搜索电影 / 剧集 / 综艺',
+                        prefixIcon: const Icon(Icons.search_rounded),
+                        suffixIcon: !_hasText
+                            ? null
+                            : IconButton(
+                                tooltip: '清空',
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                                // 监听器会取消防抖、取消在途搜索并清空结果。
+                                onPressed: _controller.clear,
+                              ),
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 14),
-              FilledButton.icon(
-                onPressed: () => _submit(_controller.text),
-                icon: const Icon(Icons.search_rounded),
-                label: const Text('搜索'),
-                style: FilledButton.styleFrom(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: m.compact ? 16 : 28,
-                    vertical: m.compact ? 12 : 18,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          if (_searching && _progress != null)
-            Row(
-              children: [
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: theme.colorScheme.primary,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  '已搜索 ${_progress!.done}/${_progress!.total} 个源 · '
-                  '${_items.length} 条结果',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: Colors.white.withValues(alpha: 0.52),
+                const SizedBox(width: 14),
+                FilledButton.icon(
+                  onPressed: () => _submit(_controller.text),
+                  icon: const Icon(Icons.search_rounded),
+                  label: const Text('搜索'),
+                  style: FilledButton.styleFrom(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: m.compact ? 16 : 28,
+                      vertical: m.compact ? 12 : 18,
+                    ),
                   ),
                 ),
               ],
             ),
-          const SizedBox(height: 16),
-          Expanded(child: _buildBody(app)),
-        ],
+            const SizedBox(height: 14),
+            if (_searching && _progress != null)
+              Row(
+                children: [
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    '已搜索 ${_progress!.done}/${_progress!.total} 个源 · '
+                    '${_items.length} 条结果',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: Colors.white.withValues(alpha: 0.52),
+                    ),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 16),
+            Expanded(child: _buildBody(app)),
+          ],
+        ),
       ),
     );
   }
@@ -307,8 +322,8 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
       gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: m.posterMaxExtent,
         mainAxisExtent: m.cardExtent,
-        crossAxisSpacing: 18,
-        mainAxisSpacing: 22,
+        crossAxisSpacing: 16,
+        mainAxisSpacing: 20,
       ),
       itemCount: _items.length,
       itemBuilder: (context, index) {

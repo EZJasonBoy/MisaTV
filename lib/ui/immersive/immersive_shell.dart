@@ -13,6 +13,7 @@ import 'immersive_home_page.dart';
 import 'immersive_library_page.dart';
 import 'immersive_live_page.dart';
 import 'immersive_metrics.dart';
+import 'immersive_rail.dart';
 import 'immersive_search_page.dart';
 import 'immersive_widgets.dart';
 
@@ -33,7 +34,8 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   String _time = '';
   DateTime? _lastRootBackAt;
 
-  /// 顶部导航自动隐藏：鼠标/按键出现，静止 4 秒后淡出。
+  /// 导航显隐：顶部栏模式下是「滑出 / 滑入」，左侧栏模式下是「收起 / 展开」。
+  /// 鼠标 / 焦点进入导航时出现，静止 4 秒后收起。
   Timer? _chromeTimer;
   bool _chromeVisible = true;
   bool _pointerOverChrome = false;
@@ -180,7 +182,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     if (text != _time && mounted) setState(() => _time = text);
   }
 
-  /// 任意输入（按键 / 鼠标移动）都算活动：顶栏出现并重新开始倒计时。
+  /// 导航出现（顶栏滑入 / 左栏展开）并重新开始倒计时。
   void _showChrome() {
     if (!mounted) return;
     if (!_chromeVisible) setState(() => _chromeVisible = true);
@@ -188,7 +190,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     _chromeTimer = null;
     // TV 没有鼠标，导航必须常驻；自动隐藏只属于桌面沉浸模式。
     if (kMisaTv) return;
-    _chromeTimer = Timer(_chromeIdle, _hideChrome);
+    _chromeTimer = Timer(_chromeIdle, () => _hideChrome());
   }
 
   bool _onAnyKey(KeyEvent event) {
@@ -196,16 +198,19 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     if (event is KeyDownEvent &&
         mounted &&
         (ModalRoute.of(context)?.isCurrent ?? true)) {
-      _showChrome();
+      // 左侧栏由焦点 / 悬停驱动展开，按键不该把内容区左侧的导航拉出来；
+      // 顶部栏仍靠任意按键唤出。
+      if (!ImmersiveMetrics.of(context).useRail) _showChrome();
     }
     return false;
   }
 
-  void _hideChrome() {
+  void _hideChrome({bool force = false}) {
     _chromeTimer = null;
     if (!mounted || !_chromeVisible) return;
-    // 鼠标停在顶栏上、或焦点还在顶栏里时不要收起来，避免刚要点就消失。
-    if (_pointerOverChrome || _chromeFocus.hasFocus) {
+    // 鼠标停在导航上、或焦点还在导航里时不要收起来，避免刚要点就消失。
+    // 左键主动收起（force）时不受此限制。
+    if (!force && (_pointerOverChrome || _chromeFocus.hasFocus)) {
       _showChrome();
       return;
     }
@@ -256,15 +261,115 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
       });
     }
 
-    final pages = IndexedStack(
-      index: _index,
-      children: [
-        for (var i = 0; i < _items.length; i++)
-          // 非当前 Tab 的页面仍然在 IndexedStack 里保活，
-          // 必须排除焦点，否则方向键会走进看不见的页面。
-          ExcludeFocus(excluding: _index != i, child: _pageAt(context, i)),
-      ],
+    final metrics = ImmersiveMetrics.of(context);
+
+    final pages = Padding(
+      // 左侧导航栏模式下，内容区整体右移一个收起态导航宽度；
+      // 顶部栏模式下为 0，页面保持原样。
+      padding: EdgeInsets.only(left: metrics.contentLeft),
+      child: IndexedStack(
+        index: _index,
+        children: [
+          for (var i = 0; i < _items.length; i++)
+            // 非当前 Tab 的页面仍然在 IndexedStack 里保活，
+            // 必须排除焦点，否则方向键会走进看不见的页面。
+            ExcludeFocus(excluding: _index != i, child: _pageAt(context, i)),
+        ],
+      ),
     );
+
+    final chrome = metrics.useRail
+        ? Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            child: Focus(
+              // 焦点进入导航栏就展开，离开后收起成图标栏。
+              focusNode: _chromeFocus,
+              skipTraversal: true,
+              onFocusChange: (focused) {
+                if (focused) {
+                  _showChrome();
+                } else {
+                  _hideChrome();
+                }
+              },
+              child: MouseRegion(
+                onEnter: (_) {
+                  _pointerOverChrome = true;
+                  _showChrome();
+                },
+                onExit: (_) {
+                  _pointerOverChrome = false;
+                  _showChrome();
+                },
+                child: ImmersiveRail(
+                  items: _items,
+                  index: _index,
+                  time: _time,
+                  metrics: metrics,
+                  tvMode: kMisaTv,
+                  tabNodes: _tabNodes,
+                  expanded: _chromeVisible,
+                  onSelect: _select,
+                  onExpandedChanged: (value) {
+                    if (value) {
+                      _showChrome();
+                    } else {
+                      _hideChrome(force: true);
+                    }
+                  },
+                  onExit: () => unawaited(_exitImmersive()),
+                ),
+              ),
+            ),
+          )
+        : Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            child: IgnorePointer(
+              ignoring: !_chromeVisible,
+              child: AnimatedSlide(
+                offset: _chromeVisible ? Offset.zero : const Offset(0, -1),
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                child: AnimatedOpacity(
+                  opacity: _chromeVisible ? 1 : 0,
+                  duration: const Duration(milliseconds: 180),
+                  child: Focus(
+                    // 顶栏或任意 Tab 获得焦点时重新显示，避免焦点落在
+                    // 已经滑出屏幕的按钮上。
+                    focusNode: _chromeFocus,
+                    skipTraversal: true,
+                    onFocusChange: (focused) {
+                      if (focused) _showChrome();
+                    },
+                    child: MouseRegion(
+                      onEnter: (_) {
+                        _pointerOverChrome = true;
+                        _showChrome();
+                      },
+                      onExit: (_) {
+                        _pointerOverChrome = false;
+                        _showChrome();
+                      },
+                      child: _TopBar(
+                        items: _items,
+                        index: _index,
+                        time: _time,
+                        metrics: metrics,
+                        tvMode: kMisaTv,
+                        tabNodes: _tabNodes,
+                        onSelect: _select,
+                        onExit: () => unawaited(_exitImmersive()),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
 
     return MediaQuery(
       // 大屏字号：只放大沉浸模式的文字，播放器与标准界面不受影响。
@@ -284,10 +389,17 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
           child: Scaffold(
             backgroundColor: Colors.black,
             body: Listener(
-              // 鼠标一动就唤出顶栏；KeyboardListener 由 _onAnyKey 负责按键。
-              onPointerDown: (_) => _showChrome(),
-              onPointerMove: (_) => _showChrome(),
-              onPointerHover: (_) => _showChrome(),
+              // 鼠标一动就唤出顶部栏；左侧栏由悬停 / 焦点驱动展开，
+              // 不能随鼠标移动把内容区左侧的导航拉出来。
+              onPointerDown: (_) {
+                if (!metrics.useRail) _showChrome();
+              },
+              onPointerMove: (_) {
+                if (!metrics.useRail) _showChrome();
+              },
+              onPointerHover: (_) {
+                if (!metrics.useRail) _showChrome();
+              },
               child: Stack(
                 children: [
                   // 所有内容页共用一层很淡的聚光背景。首页 Hero 仍占视觉主角，
@@ -325,54 +437,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
                     ),
                   ),
                   Positioned.fill(child: pages),
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    top: 0,
-                    child: IgnorePointer(
-                      ignoring: !_chromeVisible,
-                      child: AnimatedSlide(
-                        offset: _chromeVisible
-                            ? Offset.zero
-                            : const Offset(0, -1),
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOutCubic,
-                        child: AnimatedOpacity(
-                          opacity: _chromeVisible ? 1 : 0,
-                          duration: const Duration(milliseconds: 180),
-                          child: Focus(
-                            // 顶栏或任意 Tab 获得焦点时重新显示，避免焦点落在
-                            // 已经滑出屏幕的按钮上。
-                            focusNode: _chromeFocus,
-                            skipTraversal: true,
-                            onFocusChange: (focused) {
-                              if (focused) _showChrome();
-                            },
-                            child: MouseRegion(
-                              onEnter: (_) {
-                                _pointerOverChrome = true;
-                                _showChrome();
-                              },
-                              onExit: (_) {
-                                _pointerOverChrome = false;
-                                _showChrome();
-                              },
-                              child: _TopBar(
-                                items: _items,
-                                index: _index,
-                                time: _time,
-                                metrics: ImmersiveMetrics.of(context),
-                                tvMode: kMisaTv,
-                                tabNodes: _tabNodes,
-                                onSelect: _select,
-                                onExit: () => unawaited(_exitImmersive()),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                  chrome,
                 ],
               ),
             ),

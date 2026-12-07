@@ -79,8 +79,8 @@ class ImmersiveHistoryPage extends StatelessWidget {
                     gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
                       maxCrossAxisExtent: m.posterMaxExtent,
                       mainAxisExtent: m.cardExtent,
-                      crossAxisSpacing: 18,
-                      mainAxisSpacing: 22,
+                      crossAxisSpacing: 16,
+                      mainAxisSpacing: 20,
                     ),
                     itemCount: items.length,
                     itemBuilder: (context, index) {

@@ -14,6 +14,10 @@ import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../parse_play.dart';
 import 'player/chrome_auto_hide.dart';
+import 'player/player_key_map.dart';
+import 'player/player_sheet.dart';
+import '../immersive/immersive_tokens.dart';
+import '../immersive/tv_keys.dart';
 import '../../core/logging/app_log.dart';
 import '../../core/logging/log_redact.dart';
 import '../../core/platform/sleep_inhibitor.dart';
@@ -231,6 +235,35 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 沉浸观影下窗口本来就全屏，离开播放器时不能把外层沉浸全屏退掉。
   bool _immersiveMode = false;
+
+  /// 是否按标准 TV 遥控器语义解释按键。
+  ///
+  /// TV 版与沉浸观影（大屏外壳）下遥控器才是主要输入设备：OK = 播放/暂停并
+  /// 唤出控制栏、菜单键 = 聚合面板、方向键在控制栏里移动焦点。普通版保持
+  /// 桌面键盘语义（Enter = 全屏），行为完全不变。
+  bool get _tvSemantics => kMisaTv || _immersiveMode;
+
+  /// 播放器根焦点：按键唯一入口 [_onKey] 挂在它上面。
+  final FocusNode _rootFocus = FocusNode(debugLabel: 'player-root');
+
+  /// 控制栏哨兵：包住顶栏 / 中央按钮 / 底栏，用 `hasFocus` 判断焦点是否在栏内。
+  final FocusNode _chromeFocus = FocusNode(debugLabel: 'player-chrome');
+
+  /// 遥控器按 OK 唤出控制栏后，焦点落在这里（中央播放键）。
+  final FocusNode _chromeEntry = FocusNode(debugLabel: 'player-chrome-entry');
+
+  /// 进度条焦点：聚焦时左右键 ±10 秒，长按（按键重复）连续快进 / 快退。
+  final FocusNode _progressFocus = FocusNode(debugLabel: 'player-progress');
+  bool _progressFocused = false;
+
+  /// Slider 自带的键盘微调会占住上下键，把焦点卡在进度条上；遥控器语义下
+  /// 只需要外层的 [_progressFocus]，所以让 Slider 的节点不参与焦点遍历
+  /// （鼠标点上去仍会聚焦，桌面键盘习惯不变）。
+  final FocusNode _sliderFocus = FocusNode(
+    debugLabel: 'player-slider',
+    skipTraversal: true,
+  );
+
   bool _landscapeUiApplied = false;
   static const MethodChannel _androidDeviceChannel = MethodChannel(
     'com.kniephos.kniephos/sleep_inhibitor',
@@ -373,6 +406,7 @@ class _PlayerPageState extends State<PlayerPage>
         _controls = false;
         _cursorVisible = false;
       });
+      _releaseChromeFocus();
     },
   );
 
@@ -513,6 +547,8 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   void initState() {
     super.initState();
+    _chromeFocus.addListener(_syncChromeFocusHolding);
+    _progressFocus.addListener(_onProgressFocusChanged);
     // Windows 全屏切换只压黑暗入，不缩放视频；其他平台保留原缩放过渡。
     _fsAnim = AnimationController(
       vsync: this,
@@ -533,6 +569,7 @@ class _PlayerPageState extends State<PlayerPage>
           _controls = false;
           _cursorVisible = false;
         });
+        _releaseChromeFocus();
       }
     });
     // 设备流转要靠它判断「是否正在播放」，决定直接播还是先弹确认。
@@ -584,6 +621,8 @@ class _PlayerPageState extends State<PlayerPage>
     _lastAppliedBufferMin = _app.playerSettings.bufferMinSec;
     _lastAppliedBufferMax = _app.playerSettings.bufferMaxSec;
     _immersiveMode = _app.playerSettings.immersiveMode;
+    // 进度条只在遥控器语义下参与焦点遍历（左右 ±10 秒）；桌面版不新增焦点目标。
+    _progressFocus.canRequestFocus = _tvSemantics;
     // 移动端播放时自动横屏：进入播放器即请求横屏，并隐藏系统栏（沉浸模式）
     // 避免系统状态栏/导航栏的白色条盖住播放器按键；退出时（dispose）恢复。
     //
@@ -1979,6 +2018,7 @@ class _PlayerPageState extends State<PlayerPage>
       _controls = true;
       _cursorVisible = true;
     });
+    _syncChromeFocusHolding();
     _chromeAutoHide.schedule();
   }
 
@@ -2047,6 +2087,7 @@ class _PlayerPageState extends State<PlayerPage>
         _controls = false;
         _cursorVisible = false;
       });
+      _releaseChromeFocus();
     } else {
       _showControls();
     }
@@ -2585,6 +2626,13 @@ class _PlayerPageState extends State<PlayerPage>
     }
     _hideTimer?.cancel();
     _chromeAutoHide.dispose();
+    _chromeFocus.removeListener(_syncChromeFocusHolding);
+    _progressFocus.removeListener(_onProgressFocusChanged);
+    _rootFocus.dispose();
+    _chromeFocus.dispose();
+    _chromeEntry.dispose();
+    _progressFocus.dispose();
+    _sliderFocus.dispose();
     _saveTimer?.cancel();
     _detailsTimer?.cancel();
     _driveSlowTimer?.cancel();
@@ -2665,61 +2713,131 @@ class _PlayerPageState extends State<PlayerPage>
     super.dispose();
   }
 
+  /// 播放器按键入口：面板优先 → 控制栏焦点优先 → 根焦点。
+  ///
+  /// 分三层的原因：遥控器的方向键 / OK / 返回在三种位置上的语义完全不同，
+  /// 旧实现只有根焦点一层，方向键被无条件吞掉，遥控器进不了控制栏。
+  /// 映射本身抽在 `player/player_key_map.dart`，便于单测。
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.space) {
-      _togglePlay();
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowLeft) {
-      _seekBy(const Duration(seconds: -10));
-      _showControls();
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowRight) {
-      _seekBy(const Duration(seconds: 10));
-      _showControls();
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowUp) {
-      unawaited(_setVolume(_volume + 0.05, persist: true));
-      _flashVolumeHud();
-      _showControls();
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowDown) {
-      unawaited(_setVolume(_volume - 0.05, persist: true));
-      _flashVolumeHud();
-      _showControls();
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.keyM) {
-      _toggleMute();
-      _flashVolumeHud();
-      _showControls();
-      return KeyEventResult.handled;
-    }
-    // F / Enter 都切换全屏：Enter 是遥控器与客厅键盘上最顺手的那个键。
-    if (key == LogicalKeyboardKey.keyF ||
-        key == LogicalKeyboardKey.enter ||
-        key == LogicalKeyboardKey.numpadEnter) {
-      _toggleFullscreen();
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.escape) {
-      if (_fullscreen) {
+    final layer = _panelOpen > 0
+        ? PlayerKeyLayer.panel
+        : (_controls && _chromeFocus.hasFocus
+              ? PlayerKeyLayer.chrome
+              : PlayerKeyLayer.root);
+    final action = playerKeyActionOf(
+      event.logicalKey,
+      tvSemantics: _tvSemantics,
+      layer: layer,
+    );
+    switch (action) {
+      case PlayerKeyAction.none:
+        return KeyEventResult.ignored;
+      case PlayerKeyAction.closePanel:
+        Navigator.of(context).maybePop();
+        return KeyEventResult.handled;
+      case PlayerKeyAction.togglePlay:
+        _togglePlay();
+        _showControls();
+        // 遥控器按 OK 的目的就是操作控制栏：把焦点带进去，方向键才有东西可移。
+        if (_tvSemantics) _focusChromeEntry();
+        return KeyEventResult.handled;
+      case PlayerKeyAction.stop:
+        _controller?.pause();
+        _showControls();
+        return KeyEventResult.handled;
+      case PlayerKeyAction.seekBackward:
+        _seekBy(const Duration(seconds: -10));
+        _showControls();
+        return KeyEventResult.handled;
+      case PlayerKeyAction.seekForward:
+        _seekBy(const Duration(seconds: 10));
+        _showControls();
+        return KeyEventResult.handled;
+      case PlayerKeyAction.volumeUp:
+        unawaited(_setVolume(_volume + 0.05, persist: true));
+        _flashVolumeHud();
+        _showControls();
+        return KeyEventResult.handled;
+      case PlayerKeyAction.volumeDown:
+        unawaited(_setVolume(_volume - 0.05, persist: true));
+        _flashVolumeHud();
+        _showControls();
+        return KeyEventResult.handled;
+      case PlayerKeyAction.toggleMute:
+        _toggleMute();
+        _flashVolumeHud();
+        _showControls();
+        return KeyEventResult.handled;
+      case PlayerKeyAction.toggleFullscreen:
         _toggleFullscreen();
-      } else {
-        _requestExit();
-      }
-      return KeyEventResult.handled;
+        return KeyEventResult.handled;
+      case PlayerKeyAction.back:
+        if (_fullscreen) {
+          _toggleFullscreen();
+        } else {
+          _requestExit();
+        }
+        return KeyEventResult.handled;
+      case PlayerKeyAction.openMenu:
+        unawaited(_showPlayerMenu());
+        return KeyEventResult.handled;
+      case PlayerKeyAction.showHelp:
+        unawaited(showPlayerKeyHelp(context, live: false, tv: _tvSemantics));
+        return KeyEventResult.handled;
+      case PlayerKeyAction.nextEpisode:
+        if (!_live && _index + 1 < _episodes.length) {
+          unawaited(_switchTo(_index + 1));
+        }
+        return KeyEventResult.handled;
+      case PlayerKeyAction.previousEpisode:
+        if (!_live && _index > 0) unawaited(_switchTo(_index - 1));
+        return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.keyH || key == LogicalKeyboardKey.f1) {
-      unawaited(showPlayerKeyHelp(context, live: false));
-      return KeyEventResult.handled;
+  }
+
+  /// 当前打开的面板层数（由 `showPlayerSheet` 维护）。
+  int get _panelOpen => playerSheetDepth.value;
+
+  /// 焦点进入 / 离开控制栏时同步自动隐藏：遥控器正在栏里移动，栏不能消失。
+  void _syncChromeFocusHolding() =>
+      _chromeAutoHide.setFocusHolding(_controls && _chromeFocus.hasFocus);
+
+  /// 把焦点交给控制栏里的第一个按钮（中央播放键）。
+  void _focusChromeEntry() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_controls) return;
+      _chromeEntry.requestFocus();
+    });
+  }
+
+  /// 收起控制栏时焦点一并回到根节点，否则遥控器方向键会打在看不见的按钮上。
+  void _releaseChromeFocus() {
+    if (_chromeFocus.hasFocus) _rootFocus.requestFocus();
+    _syncChromeFocusHolding();
+  }
+
+  void _onProgressFocusChanged() {
+    if (!mounted) return;
+    if (_progressFocused == _progressFocus.hasFocus) return;
+    setState(() => _progressFocused = _progressFocus.hasFocus);
+  }
+
+  /// 进度条聚焦时的左右键：±10 秒；按住不放（KeyRepeatEvent）连续快进 / 快退。
+  KeyEventResult _onProgressKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
     }
-    return KeyEventResult.ignored;
+    switch (tvIntentOf(event.logicalKey, tvSemantics: true)) {
+      case TvIntent.left:
+        _seekBy(const Duration(seconds: -10));
+        return KeyEventResult.handled;
+      case TvIntent.right:
+        _seekBy(const Duration(seconds: 10));
+        return KeyEventResult.handled;
+      default:
+        return KeyEventResult.ignored;
+    }
   }
 
   /// 播放失败时按片名回主界面做一次全源搜索，方便直接换到其他源。
@@ -3260,6 +3378,7 @@ class _PlayerPageState extends State<PlayerPage>
           );
         },
         child: Focus(
+          focusNode: _rootFocus,
           autofocus: true,
           onKeyEvent: _onKey,
           child: Listener(
@@ -3386,54 +3505,64 @@ class _PlayerPageState extends State<PlayerPage>
                       duration: const Duration(milliseconds: 220),
                       child: IgnorePointer(
                         ignoring: !_controls,
-                        child: Stack(
-                          children: [
-                            _topBar(context),
-                            if (!_mini)
-                              Center(
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (!_live)
+                        // 哨兵：只用来判断焦点是否落在控制栏子树里（方向键据此
+                        // 交回焦点遍历），自己不参与焦点遍历。
+                        child: Focus(
+                          focusNode: _chromeFocus,
+                          canRequestFocus: false,
+                          skipTraversal: true,
+                          child: Stack(
+                            children: [
+                              _topBar(context),
+                              if (!_mini)
+                                Center(
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (!_live)
+                                        _roundButton(
+                                          icon: _isMobile
+                                              ? Icons.skip_previous_rounded
+                                              : Icons.replay_10_rounded,
+                                          onTap: _isMobile
+                                              ? (_index > 0
+                                                    ? () =>
+                                                          _switchTo(_index - 1)
+                                                    : null)
+                                              : () => _seekBy(
+                                                  const Duration(seconds: -10),
+                                                ),
+                                        ),
+                                      if (!_live) const SizedBox(width: 22),
                                       _roundButton(
-                                        icon: _isMobile
-                                            ? Icons.skip_previous_rounded
-                                            : Icons.replay_10_rounded,
-                                        onTap: _isMobile
-                                            ? (_index > 0
-                                                  ? () => _switchTo(_index - 1)
-                                                  : null)
-                                            : () => _seekBy(
-                                                const Duration(seconds: -10),
-                                              ),
+                                        icon: _playing
+                                            ? Icons.pause_rounded
+                                            : Icons.play_arrow_rounded,
+                                        size: 72,
+                                        focusNode: _chromeEntry,
+                                        onTap: _togglePlay,
                                       ),
-                                    if (!_live) const SizedBox(width: 22),
-                                    _roundButton(
-                                      icon: _playing
-                                          ? Icons.pause_rounded
-                                          : Icons.play_arrow_rounded,
-                                      size: 64,
-                                      onTap: _togglePlay,
-                                    ),
-                                    if (!_live) const SizedBox(width: 22),
-                                    if (!_live)
-                                      _roundButton(
-                                        icon: _isMobile
-                                            ? Icons.skip_next_rounded
-                                            : Icons.forward_10_rounded,
-                                        onTap: _isMobile
-                                            ? (_index + 1 < _episodes.length
-                                                  ? () => _switchTo(_index + 1)
-                                                  : null)
-                                            : () => _seekBy(
-                                                const Duration(seconds: 10),
-                                              ),
-                                      ),
-                                  ],
+                                      if (!_live) const SizedBox(width: 22),
+                                      if (!_live)
+                                        _roundButton(
+                                          icon: _isMobile
+                                              ? Icons.skip_next_rounded
+                                              : Icons.forward_10_rounded,
+                                          onTap: _isMobile
+                                              ? (_index + 1 < _episodes.length
+                                                    ? () =>
+                                                          _switchTo(_index + 1)
+                                                    : null)
+                                              : () => _seekBy(
+                                                  const Duration(seconds: 10),
+                                                ),
+                                        ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            _bottomBar(context),
-                          ],
+                              _bottomBar(context),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -3745,56 +3874,65 @@ class _PlayerPageState extends State<PlayerPage>
                             // 左键按下（拖动 / 跳转）就放弃还没执行的右键取点。
                             _cancelPendingSkipPick();
                           },
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              // 已缓冲区间：画在轨道下方，位置与 Slider 可见轨道对齐
-                              // （两端各内缩 overlay 半径 12）。
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  child: CustomPaint(
-                                    painter: _BufferedBarPainter(
-                                      played: total <= 0
-                                          ? 0
-                                          : (value / total).clamp(0.0, 1.0),
-                                      buffered: total <= 0
-                                          ? 0
-                                          : (_bufferedEndMs() / total).clamp(
-                                              0.0,
-                                              1.0,
-                                            ),
-                                      inset: 12,
+                          child: Focus(
+                            focusNode: _progressFocus,
+                            onKeyEvent: _onProgressKey,
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                // 已缓冲区间：画在轨道下方，位置与 Slider 可见轨道对齐
+                                // （两端各内缩 overlay 半径 12）。
+                                Positioned.fill(
+                                  child: IgnorePointer(
+                                    child: CustomPaint(
+                                      painter: _BufferedBarPainter(
+                                        played: total <= 0
+                                            ? 0
+                                            : (value / total).clamp(0.0, 1.0),
+                                        buffered: total <= 0
+                                            ? 0
+                                            : (_bufferedEndMs() / total).clamp(
+                                                0.0,
+                                                1.0,
+                                              ),
+                                        inset: 12,
+                                        thickness: _progressFocused ? 8 : 6,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                              SliderTheme(
-                                data: SliderTheme.of(context).copyWith(
-                                  trackHeight: 3,
-                                  thumbShape: const RoundSliderThumbShape(
-                                    enabledThumbRadius: 6,
+                                SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    // 遥控器聚焦时加粗轨道，焦点落在进度条上要一眼可见。
+                                    trackHeight: _progressFocused ? 8 : 6,
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 6,
+                                    ),
+                                    overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 12,
+                                    ),
+                                    activeTrackColor: _progressFocused
+                                        ? Theme.of(context).colorScheme.primary
+                                        : Colors.white,
+                                    inactiveTrackColor: Colors.white24,
+                                    thumbColor: Colors.white,
                                   ),
-                                  overlayShape: const RoundSliderOverlayShape(
-                                    overlayRadius: 12,
-                                  ),
-                                  activeTrackColor: Colors.white,
-                                  inactiveTrackColor: Colors.white24,
-                                  thumbColor: Colors.white,
-                                ),
-                                child: Slider(
-                                  value: value,
-                                  max: total.toDouble(),
-                                  onChanged: (v) => setState(
-                                    () => _position = Duration(
-                                      milliseconds: v.round(),
+                                  child: Slider(
+                                    focusNode: _sliderFocus,
+                                    value: value,
+                                    max: total.toDouble(),
+                                    onChanged: (v) => setState(
+                                      () => _position = Duration(
+                                        milliseconds: v.round(),
+                                      ),
+                                    ),
+                                    onChangeEnd: (v) => _seekTo(
+                                      Duration(milliseconds: v.round()),
                                     ),
                                   ),
-                                  onChangeEnd: (v) => _seekTo(
-                                    Duration(milliseconds: v.round()),
-                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -4106,12 +4244,14 @@ class _PlayerPageState extends State<PlayerPage>
     required IconData icon,
     VoidCallback? onTap,
     double size = 52,
+    FocusNode? focusNode,
   }) {
     return Material(
       color: Colors.black.withValues(alpha: 0.42),
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
+        focusNode: focusNode,
         onTap: onTap,
         child: SizedBox(
           width: size,
@@ -4139,24 +4279,119 @@ class _PlayerPageState extends State<PlayerPage>
     VoidCallback? onLongPress,
     bool active = false,
     bool compact = false,
+    FocusNode? focusNode,
+    bool autofocus = false,
   }) {
-    final color = active ? Colors.white : Colors.white70;
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
+    return _PlayerBarAction(
+      icon: icon,
+      label: label,
       onTap: onTap,
       onLongPress: onLongPress,
-      child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 8, vertical: 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: color, size: 18),
-            if (!compact) ...[
-              const SizedBox(width: 4),
-              Text(label, style: TextStyle(color: color, fontSize: 12)),
-            ],
-          ],
+      active: active,
+      compact: compact,
+      focusNode: focusNode,
+      autofocus: autofocus,
+    );
+  }
+
+  /// 聚合面板：遥控器菜单键的入口。
+  Future<void> _showPlayerMenu() {
+    return showPlayerMenuSheet(
+      context,
+      entries: [
+        PlayerMenuEntry(
+          icon: Icons.format_list_bulleted_rounded,
+          title: '选集',
+          subtitle: _episodeName.isEmpty ? '正片' : _episodeName,
+          onTap: _showEpisodes,
         ),
+        PlayerMenuEntry(
+          icon: Icons.swap_horiz_rounded,
+          title: '线路',
+          subtitle: _flag.isEmpty ? '默认线路' : _flag,
+          onTap: _showLines,
+        ),
+        PlayerMenuEntry(
+          icon: Icons.aspect_ratio_rounded,
+          title: '画面比例',
+          subtitle: _fit.label,
+          onTap: _showFit,
+        ),
+        PlayerMenuEntry(
+          icon: Icons.audiotrack_rounded,
+          title: '音轨',
+          subtitle: _audioOptions.length > 1
+              ? _audioLabelOf(_activeAudio)
+              : '当前视频只有一条音轨',
+          enabled: _audioOptions.length > 1,
+          onTap: _showAudioTracks,
+        ),
+        PlayerMenuEntry(
+          icon: Icons.subtitles_outlined,
+          title: '字幕',
+          subtitle: _subtitleStatus.isEmpty ? '未载入' : _subtitleStatus,
+          onTap: _showSubtitlePanel,
+        ),
+        PlayerMenuEntry(
+          icon: Icons.chat_bubble_outline_rounded,
+          title: '弹幕',
+          subtitle: _danmakuSummary(),
+          onTap: _showDanmakuPanel,
+        ),
+        PlayerMenuEntry(
+          icon: Icons.speed_rounded,
+          title: '倍速',
+          subtitle: '${_rate.toStringAsFixed(_rate % 1 == 0 ? 0 : 2)}x',
+          onTap: _showSpeed,
+        ),
+        PlayerMenuEntry(
+          icon: Icons.content_cut_rounded,
+          title: '跳过',
+          subtitle: _skipSummary(),
+          onTap: _showSkipSettings,
+        ),
+        PlayerMenuEntry(
+          icon: Icons.tune_rounded,
+          title: '设置',
+          subtitle: '画面比例 / 弹幕 / 外部播放器 / 下载',
+          onTap: _showPlaybackSettings,
+        ),
+      ],
+    );
+  }
+
+  /// 聚合面板里的「线路」：单独换线路，不用先进选集再点线路按钮。
+  Future<void> _showLines() async {
+    final flags = <String>[..._detail.flags];
+    if (flags.isEmpty) flags.add(_flag);
+    await showPlayerSheet<void>(
+      context,
+      title: '线路',
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final flag in flags)
+            PlayerSheetTile(
+              leading: Icon(
+                flag == _flag
+                    ? Icons.check_circle_rounded
+                    : Icons.swap_horiz_rounded,
+                color: flag == _flag ? Theme.of(ctx).colorScheme.primary : null,
+              ),
+              title: flag.isEmpty ? '默认线路' : flag,
+              onTap: () {
+                Navigator.of(ctx).pop();
+                if (flag == _flag) return;
+                final index = matchEpisodeIndex(
+                  _detail.episodeList(flag),
+                  _episodeName,
+                  _index,
+                );
+                unawaited(_switchLine(flag, index));
+              },
+            ),
+        ],
       ),
     );
   }
@@ -4164,9 +4399,9 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _showEpisodes() async {
     var sheetFlag = _flag;
     final lineScroll = ScrollController();
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
+    await showPlayerSheet<void>(
+      context,
+      title: '选集',
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setSheet) {
@@ -4181,126 +4416,117 @@ class _PlayerPageState extends State<PlayerPage>
             final activeIndex = sheetFlag == _flag
                 ? _index
                 : matchEpisodeIndex(episodes, _episodeName, _index);
-            return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('选集', style: theme.textTheme.titleLarge),
-                    if (flags.length > 1) ...[
-                      const SizedBox(height: 12),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Text('线路', style: theme.textTheme.bodySmall),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: ScrollConfiguration(
-                              behavior: const MouseDragScrollBehavior(),
-                              child: Scrollbar(
-                                controller: lineScroll,
-                                thumbVisibility: true,
-                                interactive: true,
-                                scrollbarOrientation:
-                                    ScrollbarOrientation.bottom,
-                                child: SingleChildScrollView(
-                                  controller: lineScroll,
-                                  scrollDirection: Axis.horizontal,
-                                  padding: const EdgeInsets.only(bottom: 8),
-                                  child: Row(
-                                    children: [
-                                      for (final flag in flags)
-                                        Padding(
-                                          padding: const EdgeInsets.only(
-                                            right: 8,
-                                          ),
-                                          child: _lineChip(
-                                            ctx,
-                                            label: flag.isEmpty ? '默认线路' : flag,
-                                            selected: flag == sheetFlag,
-                                            onTap: () {
-                                              if (flag == sheetFlag) return;
-                                              setSheet(() => sheetFlag = flag);
-                                            },
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (flags.length > 1) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text('线路', style: theme.textTheme.bodySmall),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ScrollConfiguration(
+                          behavior: const MouseDragScrollBehavior(),
+                          child: Scrollbar(
+                            controller: lineScroll,
+                            thumbVisibility: true,
+                            interactive: true,
+                            scrollbarOrientation: ScrollbarOrientation.bottom,
+                            child: SingleChildScrollView(
+                              controller: lineScroll,
+                              scrollDirection: Axis.horizontal,
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Row(
+                                children: [
+                                  for (final flag in flags)
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 8),
+                                      child: _lineChip(
+                                        ctx,
+                                        label: flag.isEmpty ? '默认线路' : flag,
+                                        selected: flag == sheetFlag,
+                                        onTap: () {
+                                          if (flag == sheetFlag) return;
+                                          setSheet(() => sheetFlag = flag);
+                                        },
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
                           ),
-                        ],
+                        ),
                       ),
                     ],
-                    const SizedBox(height: 12),
-                    Text(
-                      '${sheetFlag.isEmpty ? '默认线路' : sheetFlag} · '
-                      '共 ${episodes.length} 集',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 14),
-                    Flexible(
-                      child: GridView.builder(
-                        shrinkWrap: true,
-                        gridDelegate:
-                            const SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 120,
-                              mainAxisExtent: 44,
-                              crossAxisSpacing: 8,
-                              mainAxisSpacing: 8,
-                            ),
-                        itemCount: episodes.length,
-                        itemBuilder: (_, index) {
-                          final active = index == activeIndex;
-                          return InkWell(
-                            borderRadius: BorderRadius.circular(10),
-                            onTap: () {
-                              Navigator.of(ctx).pop();
-                              if (sheetFlag == _flag) {
-                                if (index != _index) _switchTo(index);
-                              } else {
-                                _switchLine(sheetFlag, index);
-                              }
-                            },
-                            child: Container(
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: active
-                                    ? theme.colorScheme.primary.withValues(
-                                        alpha: 0.2,
-                                      )
-                                    : theme.colorScheme.surfaceContainerHighest
-                                          .withValues(alpha: 0.45),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: active
-                                      ? theme.colorScheme.primary
-                                      : Colors.transparent,
-                                ),
-                              ),
-                              child: HoverMarqueeText(
-                                episodes[index].name,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: active
-                                      ? FontWeight.w800
-                                      : FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Text(
+                  '${sheetFlag.isEmpty ? '默认线路' : sheetFlag} · '
+                  '共 ${episodes.length} 集',
+                  style: theme.textTheme.bodySmall,
                 ),
-              ),
+                const SizedBox(height: 14),
+                Flexible(
+                  child: GridView.builder(
+                    shrinkWrap: true,
+                    gridDelegate:
+                        const SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: 120,
+                          mainAxisExtent: 44,
+                          crossAxisSpacing: 8,
+                          mainAxisSpacing: 8,
+                        ),
+                    itemCount: episodes.length,
+                    itemBuilder: (_, index) {
+                      final active = index == activeIndex;
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          if (sheetFlag == _flag) {
+                            if (index != _index) _switchTo(index);
+                          } else {
+                            _switchLine(sheetFlag, index);
+                          }
+                        },
+                        child: Container(
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: active
+                                ? theme.colorScheme.primary.withValues(
+                                    alpha: 0.2,
+                                  )
+                                : theme.colorScheme.surfaceContainerHighest
+                                      .withValues(alpha: 0.45),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: active
+                                  ? theme.colorScheme.primary
+                                  : Colors.transparent,
+                            ),
+                          ),
+                          child: HoverMarqueeText(
+                            episodes[index].name,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: active
+                                  ? FontWeight.w800
+                                  : FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
             );
           },
         );
@@ -4340,6 +4566,89 @@ class _PlayerPageState extends State<PlayerPage>
           style: TextStyle(
             fontSize: 12,
             fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 底栏的「图标 + 文字」动作：支持长按，遥控器聚焦时画令牌焦点环。
+///
+/// [compact] 为真时只画图标：窄窗口 / 分屏下把横向空间让出来，
+/// 否则这一排固定宽度按钮会把窗口最小宽度顶到 900+，用户就没法分屏。
+/// 悬停仍有 tooltip（多数由调用方的 Tooltip 包裹），功能不丢。
+class _PlayerBarAction extends StatefulWidget {
+  const _PlayerBarAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.onLongPress,
+    this.active = false,
+    this.compact = false,
+    this.focusNode,
+    this.autofocus = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final bool active;
+  final bool compact;
+  final FocusNode? focusNode;
+  final bool autofocus;
+
+  @override
+  State<_PlayerBarAction> createState() => _PlayerBarActionState();
+}
+
+class _PlayerBarActionState extends State<_PlayerBarAction> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = widget.active ? Colors.white : Colors.white70;
+    final accent = Theme.of(context).colorScheme.primary;
+    return AnimatedContainer(
+      duration: ImmersiveTokens.focusDuration,
+      curve: ImmersiveTokens.focusCurve,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
+        border: Border.all(
+          color: _focused
+              ? ImmersiveTokens.focusRing(accent)
+              : Colors.transparent,
+          width: ImmersiveTokens.ringWidth,
+        ),
+        boxShadow: _focused ? ImmersiveTokens.focusShadow(accent) : null,
+      ),
+      child: InkWell(
+        focusNode: widget.focusNode,
+        autofocus: widget.autofocus,
+        onFocusChange: (value) {
+          if (mounted) setState(() => _focused = value);
+        },
+        borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
+        onTap: widget.onTap,
+        onLongPress: widget.onLongPress,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: widget.compact ? 6 : 8,
+            vertical: 8,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(widget.icon, color: color, size: 18),
+              if (!widget.compact) ...[
+                const SizedBox(width: 4),
+                Text(
+                  widget.label,
+                  style: TextStyle(color: color, fontSize: 12),
+                ),
+              ],
+            ],
           ),
         ),
       ),
@@ -4398,6 +4707,7 @@ class _BufferedBarPainter extends CustomPainter {
     required this.played,
     required this.buffered,
     required this.inset,
+    this.thickness = 3,
   });
 
   /// 已播放比例（0–1）。
@@ -4409,6 +4719,9 @@ class _BufferedBarPainter extends CustomPainter {
   /// 轨道两端的缩进（= SliderTheme.overlayShape 的半径）。
   final double inset;
 
+  /// 缓冲条粗细：与 Slider 轨道保持一致，否则加粗轨道后缓冲条会被盖住。
+  final double thickness;
+
   @override
   void paint(Canvas canvas, Size size) {
     final track = size.width - inset * 2;
@@ -4416,7 +4729,8 @@ class _BufferedBarPainter extends CustomPainter {
     final left = inset + track * played;
     final right = inset + track * buffered;
     final centerY = size.height / 2;
-    final rect = Rect.fromLTRB(left, centerY - 1.5, right, centerY + 1.5);
+    final half = thickness / 2;
+    final rect = Rect.fromLTRB(left, centerY - half, right, centerY + half);
     canvas.drawRRect(
       RRect.fromRectAndRadius(rect, const Radius.circular(2)),
       Paint()..color = Colors.white.withValues(alpha: 0.45),
@@ -4427,5 +4741,6 @@ class _BufferedBarPainter extends CustomPainter {
   bool shouldRepaint(covariant _BufferedBarPainter oldDelegate) =>
       oldDelegate.played != played ||
       oldDelegate.buffered != buffered ||
-      oldDelegate.inset != inset;
+      oldDelegate.inset != inset ||
+      oldDelegate.thickness != thickness;
 }

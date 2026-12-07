@@ -9,6 +9,7 @@ import 'package:fvp/fvp.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../app.dart';
+import '../../core/app_variant.dart';
 import '../../core/logging/app_log.dart';
 import '../../core/logging/log_redact.dart';
 import '../../core/net/proxy_runtime.dart';
@@ -31,6 +32,8 @@ import '../widgets/player_overlay_settings.dart';
 import '../widgets/volume_hud.dart';
 import '../widgets/player_key_help.dart';
 import '../widgets/volume_sheet.dart';
+import 'player/live_player_key_map.dart';
+import 'player/player_sheet.dart';
 
 class LivePlayerPage extends StatefulWidget {
   const LivePlayerPage({
@@ -87,6 +90,17 @@ class _LivePlayerPageState extends State<LivePlayerPage>
 
   /// 沉浸观影下窗口本来就全屏，离开直播播放器时不要退掉外层全屏。
   bool _immersiveMode = false;
+
+  /// 是否按标准 TV 遥控器语义解释按键：OK = 频道面板、菜单键 = 聚合面板、
+  /// 上下键 = 换台。普通版保持桌面键盘语义，行为完全不变。
+  bool get _tvSemantics => kMisaTv || _immersiveMode;
+
+  /// 播放器根焦点：按键唯一入口 [_onKey] 挂在它上面。
+  final FocusNode _rootFocus = FocusNode(debugLabel: 'live-root');
+
+  /// 控制栏哨兵：用 `hasFocus` 判断焦点是否落在顶栏 / 底栏里。
+  final FocusNode _chromeFocus = FocusNode(debugLabel: 'live-chrome');
+
   bool _alwaysOnTop = false;
   bool _pinnedBeforeMini = false;
   bool _sleepHeld = false;
@@ -154,6 +168,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   @override
   void initState() {
     super.initState();
+    _chromeFocus.addListener(_onChromeFocusChanged);
     _fsAnim = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 260),
@@ -553,7 +568,10 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     setState(() => _controls = true);
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted && _playing) setState(() => _controls = false);
+      if (mounted && _playing) {
+        setState(() => _controls = false);
+        _releaseChromeFocus();
+      }
     });
   }
 
@@ -925,55 +943,118 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     }
     if (_controls) {
       setState(() => _controls = false);
+      _releaseChromeFocus();
     } else {
       _showControls();
     }
   }
 
+  /// 直播按键入口：面板优先 → 控制栏焦点优先 → 根焦点。
+  ///
+  /// 映射抽在 `player/live_player_key_map.dart`，桌面语义逐条复刻旧行为并有单测。
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    final key = event.logicalKey;
-    final digit = _digitKeys[key];
-    if (digit != null) {
-      _typeChannelDigit(digit);
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowUp) {
-      unawaited(_setVolume(_volume + 0.05, persist: true));
-      _flashVolumeHud();
-      _showControls();
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowDown) {
-      unawaited(_setVolume(_volume - 0.05, persist: true));
-      _flashVolumeHud();
-      _showControls();
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.keyM) {
-      _toggleMute();
-      _flashVolumeHud();
-      _showControls();
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.enter ||
-        key == LogicalKeyboardKey.numpadEnter) {
-      unawaited(_toggleFullscreen());
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.escape) {
-      if (_fullscreen) {
+    final layer = playerSheetDepth.value > 0
+        ? LiveKeyLayer.panel
+        : (_controls && _chromeFocus.hasFocus
+              ? LiveKeyLayer.chrome
+              : LiveKeyLayer.root);
+    final action = liveKeyActionOf(
+      event.logicalKey,
+      tvSemantics: _tvSemantics,
+      layer: layer,
+    );
+    switch (action) {
+      case LiveKeyAction.none:
+        return KeyEventResult.ignored;
+      case LiveKeyAction.closePanel:
+        Navigator.of(context).maybePop();
+        return KeyEventResult.handled;
+      case LiveKeyAction.digit:
+        // 数字键换台逻辑原样保留：连续输入、停手 1.2 秒后提交。
+        final digit = _digitKeys[event.logicalKey];
+        if (digit == null) return KeyEventResult.ignored;
+        _typeChannelDigit(digit);
+        return KeyEventResult.handled;
+      case LiveKeyAction.openChannels:
+        unawaited(_showChannelPicker());
+        return KeyEventResult.handled;
+      case LiveKeyAction.openMenu:
+        unawaited(_showLiveMenu());
+        return KeyEventResult.handled;
+      case LiveKeyAction.channelUp:
+        _stepChannel(-1);
+        return KeyEventResult.handled;
+      case LiveKeyAction.channelDown:
+        _stepChannel(1);
+        return KeyEventResult.handled;
+      case LiveKeyAction.volumeUp:
+        unawaited(_setVolume(_volume + 0.05, persist: true));
+        _flashVolumeHud();
+        _showControls();
+        return KeyEventResult.handled;
+      case LiveKeyAction.volumeDown:
+        unawaited(_setVolume(_volume - 0.05, persist: true));
+        _flashVolumeHud();
+        _showControls();
+        return KeyEventResult.handled;
+      case LiveKeyAction.toggleMute:
+        _toggleMute();
+        _flashVolumeHud();
+        _showControls();
+        return KeyEventResult.handled;
+      case LiveKeyAction.toggleFullscreen:
         unawaited(_toggleFullscreen());
-      } else {
-        _requestExit();
-      }
-      return KeyEventResult.handled;
+        return KeyEventResult.handled;
+      case LiveKeyAction.back:
+        if (_fullscreen) {
+          unawaited(_toggleFullscreen());
+        } else {
+          _requestExit();
+        }
+        return KeyEventResult.handled;
+      case LiveKeyAction.showHelp:
+        unawaited(showPlayerKeyHelp(context, live: true, tv: _tvSemantics));
+        return KeyEventResult.handled;
+      case LiveKeyAction.togglePlay:
+        _togglePlay();
+        return KeyEventResult.handled;
+      case LiveKeyAction.stop:
+        _controller?.pause();
+        _syncSleepInhibitor();
+        _showControls();
+        return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.keyH || key == LogicalKeyboardKey.f1) {
-      unawaited(showPlayerKeyHelp(context, live: true));
-      return KeyEventResult.handled;
+  }
+
+  /// 遥控器上 / 下：在当前分组里切到上一台 / 下一台（到头不循环）。
+  void _stepChannel(int delta) {
+    final channels = _channelsOfCurrentGroup();
+    if (channels.isEmpty) return;
+    final current = channels.indexWhere(
+      (c) =>
+          c.name == _channel.name &&
+          c.urls.join('|') == _channel.urls.join('|'),
+    );
+    if (current < 0) return;
+    final next = current + delta;
+    if (next < 0 || next >= channels.length) return;
+    _switchChannel(channels[next]);
+  }
+
+  /// 焦点进入控制栏时不让它自动收起，离开后重新开始倒计时。
+  void _onChromeFocusChanged() {
+    if (!mounted) return;
+    if (_chromeFocus.hasFocus) {
+      _hideTimer?.cancel();
+      return;
     }
-    return KeyEventResult.ignored;
+    _showControls();
+  }
+
+  /// 收起控制栏时焦点一并回到根节点，否则方向键会打在看不见的按钮上。
+  void _releaseChromeFocus() {
+    if (_chromeFocus.hasFocus) _rootFocus.requestFocus();
   }
 
   /// 数字键换台：连续输入时暂不切换，停手 1.2 秒后按当前分组的频道号定位。
@@ -1030,6 +1111,9 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     _volumeHudTimer?.cancel();
     _channelInputTimer?.cancel();
     _fsAnim.dispose();
+    _chromeFocus.removeListener(_onChromeFocusChanged);
+    _rootFocus.dispose();
+    _chromeFocus.dispose();
     if (_sleepHeld) {
       _sleepHeld = false;
       SleepInhibitor.releaseAll();
@@ -1132,6 +1216,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
             _onWheelVolume(event.scrollDelta.dy);
           },
           child: Focus(
+            focusNode: _rootFocus,
             autofocus: true,
             onKeyEvent: _onKey,
             child: MouseRegion(
@@ -1204,230 +1289,240 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                       duration: const Duration(milliseconds: 200),
                       child: IgnorePointer(
                         ignoring: !_controls,
-                        child: Stack(
-                          children: [
-                            Positioned(
-                              left: 0,
-                              right: 0,
-                              top: 0,
-                              child: Container(
-                                padding: EdgeInsets.fromLTRB(
-                                  8,
-                                  MediaQuery.paddingOf(context).top + 8,
-                                  12,
-                                  24,
-                                ),
-                                decoration: const BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topCenter,
-                                    end: Alignment.bottomCenter,
-                                    colors: [
-                                      Color(0xCC000000),
-                                      Colors.transparent,
-                                    ],
+                        // 哨兵：只用来判断焦点是否落在控制栏子树里（方向键据此
+                        // 交回焦点遍历），自己不参与焦点遍历。
+                        child: Focus(
+                          focusNode: _chromeFocus,
+                          canRequestFocus: false,
+                          skipTraversal: true,
+                          child: Stack(
+                            children: [
+                              Positioned(
+                                left: 0,
+                                right: 0,
+                                top: 0,
+                                child: Container(
+                                  padding: EdgeInsets.fromLTRB(
+                                    8,
+                                    MediaQuery.paddingOf(context).top + 8,
+                                    12,
+                                    24,
+                                  ),
+                                  decoration: const BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [
+                                        Color(0xCC000000),
+                                        Colors.transparent,
+                                      ],
+                                    ),
+                                  ),
+                                  // 直播页没有自绘标题栏，顶栏这一行同时作为窗口拖拽区。
+                                  child: windowDragArea(
+                                    Row(
+                                      children: [
+                                        IconButton(
+                                          onPressed: _requestExit,
+                                          icon: const Icon(
+                                            Icons.arrow_back_rounded,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              HoverMarqueeText(
+                                                _channel.name,
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                              HoverMarqueeText(
+                                                '${_line.name} · ${widget.bean.displayName}',
+                                                style: const TextStyle(
+                                                  color: Colors.white70,
+                                                  fontSize: 12,
+                                                ),
+                                              ),
+                                              if (_epg?.current != null)
+                                                HoverMarqueeText(
+                                                  '正在播 ${_epg!.current!.range} '
+                                                  '${_epg!.current!.title}',
+                                                  style: const TextStyle(
+                                                    color: Colors.white54,
+                                                    fontSize: 11,
+                                                  ),
+                                                ),
+                                              if (_epg?.next != null)
+                                                HoverMarqueeText(
+                                                  '下一档 ${_epg!.next!.start} ${_epg!.next!.title}',
+                                                  style: const TextStyle(
+                                                    color: Colors.white38,
+                                                    fontSize: 11,
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                        if (_isDesktop)
+                                          IconButton(
+                                            tooltip: _alwaysOnTop
+                                                ? '取消窗口置顶'
+                                                : '窗口置顶（仅本次播放）',
+                                            onPressed: _toggleAlwaysOnTop,
+                                            icon: Icon(
+                                              _alwaysOnTop
+                                                  ? Icons.push_pin_rounded
+                                                  : Icons.push_pin_outlined,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        if (_isDesktop)
+                                          IconButton(
+                                            tooltip: _mini
+                                                ? '退出小窗'
+                                                : '小窗播放（始终置顶）',
+                                            onPressed: _toggleMini,
+                                            icon: Icon(
+                                              _mini
+                                                  ? Icons
+                                                        .picture_in_picture_alt_rounded
+                                                  : Icons
+                                                        .picture_in_picture_alt_outlined,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        if (_lines.length > 1)
+                                          TextButton.icon(
+                                            onPressed: _showLines,
+                                            icon: const Icon(
+                                              Icons.list_rounded,
+                                              color: Colors.white,
+                                            ),
+                                            label: Text(
+                                              '${_lines.length} 条线路',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                              ),
+                                            ),
+                                          ),
+                                        if (hasCustomWindowChrome)
+                                          IconButton(
+                                            tooltip: '退出软件',
+                                            onPressed: closeAppWindow,
+                                            icon: const Icon(
+                                              Icons.power_settings_new_rounded,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    enabled: !_fullscreen,
                                   ),
                                 ),
-                                // 直播页没有自绘标题栏，顶栏这一行同时作为窗口拖拽区。
-                                child: windowDragArea(
-                                  Row(
+                              ),
+                              Positioned(
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                child: Container(
+                                  padding: EdgeInsets.fromLTRB(
+                                    14,
+                                    30,
+                                    14,
+                                    MediaQuery.paddingOf(context).bottom + 12,
+                                  ),
+                                  decoration: const BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.bottomCenter,
+                                      end: Alignment.topCenter,
+                                      colors: [
+                                        Color(0xDD000000),
+                                        Colors.transparent,
+                                      ],
+                                    ),
+                                  ),
+                                  child: Row(
                                     children: [
                                       IconButton(
-                                        onPressed: _requestExit,
-                                        icon: const Icon(
-                                          Icons.arrow_back_rounded,
+                                        onPressed: _togglePlay,
+                                        icon: Icon(
+                                          _playing
+                                              ? Icons.pause_rounded
+                                              : Icons.play_arrow_rounded,
                                           color: Colors.white,
                                         ),
                                       ),
+                                      IconButton(
+                                        tooltip:
+                                            '音量 ${(_volume * 100).round()}%',
+                                        onPressed: _showVolume,
+                                        icon: Icon(
+                                          _volumeIcon,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      if (widget.groups.isNotEmpty)
+                                        TextButton.icon(
+                                          onPressed: _showChannelPicker,
+                                          icon: const Icon(
+                                            Icons.grid_view_rounded,
+                                            color: Colors.white,
+                                            size: 19,
+                                          ),
+                                          label: const Text(
+                                            '换台',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ),
                                       Expanded(
-                                        child: Column(
+                                        child: Wrap(
+                                          alignment: WrapAlignment.end,
                                           crossAxisAlignment:
-                                              CrossAxisAlignment.start,
+                                              WrapCrossAlignment.center,
+                                          spacing: 2,
                                           children: [
-                                            HoverMarqueeText(
-                                              _channel.name,
-                                              style: const TextStyle(
+                                            _barAction(
+                                              icon: Icons.analytics_outlined,
+                                              label: '详情',
+                                              active: _detailsVisible,
+                                              onTap: _toggleDetails,
+                                              onLongPress: _showDetailsSettings,
+                                            ),
+                                            IconButton(
+                                              tooltip: '刷新',
+                                              onPressed: () => _open(_line),
+                                              icon: const Icon(
+                                                Icons.refresh_rounded,
                                                 color: Colors.white,
-                                                fontWeight: FontWeight.w700,
                                               ),
                                             ),
-                                            HoverMarqueeText(
-                                              '${_line.name} · ${widget.bean.displayName}',
-                                              style: const TextStyle(
-                                                color: Colors.white70,
-                                                fontSize: 12,
+                                            IconButton(
+                                              tooltip: '全屏（Enter）',
+                                              onPressed: _toggleFullscreen,
+                                              icon: Icon(
+                                                _fullscreen
+                                                    ? Icons
+                                                          .fullscreen_exit_rounded
+                                                    : Icons.fullscreen_rounded,
+                                                color: Colors.white,
                                               ),
                                             ),
-                                            if (_epg?.current != null)
-                                              HoverMarqueeText(
-                                                '正在播 ${_epg!.current!.range} '
-                                                '${_epg!.current!.title}',
-                                                style: const TextStyle(
-                                                  color: Colors.white54,
-                                                  fontSize: 11,
-                                                ),
-                                              ),
-                                            if (_epg?.next != null)
-                                              HoverMarqueeText(
-                                                '下一档 ${_epg!.next!.start} ${_epg!.next!.title}',
-                                                style: const TextStyle(
-                                                  color: Colors.white38,
-                                                  fontSize: 11,
-                                                ),
-                                              ),
                                           ],
                                         ),
                                       ),
-                                      if (_isDesktop)
-                                        IconButton(
-                                          tooltip: _alwaysOnTop
-                                              ? '取消窗口置顶'
-                                              : '窗口置顶（仅本次播放）',
-                                          onPressed: _toggleAlwaysOnTop,
-                                          icon: Icon(
-                                            _alwaysOnTop
-                                                ? Icons.push_pin_rounded
-                                                : Icons.push_pin_outlined,
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                      if (_isDesktop)
-                                        IconButton(
-                                          tooltip: _mini
-                                              ? '退出小窗'
-                                              : '小窗播放（始终置顶）',
-                                          onPressed: _toggleMini,
-                                          icon: Icon(
-                                            _mini
-                                                ? Icons
-                                                      .picture_in_picture_alt_rounded
-                                                : Icons
-                                                      .picture_in_picture_alt_outlined,
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                      if (_lines.length > 1)
-                                        TextButton.icon(
-                                          onPressed: _showLines,
-                                          icon: const Icon(
-                                            Icons.list_rounded,
-                                            color: Colors.white,
-                                          ),
-                                          label: Text(
-                                            '${_lines.length} 条线路',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                            ),
-                                          ),
-                                        ),
-                                      if (hasCustomWindowChrome)
-                                        IconButton(
-                                          tooltip: '退出软件',
-                                          onPressed: closeAppWindow,
-                                          icon: const Icon(
-                                            Icons.power_settings_new_rounded,
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                  enabled: !_fullscreen,
-                                ),
-                              ),
-                            ),
-                            Positioned(
-                              left: 0,
-                              right: 0,
-                              bottom: 0,
-                              child: Container(
-                                padding: EdgeInsets.fromLTRB(
-                                  14,
-                                  30,
-                                  14,
-                                  MediaQuery.paddingOf(context).bottom + 12,
-                                ),
-                                decoration: const BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.bottomCenter,
-                                    end: Alignment.topCenter,
-                                    colors: [
-                                      Color(0xDD000000),
-                                      Colors.transparent,
                                     ],
                                   ),
                                 ),
-                                child: Row(
-                                  children: [
-                                    IconButton(
-                                      onPressed: _togglePlay,
-                                      icon: Icon(
-                                        _playing
-                                            ? Icons.pause_rounded
-                                            : Icons.play_arrow_rounded,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      tooltip: '音量 ${(_volume * 100).round()}%',
-                                      onPressed: _showVolume,
-                                      icon: Icon(
-                                        _volumeIcon,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                    if (widget.groups.isNotEmpty)
-                                      TextButton.icon(
-                                        onPressed: _showChannelPicker,
-                                        icon: const Icon(
-                                          Icons.grid_view_rounded,
-                                          color: Colors.white,
-                                          size: 19,
-                                        ),
-                                        label: const Text(
-                                          '换台',
-                                          style: TextStyle(color: Colors.white),
-                                        ),
-                                      ),
-                                    Expanded(
-                                      child: Wrap(
-                                        alignment: WrapAlignment.end,
-                                        crossAxisAlignment:
-                                            WrapCrossAlignment.center,
-                                        spacing: 2,
-                                        children: [
-                                          _barAction(
-                                            icon: Icons.analytics_outlined,
-                                            label: '详情',
-                                            active: _detailsVisible,
-                                            onTap: _toggleDetails,
-                                            onLongPress: _showDetailsSettings,
-                                          ),
-                                          IconButton(
-                                            tooltip: '刷新',
-                                            onPressed: () => _open(_line),
-                                            icon: const Icon(
-                                              Icons.refresh_rounded,
-                                              color: Colors.white,
-                                            ),
-                                          ),
-                                          IconButton(
-                                            tooltip: '全屏（Enter）',
-                                            onPressed: _toggleFullscreen,
-                                            icon: Icon(
-                                              _fullscreen
-                                                  ? Icons
-                                                        .fullscreen_exit_rounded
-                                                  : Icons.fullscreen_rounded,
-                                              color: Colors.white,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -1504,16 +1599,15 @@ class _LivePlayerPageState extends State<LivePlayerPage>
 
   Future<void> _showChannelPicker() async {
     if (widget.groups.isEmpty) return;
-    final picked =
-        await showModalBottomSheet<({LiveChannel channel, String group})>(
-          context: context,
-          isScrollControlled: true,
-          builder: (ctx) => _ChannelPickerSheet(
-            groups: widget.groups,
-            current: _channel,
-            initialGroup: _groupName.isEmpty ? _groupOf(_channel) : _groupName,
-          ),
-        );
+    final picked = await showPlayerSheet<({LiveChannel channel, String group})>(
+      context,
+      title: '换台',
+      builder: (ctx) => _ChannelPickerSheet(
+        groups: widget.groups,
+        current: _channel,
+        initialGroup: _groupName.isEmpty ? _groupOf(_channel) : _groupName,
+      ),
+    );
     if (picked == null || !mounted) return;
     _groupName = picked.group;
     final same =
@@ -1521,6 +1615,50 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         picked.channel.urls.join('|') == _channel.urls.join('|');
     if (same) return;
     _switchChannel(picked.channel);
+  }
+
+  /// 聚合面板：遥控器菜单键的入口。
+  Future<void> _showLiveMenu() {
+    return showPlayerMenuSheet(
+      context,
+      entries: [
+        PlayerMenuEntry(
+          icon: Icons.grid_view_rounded,
+          title: '频道',
+          subtitle: _channel.name,
+          enabled: widget.groups.isNotEmpty,
+          onTap: _showChannelPicker,
+        ),
+        PlayerMenuEntry(
+          icon: Icons.list_rounded,
+          title: '线路',
+          subtitle: _line.name,
+          enabled: _lines.length > 1,
+          onTap: _showLines,
+        ),
+        PlayerMenuEntry(
+          icon: _volumeIcon,
+          title: '音量',
+          subtitle: '${(_volume * 100).round()}%',
+          onTap: _showVolume,
+        ),
+        PlayerMenuEntry(
+          icon: _volume > 0.001
+              ? Icons.volume_off_rounded
+              : Icons.volume_up_rounded,
+          title: _volume > 0.001 ? '静音' : '取消静音',
+          onTap: () {
+            _toggleMute();
+            _flashVolumeHud();
+          },
+        ),
+        PlayerMenuEntry(
+          icon: Icons.help_outline_rounded,
+          title: '按键提示',
+          onTap: () => showPlayerKeyHelp(context, live: true, tv: _tvSemantics),
+        ),
+      ],
+    );
   }
 
   void _switchChannel(LiveChannel channel) {
@@ -1536,33 +1674,30 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   }
 
   Future<void> _showLines() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('选择线路', style: Theme.of(ctx).textTheme.titleLarge),
-              const SizedBox(height: 12),
-              for (final line in _lines)
-                ListTile(
-                  leading: Icon(
-                    line.url == _line.url
-                        ? Icons.check_circle_rounded
-                        : Icons.play_circle_outline_rounded,
-                  ),
-                  title: Text(line.name),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    if (line.url != _line.url) _open(line);
-                  },
-                ),
-            ],
-          ),
-        ),
+    await showPlayerSheet<void>(
+      context,
+      title: '选择线路',
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final line in _lines)
+            PlayerSheetTile(
+              leading: Icon(
+                line.url == _line.url
+                    ? Icons.check_circle_rounded
+                    : Icons.play_circle_outline_rounded,
+                color: line.url == _line.url
+                    ? Theme.of(ctx).colorScheme.primary
+                    : null,
+              ),
+              title: line.name,
+              onTap: () {
+                Navigator.of(ctx).pop();
+                if (line.url != _line.url) _open(line);
+              },
+            ),
+        ],
       ),
     );
   }
@@ -1791,191 +1926,182 @@ class _ChannelPickerSheetState extends State<_ChannelPickerSheet> {
     final groups = widget.groups;
     final group = groups[_groupIndex];
     final total = groups.fold<int>(0, (sum, g) => sum + g.channels.length);
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-        child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * 0.66,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Text('换台', style: theme.textTheme.titleLarge),
-                  const Spacer(),
-                  Text(
-                    '${groups.length} 个分组 · $total 个台',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Expanded(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SizedBox(
-                      width: 150,
-                      child: ListView.separated(
-                        controller: _groupScroll,
-                        itemCount: groups.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 6),
-                        itemBuilder: (_, index) {
-                          final item = groups[index];
-                          final active = index == _groupIndex;
-                          return InkWell(
-                            borderRadius: BorderRadius.circular(10),
-                            onTap: () {
-                              if (index == _groupIndex) return;
-                              setState(() => _groupIndex = index);
-                              _afterGroupChanged();
-                            },
-                            onHover: (hovering) => setState(() {
-                              if (hovering) {
-                                _hoveredGroupIndex = index;
-                              } else if (_hoveredGroupIndex == index) {
-                                _hoveredGroupIndex = null;
-                              }
-                            }),
-                            child: Container(
-                              // 只在第一行挂量尺寸用的 key。GlobalKey 不能跟着
-                              // active 行迁移，否则会重复 key / 元素重挂。
-                              key: index == 0 ? _firstGroupKey : null,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 10,
-                              ),
-                              decoration: BoxDecoration(
-                                color: active
-                                    ? theme.colorScheme.primary.withValues(
-                                        alpha: 0.16,
-                                      )
-                                    : theme.colorScheme.surfaceContainerHighest
-                                          .withValues(alpha: 0.4),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: active
-                                      ? theme.colorScheme.primary
-                                      : Colors.transparent,
-                                ),
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: HoverMarqueeText(
-                                      item.group,
-                                      externalHover:
-                                          _hoveredGroupIndex == index,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: active
-                                            ? FontWeight.w800
-                                            : FontWeight.w500,
-                                      ),
-                                    ),
-                                  ),
-                                  Text(
-                                    '${item.channels.length}',
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      color: theme.colorScheme.onSurface
-                                          .withValues(alpha: 0.72),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: GridView.builder(
-                        key: _gridKey,
-                        controller: _channelScroll,
-                        gridDelegate:
-                            const SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: _channelCellMaxWidth,
-                              mainAxisExtent: _channelCellHeight,
-                              crossAxisSpacing: _channelGap,
-                              mainAxisSpacing: _channelGap,
-                            ),
-                        itemCount: group.channels.length,
-                        itemBuilder: (_, index) {
-                          final channel = group.channels[index];
-                          final active = _isCurrent(channel);
-                          return InkWell(
-                            key: active ? _currentChannelKey : null,
-                            borderRadius: BorderRadius.circular(10),
-                            onTap: () => Navigator.of(context)
-                                .pop((channel: channel, group: group.group)),
-                            onHover: (hovering) => setState(() {
-                              final key = _channelKey(channel);
-                              if (hovering) {
-                                _hoveredChannelKey = key;
-                              } else if (_hoveredChannelKey == key) {
-                                _hoveredChannelKey = null;
-                              }
-                            }),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 6,
-                              ),
-                              decoration: BoxDecoration(
-                                color: active
-                                    ? theme.colorScheme.primary.withValues(
-                                        alpha: 0.2,
-                                      )
-                                    : theme.colorScheme.surfaceContainerHighest
-                                          .withValues(alpha: 0.45),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: active
-                                      ? theme.colorScheme.primary
-                                      : Colors.transparent,
-                                ),
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  HoverMarqueeText(
-                                    channel.name,
-                                    externalHover:
-                                        _hoveredChannelKey ==
-                                        _channelKey(channel),
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: active
-                                          ? FontWeight.w800
-                                          : FontWeight.w500,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    '${channel.urls.length} 条线路',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      fontSize: 10.5,
-                                      color: theme.colorScheme.onSurface
-                                          .withValues(alpha: 0.70),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+    // 外框（标题 / 安全区 / 内边距）由 showPlayerSheet 提供，这里只画内容。
+    return SizedBox(
+      height: MediaQuery.sizeOf(context).height * 0.6,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${groups.length} 个分组 · $total 个台',
+            style: theme.textTheme.bodySmall,
           ),
-        ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: 150,
+                  child: ListView.separated(
+                    controller: _groupScroll,
+                    itemCount: groups.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 6),
+                    itemBuilder: (_, index) {
+                      final item = groups[index];
+                      final active = index == _groupIndex;
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () {
+                          if (index == _groupIndex) return;
+                          setState(() => _groupIndex = index);
+                          _afterGroupChanged();
+                        },
+                        onHover: (hovering) => setState(() {
+                          if (hovering) {
+                            _hoveredGroupIndex = index;
+                          } else if (_hoveredGroupIndex == index) {
+                            _hoveredGroupIndex = null;
+                          }
+                        }),
+                        child: Container(
+                          // 只在第一行挂量尺寸用的 key。GlobalKey 不能跟着
+                          // active 行迁移，否则会重复 key / 元素重挂。
+                          key: index == 0 ? _firstGroupKey : null,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: active
+                                ? theme.colorScheme.primary.withValues(
+                                    alpha: 0.16,
+                                  )
+                                : theme.colorScheme.surfaceContainerHighest
+                                      .withValues(alpha: 0.4),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: active
+                                  ? theme.colorScheme.primary
+                                  : Colors.transparent,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: HoverMarqueeText(
+                                  item.group,
+                                  externalHover: _hoveredGroupIndex == index,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: active
+                                        ? FontWeight.w800
+                                        : FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                '${item.channels.length}',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurface.withValues(
+                                    alpha: 0.72,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: GridView.builder(
+                    key: _gridKey,
+                    controller: _channelScroll,
+                    gridDelegate:
+                        const SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: _channelCellMaxWidth,
+                          mainAxisExtent: _channelCellHeight,
+                          crossAxisSpacing: _channelGap,
+                          mainAxisSpacing: _channelGap,
+                        ),
+                    itemCount: group.channels.length,
+                    itemBuilder: (_, index) {
+                      final channel = group.channels[index];
+                      final active = _isCurrent(channel);
+                      return InkWell(
+                        key: active ? _currentChannelKey : null,
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () =>
+                            Navigator.of(context)
+                                .pop((channel: channel, group: group.group)),
+                        onHover: (hovering) => setState(() {
+                          final key = _channelKey(channel);
+                          if (hovering) {
+                            _hoveredChannelKey = key;
+                          } else if (_hoveredChannelKey == key) {
+                            _hoveredChannelKey = null;
+                          }
+                        }),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: active
+                                ? theme.colorScheme.primary.withValues(
+                                    alpha: 0.2,
+                                  )
+                                : theme.colorScheme.surfaceContainerHighest
+                                      .withValues(alpha: 0.45),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: active
+                                  ? theme.colorScheme.primary
+                                  : Colors.transparent,
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              HoverMarqueeText(
+                                channel.name,
+                                externalHover:
+                                    _hoveredChannelKey == _channelKey(channel),
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: active
+                                      ? FontWeight.w800
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${channel.urls.length} 条线路',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontSize: 10.5,
+                                  color: theme.colorScheme.onSurface.withValues(
+                                    alpha: 0.70,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

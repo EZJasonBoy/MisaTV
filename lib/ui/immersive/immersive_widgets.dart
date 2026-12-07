@@ -14,26 +14,40 @@ import '../widgets/mouse_drag_scroll.dart';
 import 'designed_title.dart';
 import 'hero_title_style.dart';
 import 'immersive_metrics.dart';
+import 'immersive_tokens.dart';
 import 'title_tint.dart';
+import 'tv_keys.dart';
 
-/// 沉浸观影统一的大屏主题：强制深色 + 透明 Scaffold 背景。
+/// 沉浸观影统一的大屏主题：强制深色 + 近黑底。
 ThemeData immersiveTheme(BuildContext context) {
   final app = AppScope.of(context);
   final base = AppTheme.build(app.accentColor, Brightness.dark);
   return base.copyWith(
-    scaffoldBackgroundColor: Colors.black,
-    canvasColor: Colors.black,
-    dividerColor: Colors.white.withValues(alpha: 0.10),
+    scaffoldBackgroundColor: ImmersiveTokens.canvas,
+    canvasColor: ImmersiveTokens.canvas,
+    dividerColor: ImmersiveTokens.stroke,
     cardTheme: base.cardTheme.copyWith(
-      color: Colors.white.withValues(alpha: 0.05),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      color: ImmersiveTokens.surface1,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(ImmersiveTokens.radiusCard),
+      ),
     ),
     dialogTheme: base.dialogTheme.copyWith(
-      backgroundColor: const Color(0xFF141A15),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      backgroundColor: ImmersiveTokens.surface1,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(ImmersiveTokens.radiusSheet),
+      ),
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(
+      backgroundColor: ImmersiveTokens.surface1,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(ImmersiveTokens.radiusSheet),
+        ),
+      ),
     ),
     snackBarTheme: base.snackBarTheme.copyWith(
-      backgroundColor: const Color(0xFF20261F),
+      backgroundColor: ImmersiveTokens.surface2,
     ),
   );
 }
@@ -113,30 +127,26 @@ class _ImmersiveFocusableState extends State<ImmersiveFocusable> {
         // 子按钮聚焦时回车应该触发子按钮，而不是整张卡。
         if (!node.hasPrimaryFocus) return KeyEventResult.ignored;
         if (event is! KeyDownEvent) return KeyEventResult.ignored;
-        final key = event.logicalKey;
-        if ((key == LogicalKeyboardKey.arrowLeft ||
-                key == LogicalKeyboardKey.arrowRight) &&
-            widget.onHorizontalStep != null) {
-          final handled = widget.onHorizontalStep!(
-            key == LogicalKeyboardKey.arrowLeft ? -1 : 1,
-          );
-          return handled ? KeyEventResult.handled : KeyEventResult.ignored;
+        // 按键→意图集中映射在 tv_keys.dart；这里保留空格激活，桌面键盘习惯不变。
+        final intent = tvIntentOf(event.logicalKey, tvSemantics: false);
+        switch (intent) {
+          case TvIntent.left:
+          case TvIntent.right:
+            final step = widget.onHorizontalStep;
+            if (step == null) return KeyEventResult.ignored;
+            final handled = step(intent == TvIntent.left ? -1 : 1);
+            return handled ? KeyEventResult.handled : KeyEventResult.ignored;
+          case TvIntent.ok:
+            _activate();
+            return KeyEventResult.handled;
+          case TvIntent.menu:
+            // 遥控器菜单键 / 键盘 C 键：和长按、右键一样打开上下文菜单。
+            if (widget.onLongPress == null) return KeyEventResult.ignored;
+            widget.onLongPress!();
+            return KeyEventResult.handled;
+          default:
+            return KeyEventResult.ignored;
         }
-        if (key == LogicalKeyboardKey.enter ||
-            key == LogicalKeyboardKey.select ||
-            key == LogicalKeyboardKey.gameButtonA ||
-            key == LogicalKeyboardKey.space) {
-          _activate();
-          return KeyEventResult.handled;
-        }
-        // 遥控器菜单键 / 键盘 C 键：和长按、右键一样打开上下文菜单。
-        if (widget.onLongPress != null &&
-            (key == LogicalKeyboardKey.contextMenu ||
-                key == LogicalKeyboardKey.keyC)) {
-          widget.onLongPress!();
-          return KeyEventResult.handled;
-        }
-        return KeyEventResult.ignored;
       },
       child: MouseRegion(
         cursor: widget.mouseCursor,
@@ -612,9 +622,9 @@ class _ImmersiveCardState extends State<ImmersiveCard> {
         if (hasFocus) widget.onFocus?.call();
       },
       builder: (context, active) => AnimatedScale(
-        scale: active ? 1.055 : 1,
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
+        scale: active ? ImmersiveTokens.scaleCard : 1,
+        duration: ImmersiveTokens.focusDuration,
+        curve: ImmersiveTokens.focusCurve,
         child: SizedBox(
           width: widget.width,
           child: Column(
@@ -624,21 +634,19 @@ class _ImmersiveCardState extends State<ImmersiveCard> {
               AnimatedContainer(
                 duration: const Duration(milliseconds: 160),
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(
+                    ImmersiveTokens.radiusCard,
+                  ),
                   border: Border.all(
                     color: active
-                        ? theme.colorScheme.primary
-                        : Colors.white.withValues(alpha: 0.08),
-                    width: active ? 2 : 1,
+                        ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
+                        : ImmersiveTokens.stroke,
+                    width: active ? ImmersiveTokens.ringWidth : 1,
                   ),
                   boxShadow: active
                       ? [
-                          BoxShadow(
-                            color: theme.colorScheme.primary.withValues(
-                              alpha: 0.28,
-                            ),
-                            blurRadius: 26,
-                            offset: const Offset(0, 10),
+                          ...ImmersiveTokens.focusShadow(
+                            theme.colorScheme.primary,
                           ),
                           const BoxShadow(
                             color: Color(0x80000000),
@@ -862,9 +870,9 @@ class ImmersiveWideCard extends StatelessWidget {
         if (focused) onFocus?.call();
       },
       builder: (context, active) => AnimatedScale(
-        scale: active ? 1.045 : 1,
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
+        scale: active ? ImmersiveTokens.scaleCard : 1,
+        duration: ImmersiveTokens.focusDuration,
+        curve: ImmersiveTokens.focusCurve,
         child: SizedBox(
           width: width,
           child: Column(
@@ -873,23 +881,17 @@ class ImmersiveWideCard extends StatelessWidget {
             children: [
               Container(
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(
+                    ImmersiveTokens.radiusWideCard,
+                  ),
                   border: Border.all(
                     color: active
-                        ? theme.colorScheme.primary
-                        : Colors.white.withValues(alpha: 0.09),
-                    width: active ? 2.5 : 1,
+                        ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
+                        : ImmersiveTokens.stroke,
+                    width: active ? ImmersiveTokens.ringWidth : 1,
                   ),
                   boxShadow: active
-                      ? [
-                          BoxShadow(
-                            color: theme.colorScheme.primary.withValues(
-                              alpha: 0.30,
-                            ),
-                            blurRadius: 28,
-                            offset: const Offset(0, 12),
-                          ),
-                        ]
+                      ? ImmersiveTokens.focusShadow(theme.colorScheme.primary)
                       : const [],
                 ),
                 child: ClipRRect(
@@ -1177,10 +1179,11 @@ class _ImmersiveShelfState extends State<ImmersiveShelf> {
               controller: _controller,
               scrollDirection: Axis.horizontal,
               clipBehavior: Clip.none,
-              padding: const EdgeInsets.fromLTRB(5, 10, 5, 14),
+              // 上下留白要容纳焦点放大（1.08）与发光，否则聚焦卡片会贴到相邻货架。
+              padding: const EdgeInsets.fromLTRB(5, 18, 5, 24),
               physics: const BouncingScrollPhysics(),
               itemCount: widget.itemCount,
-              separatorBuilder: (_, _) => const SizedBox(width: 18),
+              separatorBuilder: (_, _) => const SizedBox(width: 16),
               itemBuilder: widget.itemBuilder,
             ),
           ),
@@ -1230,6 +1233,8 @@ class ImmersiveHeroItem {
     this.description = '',
     this.fallback = '',
     this.actionLabel = '查看详情',
+    this.secondaryLabel = '',
+    this.onSecondaryTap,
     this.originalTitle = '',
     this.genres = const [],
     this.countries = const [],
@@ -1242,6 +1247,10 @@ class ImmersiveHeroItem {
   final String fallback;
   final String actionLabel;
   final VoidCallback onTap;
+
+  /// 次按钮：为空时不显示（遥控器可从主按钮右移到它）。
+  final String secondaryLabel;
+  final VoidCallback? onSecondaryTap;
 
   /// 豆瓣原名（日文 / 韩文 / 英文），按地区和类型选字体时使用。
   final String originalTitle;
@@ -1263,6 +1272,8 @@ class ImmersiveHeroItem {
       description: description ?? this.description,
       fallback: fallback,
       actionLabel: actionLabel,
+      secondaryLabel: secondaryLabel,
+      onSecondaryTap: onSecondaryTap,
       originalTitle: originalTitle ?? this.originalTitle,
       genres: genres ?? this.genres,
       countries: countries ?? this.countries,
@@ -1476,7 +1487,10 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
                             gradient: LinearGradient(
                               begin: Alignment.centerLeft,
                               end: Alignment.centerRight,
-                              colors: [Color(0xF20A0D0A), Color(0x000A0D0A)],
+                              colors: [
+                                ImmersiveTokens.heroScrimLeft,
+                                Color(0x00080C09),
+                              ],
                               stops: [0.0, 0.74],
                             ),
                           ),
@@ -1489,7 +1503,7 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
                               colors: [
                                 Color(0x66000000),
                                 Colors.transparent,
-                                Color(0xFF080B08),
+                                ImmersiveTokens.canvas,
                               ],
                               stops: [0, 0.32, 1],
                             ),
@@ -1725,79 +1739,132 @@ class _HeroInfoColumn extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 22),
-        ImmersiveFocusable(
-          focusNode: focusNode,
-          onTap: item.onTap,
-          onFocusChange: onFocusChange,
-          onHorizontalStep: onStep,
-          builder: (context, active) => AnimatedScale(
-            scale: active ? 1.045 : 1,
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-            child: Container(
-              height: 56,
-              padding: const EdgeInsets.only(left: 8, right: 20),
-              decoration: BoxDecoration(
-                color: active
-                    ? theme.colorScheme.primary
-                    : const Color(0xFFF4F6F2),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: active
-                    ? [
-                        BoxShadow(
-                          color: theme.colorScheme.primary.withValues(
-                            alpha: 0.36,
-                          ),
-                          blurRadius: 24,
-                          offset: const Offset(0, 8),
-                        ),
-                      ]
-                    : const [
-                        BoxShadow(
-                          color: Color(0x66000000),
-                          blurRadius: 14,
-                          offset: Offset(0, 6),
-                        ),
-                      ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CircleAvatar(
-                    radius: 20,
-                    backgroundColor: active
-                        ? Colors.white.withValues(alpha: 0.18)
-                        : const Color(0xFF172018),
-                    child: Icon(
-                      Icons.play_arrow_rounded,
-                      size: 26,
-                      color: active
-                          ? theme.colorScheme.onPrimary
-                          : Colors.white,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    item.actionLabel,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: active
-                          ? theme.colorScheme.onPrimary
-                          : const Color(0xFF111710),
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                  const SizedBox(width: 18),
-                  Icon(
-                    Icons.arrow_forward_rounded,
-                    size: 20,
+        Wrap(
+          spacing: 14,
+          runSpacing: 12,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            ImmersiveFocusable(
+              focusNode: focusNode,
+              onTap: item.onTap,
+              onFocusChange: onFocusChange,
+              onHorizontalStep: onStep,
+              builder: (context, active) => AnimatedScale(
+                scale: active ? ImmersiveTokens.scaleButton : 1,
+                duration: ImmersiveTokens.focusDuration,
+                curve: ImmersiveTokens.focusCurve,
+                child: Container(
+                  height: 64,
+                  padding: const EdgeInsets.only(left: 8, right: 20),
+                  decoration: BoxDecoration(
                     color: active
-                        ? theme.colorScheme.onPrimary
-                        : const Color(0xFF111710),
+                        ? theme.colorScheme.primary
+                        : const Color(0xFFF4F6F2),
+                    borderRadius: BorderRadius.circular(
+                      ImmersiveTokens.radiusButton,
+                    ),
+                    boxShadow: active
+                        ? ImmersiveTokens.focusShadow(theme.colorScheme.primary)
+                        : const [
+                            BoxShadow(
+                              color: Color(0x66000000),
+                              blurRadius: 14,
+                              offset: Offset(0, 6),
+                            ),
+                          ],
                   ),
-                ],
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircleAvatar(
+                        radius: 20,
+                        backgroundColor: active
+                            ? Colors.white.withValues(alpha: 0.18)
+                            : const Color(0xFF172018),
+                        child: Icon(
+                          Icons.play_arrow_rounded,
+                          size: 26,
+                          color: active
+                              ? theme.colorScheme.onPrimary
+                              : Colors.white,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        item.actionLabel,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: active
+                              ? theme.colorScheme.onPrimary
+                              : const Color(0xFF111710),
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(width: 18),
+                      Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 20,
+                        color: active
+                            ? theme.colorScheme.onPrimary
+                            : const Color(0xFF111710),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
-          ),
+            if (item.secondaryLabel.isNotEmpty && item.onSecondaryTap != null)
+              ImmersiveFocusable(
+                onTap: item.onSecondaryTap!,
+                builder: (context, active) => AnimatedScale(
+                  scale: active ? ImmersiveTokens.scaleButton : 1,
+                  duration: ImmersiveTokens.focusDuration,
+                  curve: ImmersiveTokens.focusCurve,
+                  child: Container(
+                    height: 64,
+                    padding: const EdgeInsets.symmetric(horizontal: 22),
+                    decoration: BoxDecoration(
+                      color: active
+                          ? theme.colorScheme.primary.withValues(alpha: 0.18)
+                          : Colors.white.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(
+                        ImmersiveTokens.radiusButton,
+                      ),
+                      border: Border.all(
+                        color: active
+                            ? ImmersiveTokens.focusRing(
+                                theme.colorScheme.primary,
+                              )
+                            : ImmersiveTokens.strokeStrong,
+                        width: active ? ImmersiveTokens.ringWidth : 1,
+                      ),
+                      boxShadow: active
+                          ? ImmersiveTokens.focusShadow(
+                              theme.colorScheme.primary,
+                            )
+                          : const [],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.info_outline_rounded,
+                          size: 22,
+                          color: Colors.white.withValues(alpha: 0.92),
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          item.secondaryLabel,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       ],
     );
