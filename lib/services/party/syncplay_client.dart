@@ -19,7 +19,36 @@ class SyncplayException implements Exception {
   String toString() => message;
 }
 
-class SyncplayClient {
+/// 一起看服务依赖的最小传输面。
+///
+/// 抽出接口是为了能脱离真实 socket 做单测（`flutter test` 里 RawSocket 与
+/// 本地假服务器配合不稳定），生产实现只有 [SyncplayClient]。
+abstract class SyncplayTransport {
+  Stream<SyncplayRoomEvent> get roomEvents;
+  Stream<SyncplayRemoteState> get stateEvents;
+  Stream<String> get errors;
+  Stream<SyncplayChatMessage> get chatEvents;
+  Stream<List<String>> get rosterEvents;
+
+  Future<void> connect({required bool enableTls});
+  Future<void> joinRoom({required String room, required String username});
+  Future<void> setFile({
+    required String name,
+    double duration = 0,
+    int size = 0,
+    bool force = false,
+  });
+  Future<void> sendChat(String message);
+  Future<void> requestList();
+  Future<void> publish({
+    required double position,
+    required bool paused,
+    bool force = false,
+  });
+  Future<void> disconnect();
+}
+
+class SyncplayClient implements SyncplayTransport {
   SyncplayClient({required this.host, required this.port});
 
   final String host;
@@ -52,12 +81,17 @@ class SyncplayClient {
   final _chatEvents = StreamController<SyncplayChatMessage>.broadcast();
   final _rosterEvents = StreamController<List<String>>.broadcast();
 
+  @override
   Stream<SyncplayRoomEvent> get roomEvents => _roomEvents.stream;
+  @override
   Stream<SyncplayRemoteState> get stateEvents => _stateEvents.stream;
+  @override
   Stream<String> get errors => _errors.stream;
+  @override
   Stream<SyncplayChatMessage> get chatEvents => _chatEvents.stream;
 
   /// 房间成员列表（来自 `List` 应答；加入 / 离开事件另行补充）。
+  @override
   Stream<List<String>> get rosterEvents => _rosterEvents.stream;
 
   bool get connected => !_closed && _socket != null;
@@ -66,6 +100,7 @@ class SyncplayClient {
   String? get fileName => _fileName;
   double get averageRtt => _avgRtt;
 
+  @override
   Future<void> connect({required bool enableTls}) async {
     if (_closed) throw const SyncplayException('连接已关闭，请重新创建客户端');
     final RawSocket socket;
@@ -100,6 +135,7 @@ class SyncplayClient {
     }
   }
 
+  @override
   Future<void> joinRoom({
     required String room,
     required String username,
@@ -136,6 +172,7 @@ class SyncplayClient {
   ///
   /// [name] 可能承载 PartyMedia 编码后的播放地址：协议没有 URL 字段，
   /// Set.file.name 是唯一会被原样转发给全房间的自由字符串。
+  @override
   Future<void> setFile({
     required String name,
     double duration = 0,
@@ -153,6 +190,7 @@ class SyncplayClient {
   }
 
   /// 发送一条聊天消息。官方服务器 1.5+ 支持；房主 / 成员都可用。
+  @override
   Future<void> sendChat(String message) async {
     final text = message.trim();
     if (text.isEmpty || !connected) return;
@@ -160,11 +198,13 @@ class SyncplayClient {
   }
 
   /// 请求当前房间成员列表（服务器回 `List`）。
+  @override
   Future<void> requestList() async {
     if (!connected) return;
     await _send({'List': null});
   }
 
+  @override
   Future<void> publish({
     required double position,
     required bool paused,
@@ -184,6 +224,7 @@ class SyncplayClient {
     });
   }
 
+  @override
   Future<void> disconnect() async {
     if (_closed) return;
     _closed = true;

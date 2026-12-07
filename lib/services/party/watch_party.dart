@@ -21,16 +21,28 @@ import 'syncplay_endpoint.dart';
 /// **资源不共享**：房间只同步「进度 + 片名」，观众必须自己也有能播的同一部片。
 /// 网盘直链绑定房主的登录态，传过去放不了，UI 上会明确告知。
 class WatchPartyService extends ChangeNotifier {
-  WatchPartyService({required this.deviceName});
+  WatchPartyService({required this.deviceName, this.transportFactory});
 
   final String Function() deviceName;
 
-  SyncplayClient? _client;
+  /// 传输层工厂：生产环境用 [SyncplayClient]，单测可注入假实现。
+  final SyncplayTransport Function(String host, int port)? transportFactory;
+
+  SyncplayTransport? _client;
   StreamSubscription<SyncplayRoomEvent>? _roomSub;
   StreamSubscription<SyncplayRemoteState>? _stateSub;
   StreamSubscription<String>? _errorSub;
   StreamSubscription<SyncplayChatMessage>? _chatSub;
   StreamSubscription<List<String>>? _rosterSub;
+
+  /// 服务层保活定时器与最近一次上报时间。
+  ///
+  /// **必须有**：实测官方服务器会把约 13 秒不上报 `State` 的客户端移出房间
+  /// （连接还在，但房间里已经没有我们了），表现就是「进房后很快自动退出」。
+  /// 播放器在播时每 1.5 秒自己上报，这里让路；没在播（房主只建房没播放、
+  /// 观众进房等房主）时由它顶上。
+  Timer? _heartbeat;
+  DateTime? _lastPublishAt;
 
   bool hosting = false;
   bool joined = false;
@@ -199,7 +211,10 @@ class WatchPartyService extends ChangeNotifier {
     required String room,
     required String nickname,
   }) async {
-    final client = SyncplayClient(host: target.host, port: target.port);
+    final client = (transportFactory ?? _defaultTransport)(
+      target.host,
+      target.port,
+    );
     _client = client;
     _myName = nickname;
     roomCode = room;
@@ -228,13 +243,64 @@ class WatchPartyService extends ChangeNotifier {
       await client.joinRoom(room: room, username: nickname);
     } catch (e) {
       await _cancelSubs();
+      _stopHeartbeat();
       _client = null;
       await client.disconnect();
       throw Exception('连接 Syncplay 服务器失败：$e');
     }
     _members.add(nickname);
     unawaited(client.requestList());
+    _startHeartbeat();
     AppLog.i('party', '已加入 Syncplay 房间 $room @ ${target.label}（$nickname）');
+  }
+
+  void _startHeartbeat() {
+    _heartbeat?.cancel();
+    _lastPublishAt = null;
+    _heartbeat = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(_sendKeepAlive()),
+    );
+  }
+
+  void _stopHeartbeat() {
+    _heartbeat?.cancel();
+    _heartbeat = null;
+    _lastPublishAt = null;
+  }
+
+  /// 保活上报：复述「当前该有的状态」，不带 doSeek。
+  ///
+  /// 房主没有播放器时是「暂停在 0」；房主在播但控制器暂时没回调时按上次
+  /// 上报时间外推，避免把观众反复拽回旧位置。观众还没收到房主状态时发中性
+  /// 状态。房主端只跟随带 doSeek 的观众状态，其他观众只跟随房主，所以这些
+  /// 保活包不会把任何人拽走，纯粹是让服务器知道我们还在房间里。
+  Future<void> _sendKeepAlive() async {
+    final client = _client;
+    if (client == null || !active) return;
+    final last = _lastPublishAt;
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(seconds: 3)) {
+      return;
+    }
+    try {
+      if (hosting) {
+        var position = _lastPosition;
+        if (!_lastPaused && last != null) {
+          position += DateTime.now().difference(last).inMilliseconds / 1000.0;
+        }
+        await client.publish(position: position, paused: _lastPaused);
+      } else {
+        final state = remote;
+        await client.publish(
+          position: state == null ? 0 : remotePositionNow,
+          paused: state?.paused ?? true,
+        );
+      }
+      _lastPublishAt = DateTime.now();
+    } catch (e) {
+      AppLog.w('party', '房间保活上报失败：$e');
+    }
   }
 
   void _onRoomEvent(SyncplayRoomEvent event) {
@@ -280,6 +346,15 @@ class WatchPartyService extends ChangeNotifier {
       case SyncplayRoomEventKind.userLeft:
         if (event.username.isNotEmpty) {
           _members.remove(event.username);
+          if (event.username == myName) {
+            // 服务器把我们自己移出了房间（实测：约 13 秒不上报 State 就会被移出，
+            // TCP 连接还开着，房间里已经没有我们了）。保活正常时不会发生；
+            // 真发生了必须明确退出，别留一个「看起来还在、其实已经死了」的房间。
+            kickedReason = '服务器已把我们移出房间（长时间没有上报播放状态）';
+            _addChat(kickedReason, system: true);
+            unawaited(leave(keepNotice: true));
+            return;
+          }
           _addChat('${event.username} 离开了房间', system: true);
           if (!hosting && event.username == hostName) {
             hostName = '';
@@ -345,7 +420,10 @@ class WatchPartyService extends ChangeNotifier {
     if (command.startsWith(kickPrefix)) {
       final target = command.substring(kickPrefix.length).trim();
       if (target.isEmpty) return;
-      if (!hosting && target == myName) {
+      // 只认房主发来的移出指令：房间是公开的，任何人都能发聊天消息，
+      // 不校验发送者的话，一句「@misa:kick:你的昵称」就能把你踢出去。
+      if (hosting || sender.isEmpty || sender != hostName) return;
+      if (target == myName) {
         kickedReason = '你已被房主移出房间';
         _addChat('你已被房主移出房间', system: true);
         unawaited(leave(keepNotice: true));
@@ -476,6 +554,7 @@ class WatchPartyService extends ChangeNotifier {
       unawaited(client.setFile(name: nextName));
     }
     try {
+      _lastPublishAt = DateTime.now();
       await client.publish(
         position: positionSeconds,
         paused: paused,
@@ -496,6 +575,7 @@ class WatchPartyService extends ChangeNotifier {
     final state = remote;
     if (client == null || state == null || hosting) return;
     try {
+      _lastPublishAt = DateTime.now();
       await client.publish(position: remotePositionNow, paused: state.paused);
     } catch (e) {
       AppLog.w('party', '观众心跳上报失败：$e');
@@ -513,6 +593,7 @@ class WatchPartyService extends ChangeNotifier {
     final client = _client;
     if (client == null || !active || hosting) return;
     try {
+      _lastPublishAt = DateTime.now();
       await client.publish(
         position: positionSeconds,
         paused: paused,
@@ -526,6 +607,7 @@ class WatchPartyService extends ChangeNotifier {
   Future<void> leave({bool keepNotice = false}) async {
     final client = _client;
     _client = null;
+    _stopHeartbeat();
     await _cancelSubs();
     if (client != null) await client.disconnect();
     hosting = false;
@@ -568,6 +650,7 @@ class WatchPartyService extends ChangeNotifier {
   void dispose() {
     final client = _client;
     _client = null;
+    _stopHeartbeat();
     unawaited(() async {
       await _cancelSubs();
       if (client != null) await client.disconnect();
@@ -575,6 +658,10 @@ class WatchPartyService extends ChangeNotifier {
     super.dispose();
   }
 }
+
+/// 默认传输层：真实 socket 连接。
+SyncplayTransport _defaultTransport(String host, int port) =>
+    SyncplayClient(host: host, port: port);
 
 /// 房间聊天 / 系统消息。
 class PartyChatMessage {
