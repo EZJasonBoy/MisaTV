@@ -54,7 +54,36 @@ class MainActivity : FlutterActivity() {
 
     /// 局域网设备发现用的组播锁：安卓 Wi-Fi 省电会过滤广播 / 组播 UDP，
     /// 不持有这个锁时别的设备发来的发现探测经常收不到。
-    private var multicastLock: WifiManager.MulticastLock? = null
+    ///
+    /// 类型只能写 Any? 并用反射调用：compileSdk 36（Flutter 3.47 默认）里
+    /// 已经取不到 newMulticastLock 与 MulticastLock，直接引用会让 CI 的
+    /// Kotlin 编译整体失败。反射在仍提供该 API 的设备上照常工作；取不到时
+    /// 抛异常，由 Dart 侧记一条警告——功能降级，不影响启动。
+    private var multicastLock: Any? = null
+
+    private fun acquireMulticastLock(): Boolean {
+        val wifi = applicationContext
+            .getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val lock = multicastLock ?: wifi.javaClass
+            .getMethod("newMulticastLock", String::class.java)
+            .invoke(wifi, "MisaTVLanDiscovery")
+            .also {
+                it.javaClass
+                    .getMethod("setReferenceCounted", Boolean::class.javaPrimitiveType)
+                    .invoke(it, false)
+            }
+        val held = lock.javaClass.getMethod("isHeld").invoke(lock) as Boolean
+        if (!held) lock.javaClass.getMethod("acquire").invoke(lock)
+        multicastLock = lock
+        return true
+    }
+
+    private fun releaseMulticastLock() {
+        val lock = multicastLock ?: return
+        val held = lock.javaClass.getMethod("isHeld").invoke(lock) as Boolean
+        if (held) lock.javaClass.getMethod("release").invoke(lock)
+        multicastLock = null
+    }
 
     private fun installSpiderThreadCrashGuard() {
         if (spiderGuardInstalled) return
@@ -392,11 +421,10 @@ class MainActivity : FlutterActivity() {
         pendingDirectoryImport = null
         importExecutor.shutdownNow()
         try {
-            multicastLock?.let { if (it.isHeld) it.release() }
+            releaseMulticastLock()
         } catch (_: Throwable) {
             // 释放失败随系统回收。
         }
-        multicastLock = null
         super.onDestroy()
     }
 
@@ -489,14 +517,7 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "acquireMulticastLock" -> {
                         try {
-                            val wifi = applicationContext
-                                .getSystemService(Context.WIFI_SERVICE) as WifiManager
-                            val lock = multicastLock ?: wifi
-                                .newMulticastLock("MisaTVLanDiscovery")
-                                .apply { setReferenceCounted(false) }
-                            if (!lock.isHeld) lock.acquire()
-                            multicastLock = lock
-                            result.success(true)
+                            result.success(acquireMulticastLock())
                         } catch (t: Throwable) {
                             result.error(
                                 "MULTICAST_LOCK_FAILED",
@@ -507,8 +528,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "releaseMulticastLock" -> {
                         try {
-                            multicastLock?.let { if (it.isHeld) it.release() }
-                            multicastLock = null
+                            releaseMulticastLock()
                             result.success(true)
                         } catch (t: Throwable) {
                             result.error(
