@@ -22,7 +22,6 @@ import '../../models/user_data.dart';
 import '../../services/artwork/artwork_service.dart';
 import '../../services/artwork/tmdb_auth.dart';
 import '../../services/backup_data.dart';
-import '../../services/boss_key/boss_key_service.dart';
 import '../../services/bundled_runtime.dart';
 import '../../services/update/update_service.dart';
 import '../../services/danmaku/danmaku_endpoints.dart';
@@ -1368,18 +1367,6 @@ class SettingsPageState extends State<SettingsPage> {
                           subtitle: const Text('退出播放器时保存进度，下次继续'),
                           contentPadding: EdgeInsets.zero,
                         ),
-                        SwitchListTile.adaptive(
-                          value: app.playerSettings.incognito,
-                          onChanged: (v) => app.setPlayerSettings(
-                            app.playerSettings.copyWith(incognito: v),
-                          ),
-                          title: const Text('无痕模式'),
-                          subtitle: const Text(
-                            '所有播放都不写入观看历史、不保存断点进度；'
-                            '播放器内仍可对单次播放临时关闭',
-                          ),
-                          contentPadding: EdgeInsets.zero,
-                        ),
                         ListTile(
                           contentPadding: EdgeInsets.zero,
                           title: const Text('历史保留条数'),
@@ -1892,108 +1879,6 @@ class SettingsPageState extends State<SettingsPage> {
                       ),
                     ),
                   ],
-                  if (!kIsWeb) ...[
-                    const SizedBox(height: 16),
-                    _Section(
-                      title: '性能',
-                      icon: Icons.speed_rounded,
-                      collapsible: true,
-                      initiallyExpanded: false,
-                      trailing: Text(
-                        app.playerSettings.jsWorkerPool ||
-                                app.playerSettings.keepSpiderHosts
-                            ? '已开启'
-                            : '默认',
-                        style: theme.textTheme.labelSmall,
-                      ),
-                      summary: Text(
-                        'JS 并行：${app.playerSettings.jsWorkerPool ? '开' : '关'}'
-                        ' · JVM 保温：${app.playerSettings.keepSpiderHosts ? '开' : '关'}',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onSurface.withValues(
-                            alpha: 0.45,
-                          ),
-                        ),
-                      ),
-                      child: Column(
-                        children: [
-                          SwitchListTile.adaptive(
-                            value: app.playerSettings.jsWorkerPool,
-                            onChanged: (v) => app.setPlayerSettings(
-                              app.playerSettings.copyWith(jsWorkerPool: v),
-                            ),
-                            title: const Text('JS 蜘蛛并行（实验）'),
-                            subtitle: const Text(
-                              '多 JS 源同时搜索 / 浏览时最多使用 3 个 QuickJS 执行器，'
-                              '避免所有请求排在一个 isolate 里；更占内存，默认关闭',
-                            ),
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                          Text(
-                            '开启后每个执行器使用独立的脚本本地存储文件。'
-                            '如果某个 JS 源依赖 local 里的长期状态，切换开关后可能需要重新初始化一次。',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: theme.colorScheme.onSurface.withValues(
-                                alpha: 0.5,
-                              ),
-                              height: 1.5,
-                            ),
-                          ),
-                          const Divider(height: 24),
-                          SwitchListTile.adaptive(
-                            value: app.playerSettings.keepSpiderHosts,
-                            onChanged: (v) => app.setPlayerSettings(
-                              app.playerSettings.copyWith(keepSpiderHosts: v),
-                            ),
-                            title: const Text('常驻 JVM 保温（实验）'),
-                            subtitle: const Text(
-                              '搜索 / 浏览结束后保留 JVM 取数进程 2 分钟，减少再次冷启动；'
-                              '更占内存，默认关闭',
-                            ),
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                          const Divider(height: 24),
-                          _SpiderPoolSizeTile(app: app),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-                if (_pageIndex == _safetyPage) ...[
-                  _Section(
-                    title: '隐私与快捷键',
-                    icon: Icons.keyboard_outlined,
-                    collapsible: true,
-                    initiallyExpanded: false,
-                    trailing: Text(
-                      bossKeyLabel(app.playerSettings.bossKey),
-                      style: theme.textTheme.labelSmall,
-                    ),
-                    summary: Text(
-                      isBossKeySet(app.playerSettings.bossKey)
-                          ? '老板键 ${bossKeyLabel(app.playerSettings.bossKey)}：暂停并收进托盘'
-                          : '老板键未设置：不占用全局热键',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.45,
-                        ),
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _ActionRow(
-                          icon: Icons.keyboard_outlined,
-                          title: '老板键',
-                          subtitle: isBossKeySet(app.playerSettings.bossKey)
-                              ? '${bossKeyLabel(app.playerSettings.bossKey)}'
-                                    ' · 暂停视频并收进托盘；沉浸观影模式下不生效'
-                              : '未设置 · 默认不占用任何全局热键，点此选择组合',
-                          onTap: () => _openBossKeySettings(context, app),
-                        ),
-                      ],
-                    ),
-                  ),
                 ],
                 if (_pageIndex == _accountPage) ...[
                   if (!kIsWeb) const SizedBox(height: 16),
@@ -2274,15 +2159,17 @@ const _allSettingsPages = <(IconData, String)>[
   (Icons.video_library_outlined, '内容与订阅'),
   (Icons.play_circle_outline_rounded, '播放与外观'),
   (Icons.cloud_outlined, '网盘与数据'),
-  (Icons.shield_outlined, '安全与关于'),
+  (Icons.info_outline_rounded, '关于'),
 ];
 
 /// TV 版只留两个分页。
 ///
 /// 砍掉的两页在电视上没有意义：
-///   · 「安全与关于」= R18 过滤密码 + 老板键 —— TV 没人用老板键；
-///   · 「播放与外观」= 主题色 / 字号 / 快捷键 / 性能调参 —— 遥控器上很难操作，
+///   · 「关于」= 版本信息 / 检查更新 —— 遥控器上没人会去核对版本；
+///   · 「播放与外观」= 主题色 / 字号 / 快捷键 —— 遥控器上很难操作，
 ///     而且 TV 的外观基本是固定的深色大屏。
+///
+/// （R18 过滤密码、老板键、无痕模式与性能调参都已移到「功能」页。）
 ///
 /// 注意这里用**索引映射**而不是直接改 `_settingsPages`：
 /// 页面重建时 `_pageIndex` 是真实下标（0/1/2/3），只有分页条上的显示项被过滤，
