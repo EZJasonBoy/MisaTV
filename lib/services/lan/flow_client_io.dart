@@ -50,4 +50,30 @@ class FlowClient {
       return '推送失败：$e';
     }
   }
+
+  /// 把接收方退出播放时的进度回传给推送方。
+  ///
+  /// [host] 用 `/flow` 请求的来源地址（一定可达），[port] 是载荷里的
+  /// `replyPort`。返回 null 表示成功。
+  static Future<String?> pushProgress({
+    required String host,
+    required int port,
+    required FlowProgress progress,
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    final address = host.trim();
+    if (address.isEmpty || port <= 0) return '缺少推送方地址';
+    final url = 'http://$address:$port/flow-progress';
+    try {
+      await LanClient.postJson(url, progress.toJson(), timeout: timeout);
+      AppLog.i(
+        'lan',
+        '流转进度已回传 $url：《${progress.vodName}》${progress.positionMs}ms',
+      );
+      return null;
+    } catch (e) {
+      AppLog.w('lan', '流转进度回传失败：$e');
+      return '$e';
+    }
+  }
 }

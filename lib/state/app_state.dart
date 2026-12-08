@@ -195,6 +195,7 @@ class AppState extends ChangeNotifier {
     snapshot: buildSyncBundle,
     apply: applySyncBundle,
     onFlow: _onFlowReceived,
+    onFlowProgress: _onFlowProgress,
     devicePlatform: () => flowDevicePlatform,
   );
 
@@ -217,13 +218,16 @@ class AppState extends ChangeNotifier {
   ///
   /// 这里只做「接受」：真正的播放在 UI 层（需要 context 才能推路由），
   /// 通过 [onFlowRequest] 回调交给界面，界面接住后播完再回来。
-  Future<FlowAck> _onFlowReceived(FlowPayload payload) async {
+  Future<FlowAck> _onFlowReceived(
+    FlowPayload payload,
+    String remoteHost,
+  ) async {
     final handler = onFlowRequest;
     if (handler == null) {
       return const FlowAck(accepted: false, message: '当前设备未就绪，稍后再试');
     }
     try {
-      final message = await handler(payload);
+      final message = await handler(payload, remoteHost);
       if (message == null) {
         return const FlowAck(accepted: true);
       }
@@ -234,9 +238,38 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 收到接收方回传的播放进度（它退出播放 / 播完时）。
+  ///
+  /// 接收端的流转会话是 ephemeral，不写它自己的历史；进度只能从这里回来，
+  /// 否则本机续播位置永远停在推出去那一刻。
+  Future<void> _onFlowProgress(FlowProgress progress) async {
+    AppLog.i(
+      'lan',
+      '收到流转进度回传：来自 ${progress.fromDevice} 《${progress.vodName}》'
+          '${progress.episodeName} ${progress.positionMs}ms',
+    );
+    final sourceKey = progress.sourceKey.trim();
+    final vodId = progress.vodId.trim();
+    if (sourceKey.isEmpty || vodId.isEmpty) {
+      AppLog.w('lan', '流转进度缺少 sourceKey / vodId，无法定位历史条目');
+      return;
+    }
+    final existing = historyFor(sourceKey, vodId);
+    if (existing == null) {
+      AppLog.i('lan', '本机没有这条历史，忽略进度回传');
+      return;
+    }
+    await updateHistoryProgress(
+      '$sourceKey|$vodId',
+      progress.positionMs,
+      progress.durationMs > 0 ? progress.durationMs : existing.durationMs,
+    );
+  }
+
   /// 收到流转时的实际处理器，由 UI 层注入（它需要 context 打开播放器）。
   /// 返回 null 表示已接受并开始播放；返回字符串表示拒绝原因。
-  Future<String?> Function(FlowPayload payload)? onFlowRequest;
+  Future<String?> Function(FlowPayload payload, String remoteHost)?
+  onFlowRequest;
 
   /// 当前是否有播放器页面处于打开状态。
   ///

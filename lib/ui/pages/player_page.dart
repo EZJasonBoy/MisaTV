@@ -100,6 +100,7 @@ class PlayerSession {
     this.startPositionMs = 0,
     this.ephemeral = false,
     this.loadFullDetail,
+    this.onClosedProgress,
   });
 
   final VodDetail detail;
@@ -121,6 +122,11 @@ class PlayerSession {
   /// 历史续播不再先 `await` 一次详情（JAR / 加固壳详情可能几十秒），
   /// 先带着原始集数地址进播放器，由这里异步补全线路与选集。
   final Future<VodDetail?> Function()? loadFullDetail;
+
+  /// 退出播放器时回调最后一次进度（只回调一次）。
+  ///
+  /// 流转接收端用它把进度回传给推送方：接收端是 [ephemeral]，不写本机历史。
+  final void Function(int positionMs, int durationMs)? onClosedProgress;
 }
 
 class PlayerPage extends StatefulWidget {
@@ -160,6 +166,7 @@ class _PlayerPageState extends State<PlayerPage>
   late String _flag = widget.session.flag;
   late List<Episode> _episodes = widget.session.episodes;
   late bool _ephemeral = widget.session.ephemeral;
+  bool _closedProgressReported = false;
   bool _opened = false;
   bool _controls = true;
   bool _cursorVisible = true;
@@ -2627,12 +2634,29 @@ class _PlayerPageState extends State<PlayerPage>
     try {
       await _saveProgress();
     } catch (_) {}
+    _reportClosedProgress();
     final exit = widget.onExit;
     if (exit != null) {
       await exit();
       return;
     }
     if (mounted) Navigator.of(context).pop();
+  }
+
+  /// 把最后一次进度交给 [PlayerSession.onClosedProgress]（只报一次）。
+  ///
+  /// 流转接收端靠它把进度回传给推送方；没真正起播（时长为 0）时不报，
+  /// 否则会把推送方的历史拽回 0。
+  void _reportClosedProgress() {
+    final hook = widget.session.onClosedProgress;
+    if (hook == null || _closedProgressReported) return;
+    if (!_opened || _duration.inMilliseconds <= 0) return;
+    _closedProgressReported = true;
+    try {
+      hook(_position.inMilliseconds, _duration.inMilliseconds);
+    } catch (_) {
+      // 回传失败不影响退出播放。
+    }
   }
 
   void _requestExit() => unawaited(_exitPage());
@@ -2662,6 +2686,7 @@ class _PlayerPageState extends State<PlayerPage>
       _partyBound = false;
     }
     if (_opened) _saveProgress();
+    _reportClosedProgress();
     // 网盘取流地址指向常驻 JVM 自己的内存服务，离开播放器就回收该进程。
     // 但地址已交给外部播放器时不能回收：Yaozhi MPV / PotPlayer 还在读 /chunk。
     if (_opened && !_handedToExternalPlayer) {
