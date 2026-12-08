@@ -30,6 +30,7 @@ import '../movie_parser.dart';
 import '../play_result_parser.dart';
 import '../search_round.dart';
 import 'bili_dash_fallback.dart';
+import 'dex_big_string.dart';
 import 'hyms_native.dart';
 import 'spider_env.dart';
 import 'spider_host.dart';
@@ -413,7 +414,9 @@ class JarSpiderService {
   /// 转换产物格式版本：修复规则（super 自递归 / NEW 抽象类误译）变化时 +1。
   ///
   /// 产物文件名带版本号，旧产物不会再被复用；被占用的旧文件留到下次清理。
-  static const _convertedRev = 1;
+  /// v2：新增 DEX 超限字符串常量（>65535 字节）的预修补 + 转换后还原，旧产物里
+  /// 那个常量池已损坏的 class 不能再用。
+  static const _convertedRev = 2;
 
   /// 解包后仍需 ARM native 的类（`jarKey|className`），本次会话内不再试 shell-shim。
   final Set<String> _nativeOnly = {};
@@ -2432,6 +2435,11 @@ class JarSpiderService {
     if (d2jJars.isEmpty) throw SourceException('dex2jar 工具缺失，请重新安装 JVM 运行时');
 
     final part = File('${target.path}.part');
+    // DEX 里可能有超过 class 常量池 UTF8 上限（65535 字节）的字符串常量：dex2jar
+    // 遇到会抛 `UTF8 string too large`，并把常量池已损坏的 class 写进产物，导致
+    // 整份 jar 下所有源在共用初始化阶段一起挂掉。先把这类常量换成短占位符再转换，
+    // 转换完成后由 BigStrRepair 用 StringBuilder 分片拼回完整内容。
+    final prepatch = await _prepatchBigStrings(raw, part);
     final result = await _runProcess(java, [
       '-Xmx384m',
       '-XX:+UseSerialGC',
@@ -2440,7 +2448,7 @@ class JarSpiderService {
       '-cp',
       d2jJars,
       'com.googlecode.dex2jar.tools.Dex2jarCmd',
-      raw.path,
+      prepatch?.jar.path ?? raw.path,
       '-o',
       part.path,
       '--force',
@@ -2449,6 +2457,7 @@ class JarSpiderService {
       try {
         if (part.existsSync()) part.deleteSync();
       } catch (_) {}
+      prepatch?.dispose();
       final tail = result.stderr
           .trim()
           .split('\n')
@@ -2459,6 +2468,25 @@ class JarSpiderService {
     var product = part;
     final repaired = await _repairClasses(raw, part, java, d2jJars);
     if (repaired != null) product = repaired;
+
+    if (prepatch != null) {
+      try {
+        final restored = await _restoreBigStrings(
+          product,
+          prepatch.sidecar,
+          java,
+          d2jJars,
+        );
+        if (restored != null) {
+          try {
+            product.deleteSync();
+          } catch (_) {}
+          product = restored;
+        }
+      } finally {
+        prepatch.dispose();
+      }
+    }
 
     await _mergeAssets(raw, product);
 
@@ -2471,6 +2499,88 @@ class JarSpiderService {
     }
     _converted[key] = target.path;
     return target.path;
+  }
+
+  /// 把 jar 里 DEX 的超限字符串常量换成占位符，产出转换输入与还原用的 sidecar。
+  ///
+  /// 没有超限常量时返回 null（调用方照常用原 jar 转换，行为不变）。
+  Future<_DexPrepatch?> _prepatchBigStrings(File raw, File part) async {
+    try {
+      final archive = ZipDecoder().decodeBytes(raw.readAsBytesSync());
+      final out = Archive();
+      final hits = <DexBigStringHit>[];
+      var seq = 0;
+      var patched = false;
+      for (final f in archive.files) {
+        if (!f.isFile) continue;
+        final data = f.readBytes();
+        if (data == null) continue;
+        if (f.name.toLowerCase().endsWith('.dex')) {
+          final res = patchDexBigStrings(data, startIndex: seq);
+          seq += res.hits.length;
+          if (res.patched) {
+            patched = true;
+            hits.addAll(res.hits);
+            out.addFile(ArchiveFile.bytes(f.name, res.bytes));
+            continue;
+          }
+        }
+        out.addFile(ArchiveFile.bytes(f.name, data));
+      }
+      if (!patched) return null;
+      final jar = File('${part.path}.dexpatch.jar');
+      jar.writeAsBytesSync(ZipEncoder().encode(out), flush: true);
+      final sidecar = File('${part.path}.bigstr');
+      sidecar.writeAsBytesSync(encodeBigStringSidecar(hits), flush: true);
+      AppLog.w('jar', describeBigStringHits(hits));
+      return _DexPrepatch(jar, sidecar);
+    } catch (e) {
+      // 预修补只是为了让 dex2jar 不被一个常量卡死；失败就按原包转换。
+      AppLog.w('jar', 'DEX 超限字符串预修补跳过：$e');
+      return null;
+    }
+  }
+
+  /// 用 BigStrRepair 把产物里的占位符还原成完整字符串。
+  ///
+  /// 修复失败返回 null（调用方保留 dex2jar 产物，源会退化但不至于整包崩）。
+  Future<File?> _restoreBigStrings(
+    File product,
+    File sidecar,
+    String java,
+    String d2jJars,
+  ) async {
+    final jvmDir = (await runtime.directory()).path;
+    final tool = File(p.join(jvmDir, 'shims', 'bigstr-repair.jar'));
+    if (!tool.existsSync()) return null;
+    final work = File('${product.path}.bigstr.jar');
+    try {
+      final res = await _runProcess(java, [
+        '-Xmx384m',
+        '-XX:+UseSerialGC',
+        '-XX:TieredStopAtLevel=1',
+        '-Dfile.encoding=UTF-8',
+        '-cp',
+        '${tool.path};$d2jJars',
+        'com.kniephos.jarfix.BigStrRepair',
+        sidecar.path,
+        product.path,
+        work.path,
+      ], timeout: const Duration(minutes: 2));
+      if (res.exitCode == 0 &&
+          work.existsSync() &&
+          work.lengthSync() > 1024 &&
+          (await _zipNames(work)).any((n) => n.endsWith('.class'))) {
+        AppLog.i('jar', '超大字符串常量已还原：${res.stderr.trim()}');
+        return work;
+      }
+    } catch (_) {
+      // 还原失败保留 dex2jar 产物
+    }
+    try {
+      if (work.existsSync()) work.deleteSync();
+    } catch (_) {}
+    return null;
   }
 
   /// 修复 dex2jar 的「super 调用被转成自递归 invokespecial」与 NEW 抽象类误译。
@@ -4897,4 +5007,21 @@ class _ProcResult {
   final String stdout;
   final String stderr;
   final bool timedOut;
+}
+
+/// DEX 超限字符串预修补的临时产物：转换输入 jar + 还原用 sidecar。
+class _DexPrepatch {
+  const _DexPrepatch(this.jar, this.sidecar);
+
+  final File jar;
+  final File sidecar;
+
+  /// 清理临时文件；占用中就留到下次启动的缓存清理。
+  void dispose() {
+    for (final f in [jar, sidecar]) {
+      try {
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+    }
+  }
 }
