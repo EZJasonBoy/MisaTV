@@ -73,4 +73,25 @@ void main() {
     final m = await _metrics(tester, const Size(1280, 720));
     expect(m.useRail, isTrue);
   });
+
+  testWidgets('手机横屏：Hero 不超出可视区，标题整体缩小', (tester) async {
+    final m = await _metrics(tester, const Size(851, 393));
+    expect(m.short, isTrue);
+    // 原来统一 clamp 到 420，比整屏还高，底部主按钮被裁到屏幕外。
+    expect(m.heroHeight, lessThanOrEqualTo(393 - m.contentTop));
+    expect(m.heroHeight, greaterThanOrEqualTo(180));
+    expect(m.heroTitleScale, lessThan(1));
+  });
+
+  testWidgets('手机竖屏：Hero 半屏、标题缩小', (tester) async {
+    final m = await _metrics(tester, const Size(390, 844));
+    expect(m.heroHeight, closeTo(844 * 0.48, 0.01));
+    expect(m.heroTitleScale, lessThan(1));
+  });
+
+  testWidgets('大屏：Hero 与标题保持原样', (tester) async {
+    final m = await _metrics(tester, const Size(1920, 1080));
+    expect(m.heroTitleScale, 1);
+    expect(m.heroHeight, (1080 * 0.76).clamp(420.0, 820.0));
+  });
 }

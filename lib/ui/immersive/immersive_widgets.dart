@@ -1571,6 +1571,10 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
                                       : (m.compact || m.short
                                             ? heroTextMaxWidth
                                             : 720),
+                                  // 手机上少给一行简介，把主按钮留在可视区内。
+                                  descriptionLines: m.compact || m.short
+                                      ? 2
+                                      : 3,
                                   onFocusChange: (value) {
                                     if (_interacting != value) {
                                       setState(() => _interacting = value);
@@ -1591,10 +1595,18 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
                                         children: [
                                           DesignedTitle(
                                             plan: plan,
+                                            scale: m.heroTitleScale,
                                             maxWidth: verticalTitleWidth,
-                                            maxHeight: (widget.height - 220)
-                                                .clamp(80.0, double.infinity)
-                                                .toDouble(),
+                                            maxHeight:
+                                                (widget.height -
+                                                        (m.compact || m.short
+                                                            ? 150
+                                                            : 220))
+                                                    .clamp(
+                                                      80.0,
+                                                      double.infinity,
+                                                    )
+                                                    .toDouble(),
                                             overline:
                                                 '今日推荐  ·  ${(index + 1).toString().padLeft(2, '0')} / ${items.length.toString().padLeft(2, '0')}',
                                           ),
@@ -1605,10 +1617,15 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
                                     else ...[
                                       DesignedTitle(
                                         plan: plan,
+                                        scale: m.heroTitleScale,
                                         maxWidth: heroTextMaxWidth,
-                                        maxHeight: (widget.height - 220)
-                                            .clamp(80.0, double.infinity)
-                                            .toDouble(),
+                                        maxHeight:
+                                            (widget.height -
+                                                    (m.compact || m.short
+                                                        ? 150
+                                                        : 220))
+                                                .clamp(80.0, double.infinity)
+                                                .toDouble(),
                                         overline:
                                             '今日推荐  ·  ${(index + 1).toString().padLeft(2, '0')} / ${items.length.toString().padLeft(2, '0')}  ·  $tagline',
                                       ),
@@ -1689,6 +1706,7 @@ class _HeroInfoColumn extends StatelessWidget {
     required this.item,
     required this.compact,
     required this.descriptionWidth,
+    this.descriptionLines = 3,
     this.onFocusChange,
     this.onStep,
     this.focusNode,
@@ -1697,6 +1715,9 @@ class _HeroInfoColumn extends StatelessWidget {
   final ImmersiveHeroItem item;
   final bool compact;
   final double descriptionWidth;
+
+  /// 简介最多显示几行（手机上收紧，保证主按钮留在可视区内）。
+  final int descriptionLines;
   final ValueChanged<bool>? onFocusChange;
   final bool Function(int direction)? onStep;
   final FocusNode? focusNode;
@@ -1731,7 +1752,8 @@ class _HeroInfoColumn extends StatelessWidget {
             constraints: BoxConstraints(maxWidth: descriptionWidth),
             child: Text(
               item.description,
-              maxLines: compact ? 2 : 3,
+              // 竖排标题时信息栏挤在条幅右侧，只给两行；其余按调用方给的行数。
+              maxLines: compact ? 2 : descriptionLines,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodyLarge?.copyWith(
                 color: Colors.white.withValues(alpha: 0.78),

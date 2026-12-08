@@ -271,6 +271,72 @@ class TvItemRow extends StatelessWidget {
 ///
 /// 功能页用它把几个分类平铺在一条长列表里；设置页则是「顶部胶囊选分类 +
 /// 只显示当前分类」，两者共用同一套行。
+/// 顶部分类胶囊：遥控器左右键在胶囊间移动，确定键切换分类。
+///
+/// 设置页与功能页共用：两页都是「先选分类、再看条目」，默认只展开当前分类。
+class TvCategoryPill extends StatelessWidget {
+  const TvCategoryPill({
+    super.key,
+    required this.group,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final TvGroup group;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ImmersiveFocusable(
+      onTap: onTap,
+      builder: (context, active) => AnimatedContainer(
+        duration: ImmersiveTokens.focusDuration,
+        curve: ImmersiveTokens.focusCurve,
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+        decoration: BoxDecoration(
+          color: selected
+              ? theme.colorScheme.primary.withValues(alpha: 0.18)
+              : (active ? Colors.white.withValues(alpha: 0.10) : null),
+          borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
+          border: Border.all(
+            color: active
+                ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
+                : Colors.transparent,
+            width: active ? ImmersiveTokens.ringWidth : 1,
+          ),
+          boxShadow: active
+              ? ImmersiveTokens.focusShadow(theme.colorScheme.primary)
+              : const <BoxShadow>[],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              group.icon,
+              size: 20,
+              color: selected
+                  ? theme.colorScheme.primary
+                  : Colors.white.withValues(alpha: active ? 0.96 : 0.58),
+            ),
+            const SizedBox(width: 9),
+            Text(
+              group.title,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                color: selected
+                    ? theme.colorScheme.primary
+                    : Colors.white.withValues(alpha: active ? 0.96 : 0.62),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class TvGroupCard extends StatelessWidget {
   const TvGroupCard({super.key, required this.group, this.status});
 

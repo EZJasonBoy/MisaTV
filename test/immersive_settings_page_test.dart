@@ -64,20 +64,37 @@ void main() {
     expect(find.text('当前版本'), findsOneWidget);
   });
 
-  testWidgets('大屏功能页：四个分类平铺，条目可聚焦', (tester) async {
+  testWidgets('大屏功能页：默认只展开一个分类，胶囊可切换', (tester) async {
     final app = await _app();
     await tester.pumpWidget(_wrap(app, const ImmersiveFeaturesPage()));
     await tester.pumpAndSettle();
 
     expect(find.text('功能'), findsOneWidget);
-    for (final title in ['一起看', '接收设备流转', '内容过滤', '隐私与性能']) {
-      await tester.scrollUntilVisible(
-        find.text(title),
-        200,
-        scrollable: find.byType(Scrollable).first,
-      );
-      expect(find.text(title), findsOneWidget);
+    // 五个分类都以胶囊形式常驻，但只有当前分类的条目在树里。
+    for (final title in ['一起看', '推送', '接收设备流转', '内容过滤', '隐私与性能']) {
+      expect(find.text(title), findsOneWidget, reason: title);
     }
     expect(find.byType(TvSettingRow), findsWidgets);
+
+    await tester.tap(find.text('接收设备流转'));
+    await tester.pumpAndSettle();
+    expect(find.text('允许其他设备推送到本机'), findsOneWidget);
+  });
+
+  testWidgets('手机横屏：设置条目不再被头部挤到屏幕外', (tester) async {
+    tester.view.physicalSize = const Size(851, 393);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final app = await _app();
+    await tester.pumpWidget(_wrap(app, const ImmersiveSettingsPage()));
+    await tester.pumpAndSettle();
+
+    final rows = find.byType(TvSettingRow);
+    expect(rows, findsWidgets);
+    // 第一条设置必须完整落在可视区内：原来头部（标题 + 四行胶囊）就占满整屏。
+    final first = tester.getRect(rows.first);
+    expect(first.top, greaterThanOrEqualTo(0));
+    expect(first.bottom, lessThanOrEqualTo(393));
   });
 }

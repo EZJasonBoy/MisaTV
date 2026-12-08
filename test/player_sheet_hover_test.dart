@@ -160,4 +160,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(toggled, isTrue);
   });
+
+  testWidgets('普通模式下聚焦也不画焦点环', (tester) async {
+    final first = FocusNode();
+    addTearDown(first.dispose);
+
+    // 没有 AppScope（或普通模式）= 非遥控器语义：焦点照常接管，但不画绿框。
+    await tester.pumpWidget(_host(first: first));
+    await _mouseIn(tester, find.text('画面比例'));
+    expect(first.hasFocus, isTrue);
+
+    final container = tester.widget<AnimatedContainer>(
+      find.byType(AnimatedContainer).first,
+    );
+    final decoration = container.decoration! as BoxDecoration;
+    expect(decoration.border!.top.color, Colors.transparent);
+    expect(decoration.boxShadow, isNull);
+  });
 }

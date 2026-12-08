@@ -4748,18 +4748,19 @@ class _PlayerBarActionState extends State<_PlayerBarAction> {
   Widget build(BuildContext context) {
     final color = widget.active ? Colors.white : Colors.white70;
     final accent = Theme.of(context).colorScheme.primary;
+    // 普通模式（安卓 / Windows 常规播放器）没有遥控器：焦点环只会碍眼，
+    // 只在遥控器语义（TV 版 / 沉浸模式）下画。
+    final ring = _focused && playerSheetTvSemantics(context);
     return AnimatedContainer(
       duration: ImmersiveTokens.focusDuration,
       curve: ImmersiveTokens.focusCurve,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
         border: Border.all(
-          color: _focused
-              ? ImmersiveTokens.focusRing(accent)
-              : Colors.transparent,
+          color: ring ? ImmersiveTokens.focusRing(accent) : Colors.transparent,
           width: ImmersiveTokens.ringWidth,
         ),
-        boxShadow: _focused ? ImmersiveTokens.focusShadow(accent) : null,
+        boxShadow: ring ? ImmersiveTokens.focusShadow(accent) : null,
       ),
       child: InkWell(
         focusNode: widget.focusNode,

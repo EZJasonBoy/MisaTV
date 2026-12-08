@@ -1,8 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../app.dart';
+import '../../../core/app_variant.dart';
 import '../../immersive/immersive_tokens.dart';
 import '../../immersive/tv_keys.dart';
+
+/// 面板是否按遥控器语义运行（TV 版或沉浸模式）。
+///
+/// 普通模式（安卓 / Windows 常规播放器）只有触摸和鼠标，没有遥控器：焦点环
+/// 既不能帮用户找到光标位置，也谈不上好看，只会碍眼。所以只有遥控器语义下
+/// 才画环，焦点行为本身不变（返回键逐层关闭、方向键遍历仍然可用）。
+bool playerSheetTvSemantics(BuildContext context) {
+  if (kMisaTv) return true;
+  final scope = context.dependOnInheritedWidgetOfExactType<AppScope>();
+  return scope?.notifier?.playerSettings.immersiveMode ?? false;
+}
 
 /// 当前打开的播放器面板层数。
 ///
@@ -142,6 +155,7 @@ class _PlayerSheetTileState extends State<PlayerSheetTile> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
+    final ring = _focused && playerSheetTvSemantics(context);
     return AnimatedContainer(
       duration: ImmersiveTokens.focusDuration,
       curve: ImmersiveTokens.focusCurve,
@@ -149,12 +163,10 @@ class _PlayerSheetTileState extends State<PlayerSheetTile> {
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
         border: Border.all(
-          color: _focused
-              ? ImmersiveTokens.focusRing(accent)
-              : Colors.transparent,
+          color: ring ? ImmersiveTokens.focusRing(accent) : Colors.transparent,
           width: ImmersiveTokens.ringWidth,
         ),
-        boxShadow: _focused ? ImmersiveTokens.focusShadow(accent) : null,
+        boxShadow: ring ? ImmersiveTokens.focusShadow(accent) : null,
       ),
       child: MouseRegion(
         // 桌面端鼠标移入即接管焦点：InkWell 不会因为悬停而聚焦，没有这一层时

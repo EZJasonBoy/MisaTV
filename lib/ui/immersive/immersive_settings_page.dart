@@ -4,8 +4,6 @@ import '../../app.dart';
 import '../../state/app_state.dart';
 import 'immersive_metrics.dart';
 import 'immersive_settings_widgets.dart';
-import 'immersive_tokens.dart';
-import 'immersive_widgets.dart';
 import 'settings/group_about.dart';
 import 'settings/group_appearance.dart';
 import 'settings/group_content.dart';
@@ -43,6 +41,9 @@ class _ImmersiveSettingsPageState extends State<ImmersiveSettingsPage> {
       builder: (context, _) {
         final groups = _groups(app);
         final group = groups[_group.clamp(0, groups.length - 1)];
+        // 手机（竖屏 / 横屏）可视高度只有三四百像素：标题缩小、分类胶囊收成
+        // 一行横向滚动，否则光头部就占满整屏，设置条目一条都看不到。
+        final tight = m.compact || m.short;
         return Padding(
           padding: EdgeInsets.fromLTRB(m.gutter, m.contentTop, m.gutter, 24),
           child: Column(
@@ -50,10 +51,14 @@ class _ImmersiveSettingsPageState extends State<ImmersiveSettingsPage> {
             children: [
               Text(
                 '设置',
-                style: theme.textTheme.displaySmall?.copyWith(
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: -1,
-                ),
+                style:
+                    (tight
+                            ? theme.textTheme.headlineSmall
+                            : theme.textTheme.displaySmall)
+                        ?.copyWith(
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -1,
+                        ),
               ),
               const SizedBox(height: 4),
               Text(
@@ -62,21 +67,36 @@ class _ImmersiveSettingsPageState extends State<ImmersiveSettingsPage> {
                   color: Colors.white.withValues(alpha: 0.48),
                 ),
               ),
-              const SizedBox(height: 18),
+              SizedBox(height: tight ? 12 : 18),
               // 分类胶囊：遥控器左右键在胶囊间移动，确定键切换分类。
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  for (var i = 0; i < groups.length; i++)
-                    _CategoryPill(
-                      group: groups[i],
-                      selected: i == _group,
-                      onTap: () => setState(() => _group = i),
+              if (tight)
+                SizedBox(
+                  height: 46,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: groups.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 10),
+                    itemBuilder: (context, index) => TvCategoryPill(
+                      group: groups[index],
+                      selected: index == _group,
+                      onTap: () => setState(() => _group = index),
                     ),
-                ],
-              ),
-              const SizedBox(height: 18),
+                  ),
+                )
+              else
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    for (var i = 0; i < groups.length; i++)
+                      TvCategoryPill(
+                        group: groups[i],
+                        selected: i == _group,
+                        onTap: () => setState(() => _group = i),
+                      ),
+                  ],
+                ),
+              SizedBox(height: tight ? 12 : 18),
               Expanded(
                 child: ListView.separated(
                   padding: const EdgeInsets.only(bottom: 24),
@@ -106,67 +126,4 @@ class _ImmersiveSettingsPageState extends State<ImmersiveSettingsPage> {
     runtimeGroup(app),
     aboutGroup(app),
   ];
-}
-
-/// 分类胶囊：与追片页的分页胶囊同一套视觉，聚焦时描边 + 高亮。
-class _CategoryPill extends StatelessWidget {
-  const _CategoryPill({
-    required this.group,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final TvGroup group;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return ImmersiveFocusable(
-      onTap: onTap,
-      builder: (context, active) => AnimatedContainer(
-        duration: ImmersiveTokens.focusDuration,
-        curve: ImmersiveTokens.focusCurve,
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
-        decoration: BoxDecoration(
-          color: selected
-              ? theme.colorScheme.primary.withValues(alpha: 0.18)
-              : (active ? Colors.white.withValues(alpha: 0.10) : null),
-          borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
-          border: Border.all(
-            color: active
-                ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
-                : Colors.transparent,
-            width: active ? ImmersiveTokens.ringWidth : 1,
-          ),
-          boxShadow: active
-              ? ImmersiveTokens.focusShadow(theme.colorScheme.primary)
-              : const <BoxShadow>[],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              group.icon,
-              size: 20,
-              color: selected
-                  ? theme.colorScheme.primary
-                  : Colors.white.withValues(alpha: active ? 0.96 : 0.58),
-            ),
-            const SizedBox(width: 9),
-            Text(
-              group.title,
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                color: selected
-                    ? theme.colorScheme.primary
-                    : Colors.white.withValues(alpha: active ? 0.96 : 0.62),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }

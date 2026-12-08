@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/app_variant.dart';
+
 /// 沉浸观影模式的响应式尺寸。
 ///
 /// 这套 UI 原本按电视 / 桌面宽屏设计：左右各 56 留白、150 宽竖版海报卡片、
@@ -34,7 +36,12 @@ class ImmersiveMetrics {
   /// 矮屏：手机横屏（高度很小且横向更宽），TV 版的两行顶栏和固定底栏放不下。
   ///
   /// 只在安卓生效：桌面窗口再矮也保持原来的 TV 布局，避免影响 Windows。
-  bool get short => _isAndroid && size.height < 560 && size.width > size.height;
+  ///
+  /// **TV 版豁免**：很多安卓电视 / 盒子把 1080p 按 2 倍密度上报（逻辑 960×540），
+  /// 高度刚好低于 560，照手机矮屏处理会退化成顶栏 + 紧凑布局。电视没有遥控器
+  /// 以外的操作方式，一律按大屏走侧边栏。
+  bool get short =>
+      !kMisaTv && _isAndroid && size.height < 560 && size.width > size.height;
 
   /// 顶栏使用紧凑样式（图标 + 小字）：竖屏手机、横屏手机以及 1080p
   /// 以下的窄大屏窗口都用这一套，避免品牌区与六个 Tab 挤在一起。
@@ -99,8 +106,18 @@ class ImmersiveMetrics {
   /// 竖屏手机仍保持半屏，避免把搜索和分类入口压出首屏。
   double get heroHeight {
     if (compact && !short) return size.height * 0.48;
+    // 矮屏（手机横屏）：Hero 不能超过可视区。原来统一 clamp 到 420，手机横屏
+    // 只有三四百像素高，Hero 底部的主按钮直接被裁到屏幕外。
+    if (short) return (size.height - contentTop).clamp(180.0, 420.0);
     return (size.height * 0.76).clamp(420.0, 820.0);
   }
+
+  /// Hero 标题整体缩放。
+  ///
+  /// 字号是按大屏海报定的（60–104），两三字的片名在手机横屏上就能占掉半屏，
+  /// 把下面的简介和按钮挤出可视区。`DesignedTitle` 的字号、字距、装饰线都跟着
+  /// 这个比例走；大屏保持 1（完全不变）。
+  double get heroTitleScale => compact ? 0.46 : (short ? 0.52 : 1.0);
 
   /// 竖版海报货架：宽屏略放大，聚焦时仍有完整轮廓和呼吸空间。
   /// 高度含焦点放大与货架上下留白。
