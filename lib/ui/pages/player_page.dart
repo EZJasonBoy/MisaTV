@@ -2057,12 +2057,26 @@ class _PlayerPageState extends State<PlayerPage>
   /// 离开：重新开始倒计时，行为与「唤出后不作任何操作」一致。
   void _onChromeHover(bool hovering) => _chromeAutoHide.setHovering(hovering);
 
-  /// 鼠标移动**不再**唤出控制栏（控制栏改为单击唤出）。
+  /// 鼠标移动的处理。
   ///
-  /// 只负责光标：控制栏收起时光标也跟着隐藏，此时移动鼠标必须能看见指针，
-  /// 否则用户既看不到控制栏、也看不到自己在点哪里。静止 3 秒后再收起。
+  /// 开了「鼠标移动唤出控制栏」（默认）时：移动即唤出顶栏 / 底栏，静止后由
+  /// [_chromeAutoHide] 收起——无边框播放器窗口只有顶栏能拖动，必须先点一下才能
+  /// 看到顶栏的旧行为等于「想移动窗口得先点一下」。
+  ///
+  /// 关掉该项时保持旧行为：只负责光标，控制栏收起时光标也跟着隐藏，此时移动
+  /// 鼠标必须能看见指针，否则用户既看不到控制栏、也看不到自己在点哪里。
   void _onPointerMove() {
-    if (!mounted || _controls) return;
+    if (!mounted) return;
+    if (_app.playerSettings.chromeOnMouseMove) {
+      if (_controls) {
+        // 已在显示：移动鼠标算一次交互，重新开始自动收起倒计时。
+        _chromeAutoHide.schedule();
+        return;
+      }
+      _showControls();
+      return;
+    }
+    if (_controls) return;
     if (!_cursorVisible) setState(() => _cursorVisible = true);
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 3), () {
@@ -3644,6 +3658,7 @@ class _PlayerPageState extends State<PlayerPage>
             ),
           ),
           // 播放器页没有自绘标题栏，顶栏这一行同时作为窗口拖拽区。
+          // 沉浸观影与全屏都是独占屏幕，拖动没有意义（会把全屏窗口拽成普通窗口）。
           child: windowDragArea(
             Row(
               children: [
@@ -3753,7 +3768,7 @@ class _PlayerPageState extends State<PlayerPage>
                   ),
               ],
             ),
-            enabled: !_fullscreen,
+            enabled: !_fullscreen && !_app.playerSettings.immersiveMode,
           ),
         ),
       ),

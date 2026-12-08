@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../app.dart';
-import '../../core/app_variant.dart';
 import '../../core/app_version.dart';
 import '../../core/logging/app_log.dart';
 import '../../core/net/proxy_config.dart';
@@ -1400,6 +1399,18 @@ class SettingsPageState extends State<SettingsPage> {
                           ),
                         ),
                         SwitchListTile.adaptive(
+                          value: app.playerSettings.chromeOnMouseMove,
+                          onChanged: (v) => app.setPlayerSettings(
+                            app.playerSettings.copyWith(chromeOnMouseMove: v),
+                          ),
+                          title: const Text('鼠标移动唤出控制栏'),
+                          subtitle: const Text(
+                            '移动鼠标就显示顶栏 / 底栏，静止几秒后自动收起；'
+                            '关闭后需要单击画面才唤出',
+                          ),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                        SwitchListTile.adaptive(
                           value: app.playerSettings.m3u8Purify,
                           onChanged: (v) => app.setPlayerSettings(
                             app.playerSettings.copyWith(m3u8Purify: v),
@@ -2162,26 +2173,12 @@ const _allSettingsPages = <(IconData, String)>[
   (Icons.info_outline_rounded, '关于'),
 ];
 
-/// TV 版只留两个分页。
+/// 分页条要显示的 (真实下标, 图标, 标题)。
 ///
-/// 砍掉的两页在电视上没有意义：
-///   · 「关于」= 版本信息 / 检查更新 —— 遥控器上没人会去核对版本；
-///   · 「播放与外观」= 主题色 / 字号 / 快捷键 —— 遥控器上很难操作，
-///     而且 TV 的外观基本是固定的深色大屏。
-///
-/// （R18 过滤密码、老板键、无痕模式与性能调参都已移到「功能」页。）
-///
-/// 注意这里用**索引映射**而不是直接改 `_settingsPages`：
-/// 页面重建时 `_pageIndex` 是真实下标（0/1/2/3），只有分页条上的显示项被过滤，
-/// 否则点「网盘与数据」会跳到「播放与外观」的内容。
-const List<int> _tvVisiblePages = <int>[0, 2];
-
-/// 当前构建下分页条要显示的 (真实下标, 图标, 标题)。
+/// TV 版 / 沉浸观影模式不再走这个页面（见 `immersive_settings_page.dart`），
+/// 所以这里不需要任何按构建裁剪的逻辑。
 List<(int, IconData, String)> get _visibleSettingsPages => [
-  for (final i
-      in kMisaTv
-          ? _tvVisiblePages
-          : List<int>.generate(_allSettingsPages.length, (x) => x))
+  for (var i = 0; i < _allSettingsPages.length; i++)
     (i, _allSettingsPages[i].$1, _allSettingsPages[i].$2),
 ];
 

@@ -575,6 +575,15 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     });
   }
 
+  /// 鼠标移动的处理：开了「鼠标移动唤出控制栏」时移动即唤出并重置倒计时。
+  ///
+  /// 关掉时什么都不做——直播播放器没有光标隐藏逻辑，控制栏只能单击切换。
+  void _onPointerMove() {
+    if (!mounted) return;
+    if (!AppScope.of(context).playerSettings.chromeOnMouseMove) return;
+    _showControls();
+  }
+
   bool get _mdkEnabled =>
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.windows ||
@@ -1220,8 +1229,9 @@ class _LivePlayerPageState extends State<LivePlayerPage>
             autofocus: true,
             onKeyEvent: _onKey,
             child: MouseRegion(
-              // 鼠标移动不再唤出控制栏：与点播播放器一致，改为单击切换
-              // （_handleTap）。移开期间仍由 4 秒计时器自动收缩。
+              // 开了「鼠标移动唤出控制栏」（默认）时移动即唤出；关掉则与点播播放器
+              // 一致，改为单击切换（_handleTap）。移开期间仍由 4 秒计时器自动收缩。
+              onHover: (_) => _onPointerMove(),
               child: GestureDetector(
                 // 画面为空时（加载中 / 出错）整块区域没有可命中的子组件，
                 // 必须用 opaque 才能让点击回到控制栏显隐逻辑。
@@ -1421,7 +1431,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                                           ),
                                       ],
                                     ),
-                                    enabled: !_fullscreen,
+                                    enabled: !_fullscreen && !_immersiveMode,
                                   ),
                                 ),
                               ),

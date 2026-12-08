@@ -397,6 +397,7 @@ class PlayerSettings {
     this.immersiveMode = false,
     this.immersiveFontScale = 1.0,
     this.popOutPlayer = false,
+    this.chromeOnMouseMove = true,
     this.tmdbApiKey = '',
     this.tmdbReadToken = '',
     this.bossKey = kUnsetBossKey,
@@ -445,6 +446,12 @@ class PlayerSettings {
   /// false = 与现在一样嵌入软件主界面。沉浸观影模式下不生效。
   final bool popOutPlayer;
 
+  /// 鼠标移动就唤出播放器控制栏（顶栏 + 底栏），静止一段时间后自动收起。
+  ///
+  /// 关掉则回到旧行为：必须单击画面才唤出控制栏。默认开启——无边框播放器窗口
+  /// 只有顶栏能拖动窗口，单击才能看到顶栏等于「想移动窗口得先点一下」。
+  final bool chromeOnMouseMove;
+
   /// [popOutPlayer] 的实际生效值：沉浸观影模式是独占全屏的大屏布局，
   /// 此时独立窗口一律不弹（设置本身保留，退出沉浸后自动恢复）。
   bool get effectivePopOutPlayer => popOutPlayer && !immersiveMode;
@@ -492,6 +499,7 @@ class PlayerSettings {
     bool? immersiveMode,
     double? immersiveFontScale,
     bool? popOutPlayer,
+    bool? chromeOnMouseMove,
     String? tmdbApiKey,
     String? tmdbReadToken,
     String? bossKey,
@@ -527,6 +535,7 @@ class PlayerSettings {
     immersiveMode: immersiveMode ?? this.immersiveMode,
     immersiveFontScale: immersiveFontScale ?? this.immersiveFontScale,
     popOutPlayer: popOutPlayer ?? this.popOutPlayer,
+    chromeOnMouseMove: chromeOnMouseMove ?? this.chromeOnMouseMove,
     tmdbApiKey: tmdbApiKey ?? this.tmdbApiKey,
     tmdbReadToken: tmdbReadToken ?? this.tmdbReadToken,
     bossKey: normalizeBossKey(bossKey ?? this.bossKey),
@@ -614,6 +623,7 @@ class PlayerSettings {
     'immersiveMode': immersiveMode,
     'immersiveFontScale': immersiveFontScale,
     'popOutPlayer': popOutPlayer,
+    'chromeOnMouseMove': chromeOnMouseMove,
     'tmdbApiKey': tmdbApiKey,
     'tmdbReadToken': tmdbReadToken,
     'bossKey': bossKey,
@@ -680,6 +690,8 @@ class PlayerSettings {
           .clamp(1.0, 1.5)
           .toDouble(),
       popOutPlayer: (j['popOutPlayer'] as bool?) ?? false,
+      // 旧配置没有这一项：按新默认（移动鼠标即唤出）处理。
+      chromeOnMouseMove: (j['chromeOnMouseMove'] as bool?) ?? true,
       tmdbApiKey: (j['tmdbApiKey'] ?? '').toString().trim(),
       tmdbReadToken: (j['tmdbReadToken'] ?? '').toString().trim(),
       bossKey: normalizeBossKey((j['bossKey'] ?? '').toString()),
