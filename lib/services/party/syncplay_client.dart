@@ -30,6 +30,12 @@ abstract class SyncplayTransport {
   Stream<SyncplayChatMessage> get chatEvents;
   Stream<List<String>> get rosterEvents;
 
+  /// 服务器实际分配给我们的用户名。
+  ///
+  /// 官方服务器会把用户名截断到 16 个字符，重名时还会改名；不采用它的话
+  /// 「自己被移出房间」「自己的状态回显」都认不出来。
+  String? get assignedUsername;
+
   Future<void> connect({required bool enableTls});
   Future<void> joinRoom({required String room, required String username});
   Future<void> setFile({
@@ -46,6 +52,85 @@ abstract class SyncplayTransport {
     bool force = false,
   });
   Future<void> disconnect();
+}
+
+/// 服务器「忽略在途状态」计数与延迟时间戳的回执跟踪（纯逻辑，便于单测）。
+///
+/// **不回执会被踢**：官方服务器在强制下发状态（进房、换房、有人拖动）时把
+/// `ignoringOnTheFly.server` 计数 +1，并要求客户端在下一条 State 里原样回执。
+/// 计数没清零之前服务器完全忽略我们的 State，`_lastUpdatedOn` 不再刷新，
+/// 约 12.5 秒（`PROTOCOL_TIMEOUT`）后就把我们移出房间并断开连接 ——
+/// 表现就是「进房后过一会就被踢出去」。
+///
+/// 同时回显服务器给的 `latencyCalculation`：服务器用它算前向延迟，
+/// 不回显的话它一直按 0 外推，观众会慢半拍。
+class SyncplayAckTracker {
+  int _server = 0;
+  double _latencyCalculation = 0;
+
+  /// 收到服务器 State 时调用。
+  void observe(Map<String, dynamic> state) {
+    final ignoring = state['ignoringOnTheFly'];
+    if (ignoring is Map) {
+      final server = ignoring['server'];
+      if (server is num) _server = server.toInt();
+    }
+    final ping = state['ping'];
+    if (ping is Map) {
+      final stamp = ping['latencyCalculation'];
+      if (stamp is num) _latencyCalculation = stamp.toDouble();
+    }
+  }
+
+  /// 要写进下一条 State 的回执；没有需要回执的内容时返回 null。
+  Map<String, dynamic>? takeOutgoing() {
+    if (_server == 0) return null;
+    final out = <String, dynamic>{'server': _server};
+    _server = 0;
+    return out;
+  }
+
+  /// 服务器给的时间戳（取一次即清空）。
+  double? takeLatencyCalculation() {
+    final value = _latencyCalculation;
+    _latencyCalculation = 0;
+    return value == 0 ? null : value;
+  }
+
+  /// 断线重连后计数作废。
+  void reset() {
+    _server = 0;
+    _latencyCalculation = 0;
+  }
+}
+
+/// 构造要发给服务器的 `State` 报文（纯函数，便于单测）。
+///
+/// [ignoringOnTheFly] 是对服务器计数的回执（见 [SyncplayAckTracker]），
+/// [latencyCalculation] 是服务器给的时间戳回显；两者没有内容时就不写进报文。
+Map<String, dynamic> buildSyncplayState({
+  required double position,
+  required bool paused,
+  required bool doSeek,
+  required double clientLatencyCalculation,
+  required double clientRtt,
+  Map<String, dynamic>? ignoringOnTheFly,
+  double? latencyCalculation,
+}) {
+  final ping = <String, dynamic>{
+    'clientLatencyCalculation': clientLatencyCalculation,
+    'clientRtt': clientRtt,
+    'latencyCalculation': ?latencyCalculation,
+  };
+  return <String, dynamic>{
+    'ping': ping,
+    'playstate': {
+      'position': position,
+      'paused': paused,
+      if (doSeek) 'doSeek': true,
+    },
+    'ignoringOnTheFly': ?ignoringOnTheFly,
+  };
 }
 
 class SyncplayClient implements SyncplayTransport {
@@ -66,9 +151,11 @@ class SyncplayClient implements SyncplayTransport {
   Completer<void>? _helloWaiter;
 
   String? _username;
+  String? _assignedUsername;
   String? _room;
   String? _fileName;
   final List<int> _writeQueue = [];
+  final SyncplayAckTracker _ack = SyncplayAckTracker();
 
   double _clientRtt = 0;
   double _serverRtt = 0;
@@ -96,6 +183,11 @@ class SyncplayClient implements SyncplayTransport {
 
   bool get connected => !_closed && _socket != null;
   String? get username => _username;
+
+  /// 服务器实际分配给我们的用户名（可能被截断或因重名被改名）。
+  @override
+  String? get assignedUsername => _assignedUsername;
+
   String? get room => _room;
   String? get fileName => _fileName;
   double get averageRtt => _avgRtt;
@@ -211,16 +303,19 @@ class SyncplayClient implements SyncplayTransport {
     bool force = false,
   }) async {
     if (!connected) return;
-    final stamp = DateTime.now().millisecondsSinceEpoch / 1000.0;
     await _send({
-      'State': {
-        'ping': {'clientLatencyCalculation': stamp, 'clientRtt': _clientRtt},
-        'playstate': {
-          'position': position,
-          'paused': paused,
-          if (force) 'doSeek': true,
-        },
-      },
+      'State': buildSyncplayState(
+        position: position,
+        paused: paused,
+        doSeek: force,
+        clientLatencyCalculation:
+            DateTime.now().millisecondsSinceEpoch / 1000.0,
+        clientRtt: _clientRtt,
+        // 不回执 ignoringOnTheFly 的话，服务器会一直忽略我们的 State，
+        // 约 12.5 秒后把我们移出房间。
+        ignoringOnTheFly: _ack.takeOutgoing(),
+        latencyCalculation: _ack.takeLatencyCalculation(),
+      ),
     });
   }
 
@@ -323,6 +418,8 @@ class SyncplayClient implements SyncplayTransport {
       }
       final hello = json['Hello'];
       if (hello is Map) {
+        final name = hello['username'];
+        if (name is String && name.isNotEmpty) _assignedUsername = name;
         final roomMap = hello['room'];
         if (roomMap is Map && roomMap['name'] != null) {
           _room = roomMap['name'].toString();
@@ -344,6 +441,7 @@ class SyncplayClient implements SyncplayTransport {
     if (json.containsKey('State')) {
       final state = json['State'];
       if (state is! Map) return;
+      _ack.observe(Map<String, dynamic>.from(state));
       _updateRtt(state['ping']);
       final playstate = state['playstate'];
       if (playstate is Map && !_stateEvents.isClosed) {

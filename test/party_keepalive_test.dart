@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kniephos/services/party/party_media.dart';
 import 'package:kniephos/services/party/syncplay_client.dart';
 import 'package:kniephos/services/party/watch_party.dart';
 
@@ -20,6 +21,12 @@ class _FakeTransport implements SyncplayTransport {
   final List<String> files = [];
   int listRequests = 0;
   bool disconnected = false;
+
+  /// 模拟服务器实际分配的用户名（截断 / 重名改名）。
+  String? assignedName;
+
+  @override
+  String? get assignedUsername => assignedName;
 
   @override
   Stream<SyncplayRoomEvent> get roomEvents => _room.stream;
@@ -153,5 +160,100 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(party.active, isFalse);
     expect(party.kickedReason, contains('移出'));
+  });
+
+  test('采用服务器分配的用户名，才能认出「自己被移出」', () async {
+    final transport = _FakeTransport()..assignedName = 'me1';
+    final party = _party(transport);
+    // 昵称超过 16 字符会被服务器截断 / 改名：以服务器给的为准。
+    await party.join(
+      endPoint: '127.0.0.1:8996',
+      room: 'R',
+      nickname: '一个非常长的昵称',
+    );
+    expect(party.myName, 'me1');
+
+    transport.emitRoom(
+      const SyncplayRoomEvent(
+        kind: SyncplayRoomEventKind.userLeft,
+        username: 'me1',
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(party.active, isFalse);
+  });
+
+  test('房主分发播放地址走聊天分片，文件名保持人话片名', () async {
+    final transport = _FakeTransport();
+    final party = _party(transport);
+    await party.startHost(endPoint: '127.0.0.1:8996', nickname: 'host');
+
+    const media = PartyMedia(
+      url: 'https://cdn.example.com/a.m3u8?sign=abcdefghijklmnopqrstuvwxyz',
+      title: '某剧',
+      episodeName: '第 1 集',
+    );
+    await party.publish(
+      title: '某剧',
+      episodeName: '第 1 集',
+      positionSeconds: 12,
+      paused: false,
+      media: media,
+    );
+    // 文件名只放人话片名：官方服务器会把文件名截断到 250 字符。
+    expect(transport.files, contains('某剧 · 第 1 集'));
+    expect(transport.chats.any((c) => c.startsWith('@misa:m:1/')), isTrue);
+    expect(party.mediaSharedAutomatically, isTrue);
+
+    // 地址没变就不重复发（房主每 1.5 秒上报一次）。
+    final before = transport.chats.length;
+    await party.publish(
+      title: '某剧',
+      episodeName: '第 1 集',
+      positionSeconds: 14,
+      paused: false,
+      media: media,
+    );
+    expect(transport.chats.length, before);
+    await party.leave();
+  });
+
+  test('观众收齐分片后拿到播放地址，路人与自己的分片不认', () async {
+    final transport = _FakeTransport();
+    final party = _party(transport);
+    await party.join(endPoint: '127.0.0.1:8996', room: 'R', nickname: 'me');
+    transport.emitChat('房主A', '@misa:host');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    final media = PartyMedia(
+      url: 'https://cdn.example.com/${'a' * 400}.m3u8',
+      title: '某剧',
+      episodeName: '第 1 集',
+    );
+    final commands = buildPartyMediaCommands(media);
+    expect(commands.length, greaterThan(1), reason: '长地址必须切片');
+
+    // 路人发同样的分片：不能把观众骗去播别人的地址。
+    for (final command in commands) {
+      transport.emitChat('路人', '@misa:$command');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(party.sharedMedia, isNull);
+
+    // 自己发的（服务器会回显）同样不处理。
+    for (final command in commands) {
+      transport.emitChat(party.myName, '@misa:$command');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(party.sharedMedia, isNull);
+
+    for (final command in commands) {
+      transport.emitChat('房主A', '@misa:$command');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(party.sharedMedia?.url, media.url);
+    expect(party.currentFileName, '某剧 · 第 1 集');
+    expect(party.sharedMediaSeq, greaterThan(0));
+    await party.leave();
   });
 }
