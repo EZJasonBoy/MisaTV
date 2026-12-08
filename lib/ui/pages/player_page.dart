@@ -256,6 +256,35 @@ class _PlayerPageState extends State<PlayerPage>
   final FocusNode _progressFocus = FocusNode(debugLabel: 'player-progress');
   bool _progressFocused = false;
 
+  /// 鼠标在进度条上的横向位置（相对轨道左端的像素）；null = 鼠标不在进度条上。
+  ///
+  /// 只用来画悬停时间提示：桌面端没有遥控器，用户指着某一处要知道那是第几秒。
+  double? _progressHoverX;
+
+  /// Slider 轨道两端的内缩量（= SliderTheme.overlayShape 的半径）。
+  /// 悬停位置换算成时间、以及把提示摆到指针上方时都要按它对齐。
+  static const _progressInset = 12.0;
+
+  void _updateProgressHover(double? dx) {
+    final current = _progressHoverX;
+    if (dx == null) {
+      if (current == null) return;
+      setState(() => _progressHoverX = null);
+      return;
+    }
+    // 亚像素抖动不重建：鼠标停在原地时指针事件仍会持续上报。
+    if (current != null && (dx - current).abs() < 1) return;
+    setState(() => _progressHoverX = dx);
+  }
+
+  /// 悬停位置对应的播放时间。
+  Duration _progressHoverTime(double dx, double width) {
+    final track = width - _progressInset * 2;
+    if (track <= 0 || _duration.inMilliseconds <= 0) return Duration.zero;
+    final ratio = ((dx - _progressInset) / track).clamp(0.0, 1.0);
+    return Duration(milliseconds: (_duration.inMilliseconds * ratio).round());
+  }
+
   /// Slider 自带的键盘微调会占住上下键，把焦点卡在进度条上；遥控器语义下
   /// 只需要外层的 [_progressFocus]，所以让 Slider 的节点不参与焦点遍历
   /// （鼠标点上去仍会聚焦，桌面键盘习惯不变）。
@@ -3768,6 +3797,57 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   /// 小窗底栏只保留暂停和下一集，避免 480×292 里塞满按钮。
+  /// 进度条悬停提示：指针处一条细竖线 + 上方的时间气泡。
+  ///
+  /// 桌面端没有遥控器，用户指着某一处得知道那是第几秒，才好决定要不要点。
+  /// 位置按轨道内缩（[_progressInset]）换算，和 Slider 的可见轨道对齐；
+  /// 气泡宽度固定并夹在轨道范围内，贴边时不会溢出屏幕。
+  List<Widget> _progressHoverOverlay(double hoverX, double width) {
+    if (width <= 0 || _duration.inMilliseconds <= 0) return const [];
+    final x = hoverX.clamp(0.0, width);
+    const bubbleWidth = 64.0;
+    final left = (x - bubbleWidth / 2).clamp(
+      0.0,
+      (width - bubbleWidth).clamp(0.0, double.infinity),
+    );
+    return [
+      Positioned(
+        left: (x - 1).clamp(0.0, (width - 2).clamp(0.0, double.infinity)),
+        width: 2,
+        top: 0,
+        bottom: 0,
+        child: IgnorePointer(
+          child: ColoredBox(color: Colors.white.withValues(alpha: 0.55)),
+        ),
+      ),
+      Positioned(
+        left: left,
+        width: bubbleWidth,
+        top: 0,
+        child: IgnorePointer(
+          // 气泡画在轨道上方：不占布局，直接往上挪。
+          child: Transform.translate(
+            offset: const Offset(0, -30),
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.82),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: Colors.white24),
+                ),
+                child: Text(
+                  _fmt(_progressHoverTime(x, width)),
+                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ];
+  }
+
   Widget _miniBottomBar(BuildContext context) {
     final canNext = !_live && _index + 1 < _episodes.length;
     return Positioned(
@@ -3877,61 +3957,79 @@ class _PlayerPageState extends State<PlayerPage>
                           child: Focus(
                             focusNode: _progressFocus,
                             onKeyEvent: _onProgressKey,
-                            child: Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                // 已缓冲区间：画在轨道下方，位置与 Slider 可见轨道对齐
-                                // （两端各内缩 overlay 半径 12）。
-                                Positioned.fill(
-                                  child: IgnorePointer(
-                                    child: CustomPaint(
-                                      painter: _BufferedBarPainter(
-                                        played: total <= 0
-                                            ? 0
-                                            : (value / total).clamp(0.0, 1.0),
-                                        buffered: total <= 0
-                                            ? 0
-                                            : (_bufferedEndMs() / total).clamp(
-                                                0.0,
-                                                1.0,
-                                              ),
-                                        inset: 12,
-                                        thickness: _progressFocused ? 8 : 6,
+                            child: MouseRegion(
+                              // 悬停时间提示：指针指到哪一段，就显示那一段的时间。
+                              onHover: (event) {
+                                if (event.kind != PointerDeviceKind.mouse) {
+                                  return;
+                                }
+                                _updateProgressHover(event.localPosition.dx);
+                              },
+                              onExit: (_) => _updateProgressHover(null),
+                              child: Stack(
+                                // 提示要画在轨道上方，不能被 Stack 裁掉。
+                                clipBehavior: Clip.none,
+                                alignment: Alignment.center,
+                                children: [
+                                  // 已缓冲区间：画在轨道下方，位置与 Slider 可见轨道对齐
+                                  // （两端各内缩 overlay 半径 12）。
+                                  Positioned.fill(
+                                    child: IgnorePointer(
+                                      child: CustomPaint(
+                                        painter: _BufferedBarPainter(
+                                          played: total <= 0
+                                              ? 0
+                                              : (value / total).clamp(0.0, 1.0),
+                                          buffered: total <= 0
+                                              ? 0
+                                              : (_bufferedEndMs() / total)
+                                                    .clamp(0.0, 1.0),
+                                          inset: 12,
+                                          thickness: _progressFocused ? 8 : 6,
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                                SliderTheme(
-                                  data: SliderTheme.of(context).copyWith(
-                                    // 遥控器聚焦时加粗轨道，焦点落在进度条上要一眼可见。
-                                    trackHeight: _progressFocused ? 8 : 6,
-                                    thumbShape: const RoundSliderThumbShape(
-                                      enabledThumbRadius: 6,
+                                  SliderTheme(
+                                    data: SliderTheme.of(context).copyWith(
+                                      // 遥控器聚焦时加粗轨道，焦点落在进度条上要一眼可见。
+                                      trackHeight: _progressFocused ? 8 : 6,
+                                      thumbShape: const RoundSliderThumbShape(
+                                        enabledThumbRadius: 6,
+                                      ),
+                                      overlayShape:
+                                          const RoundSliderOverlayShape(
+                                            overlayRadius: 12,
+                                          ),
+                                      activeTrackColor: _progressFocused
+                                          ? Theme.of(context)
+                                                .colorScheme
+                                                .primary
+                                          : Colors.white,
+                                      inactiveTrackColor: Colors.white24,
+                                      thumbColor: Colors.white,
                                     ),
-                                    overlayShape: const RoundSliderOverlayShape(
-                                      overlayRadius: 12,
-                                    ),
-                                    activeTrackColor: _progressFocused
-                                        ? Theme.of(context).colorScheme.primary
-                                        : Colors.white,
-                                    inactiveTrackColor: Colors.white24,
-                                    thumbColor: Colors.white,
-                                  ),
-                                  child: Slider(
-                                    focusNode: _sliderFocus,
-                                    value: value,
-                                    max: total.toDouble(),
-                                    onChanged: (v) => setState(
-                                      () => _position = Duration(
-                                        milliseconds: v.round(),
+                                    child: Slider(
+                                      focusNode: _sliderFocus,
+                                      value: value,
+                                      max: total.toDouble(),
+                                      onChanged: (v) => setState(
+                                        () => _position = Duration(
+                                          milliseconds: v.round(),
+                                        ),
+                                      ),
+                                      onChangeEnd: (v) => _seekTo(
+                                        Duration(milliseconds: v.round()),
                                       ),
                                     ),
-                                    onChangeEnd: (v) => _seekTo(
-                                      Duration(milliseconds: v.round()),
-                                    ),
                                   ),
-                                ),
-                              ],
+                                  if (_progressHoverX != null)
+                                    ..._progressHoverOverlay(
+                                      _progressHoverX!,
+                                      constraints.maxWidth,
+                                    ),
+                                ],
+                              ),
                             ),
                           ),
                         ),

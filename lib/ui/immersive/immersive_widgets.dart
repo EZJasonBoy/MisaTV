@@ -183,6 +183,16 @@ class _ImmersiveFocusableState extends State<ImmersiveFocusable> {
 ImageProvider immersiveCoverProvider(String url, int decodeWidth) =>
     ResizeImage(NetworkImage(url), width: decodeWidth);
 
+/// 封面解码宽度：按容器**实际像素**来。
+///
+/// 以前统一夹到 1920，2K / 4K 屏上等于把 3840 像素的屏铺成 1920 的图再放大一倍，
+/// 一眼就能看出发虚。上限 4096 只是防止 8K 屏一次解出上百 MB 的位图。
+///
+/// 渲染（[ImmersiveBackdrop]）与预取（[ImmersiveHero]）必须用同一个函数，
+/// 否则 ResizeImage 的缓存 key 不同，预取等于白下。
+int immersiveDecodeWidth(double logicalWidth, double dpr) =>
+    (logicalWidth * dpr).round().clamp(320, 4096);
+
 /// 只在图片实际是横图时才显示：封面来源偶尔会把竖版海报标成 16:9，
 /// 直接铺到 Hero / 卡片上就是「竖版异形图」。
 ///
@@ -388,7 +398,7 @@ class _ImmersiveBackdropState extends State<ImmersiveBackdrop> {
             constraints.maxWidth.isFinite && constraints.maxWidth > 0
             ? constraints.maxWidth
             : 640.0;
-        final decodeWidth = (logicalWidth * dpr).round().clamp(320, 1920);
+        final decodeWidth = immersiveDecodeWidth(logicalWidth, dpr);
         return Stack(
           fit: StackFit.expand,
           children: [
@@ -1340,9 +1350,10 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
       if (items.isEmpty) return;
       final artwork = AppScope.of(context).artworkService;
       final dpr = MediaQuery.devicePixelRatioOf(context);
-      final decodeWidth = (MediaQuery.sizeOf(context).width * dpr)
-          .round()
-          .clamp(320, 1920);
+      final decodeWidth = immersiveDecodeWidth(
+        MediaQuery.sizeOf(context).width,
+        dpr,
+      );
       // 只预取当前及接下来 3 张：全局图片缓存是 48MB，1920 宽的 Hero
       // 解码后每张约 8MB，一次预取 8 张会把正在显示的图挤出去。
       final start = _index.clamp(0, items.length - 1);

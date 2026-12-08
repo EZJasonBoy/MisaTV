@@ -64,8 +64,7 @@ extension _PlayerPlaybackExt on _PlayerPageState {
                 subtitle: '保存到边播缓存目录下的 downloads 文件夹',
                 onTap: _downloadCurrentVideo,
               ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
+              PlayerSheetSwitchTile(
                 value: _ephemeral,
                 onChanged: (value) {
                   _setState(() => _ephemeral = value);
@@ -76,7 +75,7 @@ extension _PlayerPlaybackExt on _PlayerPageState {
                 title: const Text('无痕播放'),
                 subtitle: Text(
                   _app.playerSettings.incognito
-                      ? '设置中的无痕模式已开启；这里的开关只对本次播放生效'
+                      ? '功能中的无痕模式已开启；这里的开关只对本次播放生效'
                       : '本次播放不写入观看历史，也不更新断点进度',
                 ),
               ),

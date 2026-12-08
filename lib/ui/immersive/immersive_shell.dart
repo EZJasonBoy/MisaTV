@@ -40,6 +40,12 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   bool _chromeVisible = true;
   bool _pointerOverChrome = false;
   static const _chromeIdle = Duration(seconds: 4);
+
+  /// 鼠标离开导航后的收起延迟。
+  ///
+  /// 悬停是「看一眼就走」：离开后还按 4 秒空闲计时收起，侧边栏会一直压在内容区
+  /// 上。留一点余量是为了手指划过图标栏边缘时不来回闪。
+  static const _chromeLeave = Duration(milliseconds: 260);
   final FocusNode _chromeFocus = FocusNode(debugLabel: 'immersive-chrome');
 
   /// 已经访问过的 Tab：没打开过的页面不构建，
@@ -200,9 +206,26 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
         (ModalRoute.of(context)?.isCurrent ?? true)) {
       // 左侧栏由焦点 / 悬停驱动展开，按键不该把内容区左侧的导航拉出来；
       // 顶部栏仍靠任意按键唤出。
-      if (!ImmersiveMetrics.of(context).useRail) _showChrome();
+      if (!ImmersiveMetrics.of(context).useRail) {
+        _showChrome();
+      } else if (!_chromeVisible && _chromeFocus.hasFocus) {
+        // 侧边栏被「鼠标移开」收起来了：焦点还在导航里时按任意键要重新展开，
+        // 否则键盘用户会停在一条只剩图标的窄栏上。
+        _showChrome();
+      }
     }
     return false;
+  }
+
+  /// 鼠标离开导航：短延迟后**强制**收起。
+  ///
+  /// 强制是因为焦点常常还停在某个 Tab 上（启动时的初始焦点、或刚点过导航项），
+  /// 而 [_hideChrome] 默认会因为焦点在导航里而重新唤出 —— 那正是「鼠标移开后
+  /// 侧边栏还一直挂着」的原因。收起后图标栏仍然可见，按任意键会重新展开。
+  void _hideChromeSoon() {
+    if (kMisaTv) return;
+    _chromeTimer?.cancel();
+    _chromeTimer = Timer(_chromeLeave, () => _hideChrome(force: true));
   }
 
   void _hideChrome({bool force = false}) {
@@ -301,7 +324,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
                 },
                 onExit: (_) {
                   _pointerOverChrome = false;
-                  _showChrome();
+                  _hideChromeSoon();
                 },
                 child: ImmersiveRail(
                   items: _items,

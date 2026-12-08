@@ -124,6 +124,20 @@ class PlayerSheetTile extends StatefulWidget {
 class _PlayerSheetTileState extends State<PlayerSheetTile> {
   bool _focused = false;
 
+  /// 自持的焦点节点。
+  ///
+  /// `InkWell` 不传 `focusNode` 时用的是它内部私有的那个，外面拿不到句柄；
+  /// 而鼠标移入时需要主动 `requestFocus()`，所以这里自己建一个兜底。
+  final FocusNode _ownNode = FocusNode(debugLabel: 'player-sheet-tile');
+
+  FocusNode get _node => widget.focusNode ?? _ownNode;
+
+  @override
+  void dispose() {
+    _ownNode.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -142,41 +156,104 @@ class _PlayerSheetTileState extends State<PlayerSheetTile> {
         ),
         boxShadow: _focused ? ImmersiveTokens.focusShadow(accent) : null,
       ),
-      child: InkWell(
-        focusNode: widget.focusNode,
-        autofocus: widget.autofocus,
-        canRequestFocus: widget.enabled,
-        onFocusChange: (value) {
-          if (mounted) setState(() => _focused = value);
+      child: MouseRegion(
+        // 桌面端鼠标移入即接管焦点：InkWell 不会因为悬停而聚焦，没有这一层时
+        // 焦点环只能靠方向键移动，鼠标指到哪一行绿框都还停在原处。
+        onEnter: (_) {
+          if (!widget.enabled || !mounted) return;
+          if (!_node.hasFocus) _node.requestFocus();
         },
-        borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
-        onTap: widget.enabled ? widget.onTap : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-          child: Row(
-            children: [
-              widget.leading,
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(widget.title),
-                    if (widget.subtitle != null)
-                      Text(
-                        widget.subtitle!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall,
-                      ),
-                  ],
+        child: InkWell(
+          focusNode: _node,
+          autofocus: widget.autofocus,
+          canRequestFocus: widget.enabled,
+          onFocusChange: (value) {
+            if (mounted) setState(() => _focused = value);
+          },
+          borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
+          onTap: widget.enabled ? widget.onTap : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            child: Row(
+              children: [
+                widget.leading,
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(widget.title),
+                      if (widget.subtitle != null)
+                        Text(
+                          widget.subtitle!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-              if (widget.trailing != null) widget.trailing!,
-            ],
+                if (widget.trailing != null) widget.trailing!,
+              ],
+            ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 面板里的开关行：鼠标移入即接管焦点。
+///
+/// 与 [PlayerSheetTile] 同一套悬停规则 —— `SwitchListTile` 自己也不会因为悬停而
+/// 聚焦，不包一层的话，桌面端鼠标指到开关上时焦点环还停在上一个条目。
+class PlayerSheetSwitchTile extends StatefulWidget {
+  const PlayerSheetSwitchTile({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    required this.title,
+    this.subtitle,
+    this.secondary,
+    this.contentPadding = EdgeInsets.zero,
+  });
+
+  final bool value;
+  final ValueChanged<bool> onChanged;
+  final Widget title;
+  final Widget? subtitle;
+  final Widget? secondary;
+  final EdgeInsetsGeometry? contentPadding;
+
+  @override
+  State<PlayerSheetSwitchTile> createState() => _PlayerSheetSwitchTileState();
+}
+
+class _PlayerSheetSwitchTileState extends State<PlayerSheetSwitchTile> {
+  final FocusNode _node = FocusNode(debugLabel: 'player-sheet-switch');
+
+  @override
+  void dispose() {
+    _node.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      onEnter: (_) {
+        if (!mounted || _node.hasFocus) return;
+        _node.requestFocus();
+      },
+      child: SwitchListTile.adaptive(
+        focusNode: _node,
+        contentPadding: widget.contentPadding,
+        value: widget.value,
+        onChanged: widget.onChanged,
+        secondary: widget.secondary,
+        title: widget.title,
+        subtitle: widget.subtitle,
       ),
     );
   }
