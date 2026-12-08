@@ -33,6 +33,7 @@ import 'bili_dash_fallback.dart';
 import 'dex_big_string.dart';
 import 'hyms_native.dart';
 import 'spider_env.dart';
+import 'spider_failure.dart';
 import 'spider_host.dart';
 export 'jar_spider_android.dart';
 
@@ -360,6 +361,29 @@ class JarSpiderService {
   /// 已经预热过（或正在预热）的源：同一个源只预热一次，避免反复拉起 JVM。
   final Set<String> _warmed = {};
 
+  /// 正在跑的预热：key 与 [_warmed] 一致，真实请求据此等待。
+  final Map<String, Future<void>> _warming = {};
+
+  static String _warmKeyOf(SourceBean site) =>
+      '${site.key}\u0000${site.jar}\u0000${site.api}';
+
+  /// 同源预热还在跑时等它做完。
+  ///
+  /// 预热与用户打开首页往往同时发生，两条链路都要「下载 JRE → dex 转换 → 起 JVM
+  /// → `init()` 解挑战」，抢同一份产物与进程，结果就是首次加载失败或两边都变慢。
+  /// 真实请求等预热结束再复用已经热好的 host，比各起各的快。
+  ///
+  /// 带超时：预热卡住时不能让首页永远等下去，超时后照常自己冷启动。
+  Future<void> _awaitWarmUp(SourceBean site) async {
+    final pending = _warming[_warmKeyOf(site)];
+    if (pending == null) return;
+    try {
+      await pending.timeout(const Duration(seconds: 90));
+    } catch (_) {
+      // 预热失败 / 超时都不影响真实请求：它会自己走一遍冷启动。
+    }
+  }
+
   /// 后台预热一个 JAR 源的常驻 host。
   ///
   /// 为什么需要它：JAR 源的**首次**调用要下载 JRE、做 jar→dex 转换、起 JVM、
@@ -378,13 +402,15 @@ class JarSpiderService {
   }) async {
     if (!site.isJarSpider) return false;
     if (!runtimeReady) return false;
-    final key = '${site.key}\u0000${site.jar}\u0000${site.api}';
+    final key = _warmKeyOf(site);
     if (!_warmed.add(key)) return true; // 已经预热过 / 正在预热
 
+    final done = Completer<void>();
+    _warming[key] = done.future;
     try {
-      // 用 home 而不是直接起 host：home 走的是和真实搜索完全相同的链路
-      // （加载脚本 → 起 serve host → spider.init → 首次请求），预热才有意义。
-      await home(site).timeout(timeout ?? const Duration(seconds: 90));
+      // 用 _home 而不是 home：预热自己不能再等自己（会死锁）。_home 走的是和真实
+      // 请求完全相同的链路（加载脚本 → 起 serve host → spider.init → 首次请求）。
+      await _home(site).timeout(timeout ?? const Duration(seconds: 90));
       _touchServe(site.key);
       AppLog.i('jar', '预热完成 ${site.key}');
       return true;
@@ -393,12 +419,14 @@ class JarSpiderService {
       _warmed.remove(key);
       AppLog.i('jar', '预热跳过 ${site.key}：${redactUrl('$e')}');
       return false;
+    } finally {
+      _warming.remove(key);
+      done.complete();
     }
   }
 
   /// 该源是否已经预热过（诊断 / 测试用）。
-  bool isWarmed(SourceBean site) =>
-      _warmed.contains('${site.key}\u0000${site.jar}\u0000${site.api}');
+  bool isWarmed(SourceBean site) => _warmed.contains(_warmKeyOf(site));
 
   /// 配置级的全局 spider jar（`SiteConfig.spider`），站点自带 `jar` 时优先站点。
   String globalJar = '';
@@ -447,8 +475,14 @@ class JarSpiderService {
   // ---------------------------------------------------------------------------
   // 调用接口（与 JS / PY 蜘蛛同构）
   // ---------------------------------------------------------------------------
+  /// 首页内容。真实请求会先等同源的预热跑完，避免两条冷启动链路抢同一份产物。
   Future<CmsResult> home(SourceBean site) async {
-    final text = await _invokeWithAowuFallback(site, 'homeContent', const []);
+    await _awaitWarmUp(site);
+    return _home(site);
+  }
+
+  Future<CmsResult> _home(SourceBean site) async {
+    final text = await _invokeHomeContent(site);
     _throwIfError(text);
     final body = MovieParser.parseJson(text);
     var items = MovieParser.toItems(body.movie, site.key);
@@ -489,6 +523,34 @@ class JarSpiderService {
       pagecount: body.movie?.pagecount ?? 0,
       total: body.movie?.recordcount ?? 0,
     );
+  }
+
+  /// `homeContent` 首次调用失败时自动重试一次。
+  ///
+  /// 为什么需要：JAR 源的**第一次**调用要走完整条冷启动链路（下载 JRE → jar→dex
+  /// 转换 → 起 JVM → 蜘蛛 `init()` 解挑战），而启动后的后台预热
+  /// （[warmUpSite]）与用户打开首页往往同时进行，两条链路抢同一份产物与进程。
+  /// 实测表现为「首次加载失败、点一下重试就正常」——因为重试时预热已经跑完。
+  ///
+  /// 只重试一次，且明确不可恢复的失败不重试（403 拒绝、需要 ext、运行时缺失）：
+  /// 那些重试多少次都一样，白等一倍时间。
+  Future<String> _invokeHomeContent(SourceBean site) async {
+    try {
+      return await _invokeWithAowuFallback(site, 'homeContent', const []);
+    } catch (e) {
+      if (!_retryableFirstHomeCall(e)) rethrow;
+      AppLog.w('jar', 'homeContent 首次调用失败，延迟后重试一次 ${site.key}：$e');
+      // 留一点时间让并发预热把冷启动那几步做完。
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      return _invokeWithAowuFallback(site, 'homeContent', const []);
+    }
+  }
+
+  static bool _retryableFirstHomeCall(Object error) {
+    final kind = classifySpiderFailure(error).kind;
+    return kind != SpiderFailureKind.accessDenied &&
+        kind != SpiderFailureKind.needsExt &&
+        kind != SpiderFailureKind.runtimeMissing;
   }
 
   Future<CmsResult> category(

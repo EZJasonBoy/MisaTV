@@ -2021,10 +2021,19 @@ class AppState extends ChangeNotifier {
   /// 启动后台预热 JAR 源：把 JRE 下载 / dex 转换 / JVM 冷启动 / `init()` 解挑战
   /// 这些几十秒的开销挪到用户点搜索之前。
   ///
-  /// 刻意做成**串行**：同时拉起多只 JVM 会互相抢 CPU 与磁盘，反而更慢，也会让
-  /// 首屏卡顿。运行时没装时整段跳过（`jarReady == false`），不静默下载运行时。
+  /// 顺序：**当前站点最先、且不等那 3 秒**——首页首屏就要用它，它决定用户看到
+  /// 第一屏的快慢；其余源再等一会儿串行预热（同时拉起多只 JVM 会互相抢 CPU 与
+  /// 磁盘，反而更慢）。运行时没装时整段跳过（`jarReady == false`），不静默下载运行时。
   Future<void> _warmUpJarSites() async {
     if (!jarReady) return;
+    final active = activeSite;
+    if (active != null && active.isJarSpider && active.searchable == 1) {
+      final ok = await sourceService.jar.warmUpSite(
+        active,
+        runtimeReady: jarReady,
+      );
+      AppLog.i('jar', '当前站点预热 ${active.key} → ${ok ? '完成' : '跳过'}');
+    }
     // 先等一会儿：启动瞬间有窗口创建、配置解析、封面加载等更急的事要做。
     await Future<void>.delayed(const Duration(seconds: 3));
     final sites = usableSites.where((s) => s.isJarSpider).toList();

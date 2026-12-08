@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../app.dart';
 import '../../models/site_config.dart';
 import '../../models/vod.dart';
+import '../../services/home_cache.dart';
 import '../../services/jar_spider/spider_failure.dart';
 import '../../services/quotes/movie_quotes.dart';
 import '../../state/app_state.dart';
@@ -54,6 +55,11 @@ class _HomePageState extends State<HomePage> {
   /// 加载超过几秒后显示「首次转换 / 解包」提示，避免只看到骨架屏。
   Timer? _slowTimer;
   bool _slowLoading = false;
+
+  /// 已用缓存内容渲染首页、后台刷新还没回来。
+  ///
+  /// 这时不再显示骨架屏（已有内容可看），只在网格上方挂一条「正在更新」。
+  bool _revalidating = false;
 
   /// 站点 / 分类切换后，旧请求的结果直接丢弃。
   int _loadSeq = 0;
@@ -201,6 +207,7 @@ class _HomePageState extends State<HomePage> {
         _loading = false;
         _loadingMore = false;
         _slowLoading = false;
+        _revalidating = false;
         _error = null;
         _tid = null;
         _pg = 1;
@@ -221,6 +228,7 @@ class _HomePageState extends State<HomePage> {
         _loading = false;
         _loadingMore = false;
         _slowLoading = false;
+        _revalidating = false;
         _error = null;
         _tid = null;
         _pg = 1;
@@ -236,6 +244,7 @@ class _HomePageState extends State<HomePage> {
       _loading = true;
       _loadingMore = false;
       _slowLoading = false;
+      _revalidating = false;
       _error = null;
       _tid = null;
       _filters = {};
@@ -245,7 +254,42 @@ class _HomePageState extends State<HomePage> {
       _items.clear();
       _hidden = 0;
     });
-    _startSlowHint();
+    // JAR 源冷启动要十几秒到几分钟：先把上次成功的首页内容顶上，后台照常请求，
+    // 回来后整页替换并写盘。CMS / JS / PY 源本来就快，不走缓存。
+    final cacheKey = site.isJarSpider
+        ? homeCacheKey(profileId: app.activeProfileId ?? '', site: site)
+        : null;
+    if (cacheKey != null) {
+      final text = await homeCacheRead(cacheKey);
+      if (!mounted || seq != _loadSeq) return;
+      final cached = text == null
+          ? null
+          : decodeHomeCache(
+              text,
+              nowMs: DateTime.now().millisecondsSinceEpoch,
+            )?.result;
+      if (cached != null && cached.items.isNotEmpty) {
+        final visible = _visibleItems(app, cached.items);
+        final classes = _visibleClasses(app, cached.classes);
+        _stopSlowHint();
+        setState(() {
+          _data = CmsResult(
+            classes: classes,
+            items: visible,
+            page: cached.page,
+            pagecount: cached.pagecount,
+            total: cached.total,
+            homeFallback: cached.homeFallback,
+          );
+          _items
+            ..clear()
+            ..addAll(visible);
+          _hidden = cached.items.length - visible.length;
+          _revalidating = true;
+        });
+      }
+    }
+    if (!_revalidating) _startSlowHint();
     try {
       final result = await app.sourceService
           .home(site)
@@ -269,13 +313,26 @@ class _HomePageState extends State<HomePage> {
         _hidden = result.items.length - visible.length;
         _loading = false;
         _slowLoading = false;
+        _revalidating = false;
       });
+      if (cacheKey != null && result.items.isNotEmpty) {
+        unawaited(
+          homeCacheWrite(
+            cacheKey,
+            encodeHomeCache(
+              result,
+              savedAtMs: DateTime.now().millisecondsSinceEpoch,
+            ),
+          ),
+        );
+      }
     } on TimeoutException {
       if (!mounted || seq != _loadSeq) return;
       _stopSlowHint();
       setState(() {
         _loading = false;
         _slowLoading = false;
+        _revalidating = false;
         _error = _timeoutMessage(site);
       });
     } catch (e) {
@@ -284,6 +341,7 @@ class _HomePageState extends State<HomePage> {
       setState(() {
         _loading = false;
         _slowLoading = false;
+        _revalidating = false;
         _error = classifySpiderFailure(e).message;
       });
     }
@@ -317,6 +375,7 @@ class _HomePageState extends State<HomePage> {
         _loading = true;
         _loadingMore = false;
         _slowLoading = false;
+        _revalidating = false;
         _error = null;
       }
       _tid = tid;
@@ -669,7 +728,7 @@ class _HomePageState extends State<HomePage> {
                           ),
                         ),
                       ),
-                    if (_loading) ...[
+                    if (_loading && !_revalidating) ...[
                       SliverToBoxAdapter(
                         child: Padding(
                           padding: EdgeInsets.fromLTRB(
@@ -729,7 +788,42 @@ class _HomePageState extends State<HomePage> {
                               : '换一个站点或分类看看',
                         ),
                       )
-                    else
+                    else ...[
+                      if (_revalidating)
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              isNarrow ? 18 : 28,
+                              0,
+                              isNarrow ? 18 : 28,
+                              10,
+                            ),
+                            child: Row(
+                              children: [
+                                const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    '正在更新「${site.displayName}」的最新内容…',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.labelMedium
+                                        ?.copyWith(
+                                          color: theme.colorScheme.onSurface
+                                              .withValues(alpha: 0.6),
+                                        ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(
                           isNarrow ? 18 : 28,
@@ -754,6 +848,7 @@ class _HomePageState extends State<HomePage> {
                           }, childCount: _items.length),
                         ),
                       ),
+                    ],
                     if (!_loading && _items.isNotEmpty && _tid != null)
                       SliverToBoxAdapter(
                         child: Padding(
