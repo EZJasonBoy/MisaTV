@@ -631,200 +631,193 @@ class _ImmersiveCardState extends State<ImmersiveCard> {
       onFocusChange: (hasFocus) {
         if (hasFocus) widget.onFocus?.call();
       },
-      builder: (context, active) => AnimatedScale(
-        scale: active ? ImmersiveTokens.scaleCard : 1,
-        duration: ImmersiveTokens.focusDuration,
-        curve: ImmersiveTokens.focusCurve,
-        child: SizedBox(
-          width: widget.width,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(
-                    ImmersiveTokens.radiusCard,
-                  ),
-                  border: Border.all(
-                    color: active
-                        ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
-                        : ImmersiveTokens.stroke,
-                    width: active ? ImmersiveTokens.ringWidth : 1,
-                  ),
-                  boxShadow: active
-                      ? [
-                          ...ImmersiveTokens.focusShadow(
-                            theme.colorScheme.primary,
-                          ),
-                          const BoxShadow(
-                            color: Color(0x80000000),
-                            blurRadius: 12,
-                            offset: Offset(0, 6),
-                          ),
-                        ]
-                      : const [],
+      builder: (context, active) => SizedBox(
+        // 整卡不做聚焦放大：这些卡片都排在 GridView / 货架里，缩放 1.08 会让卡片
+        // 超出自己的格子，而滚动视口会把溢出部分裁掉 —— 最左侧那张的图片和文字
+        // 因此被切掉一截。放大改由下面 ClipRRect 里的封面承担：它被圆角框裁住，
+        // 无论放大多少都不会出框。
+        width: widget.width,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(ImmersiveTokens.radiusCard),
+                border: Border.all(
+                  color: active
+                      ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
+                      : ImmersiveTokens.stroke,
+                  width: active ? ImmersiveTokens.ringWidth : 1,
                 ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: AspectRatio(
-                    // 沉浸货架 / 搜索 / 历史 / 收藏统一用竖版海报，
-                    // 只有 Hero 与详情页背景才走横图补图逻辑。
-                    aspectRatio: 2 / 3,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        AnimatedScale(
-                          scale: active ? 1.035 : 1,
-                          duration: const Duration(milliseconds: 220),
-                          curve: Curves.easeOut,
-                          child: _ImmersivePoster(
-                            url: widget.fallback,
-                            headers: widget.imageHeaders,
-                            title: widget.title,
+                boxShadow: active
+                    ? [
+                        ...ImmersiveTokens.focusShadow(
+                          theme.colorScheme.primary,
+                        ),
+                        const BoxShadow(
+                          color: Color(0x80000000),
+                          blurRadius: 12,
+                          offset: Offset(0, 6),
+                        ),
+                      ]
+                    : const [],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: AspectRatio(
+                  // 沉浸货架 / 搜索 / 历史 / 收藏统一用竖版海报，
+                  // 只有 Hero 与详情页背景才走横图补图逻辑。
+                  aspectRatio: 2 / 3,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      AnimatedScale(
+                        // 封面自己放大，被 ClipRRect 裁在卡片框内。
+                        scale: active ? 1.06 : 1,
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOut,
+                        child: _ImmersivePoster(
+                          url: widget.fallback,
+                          headers: widget.imageHeaders,
+                          title: widget.title,
+                        ),
+                      ),
+                      // 与常规 PosterCard 一致：悬停 / 键盘 / 遥控器聚焦时
+                      // 明确显示可激活。目录项用文件夹图标，资源项用播放图标。
+                      if (active)
+                        Positioned.fill(
+                          child: ColoredBox(
+                            color: Colors.black.withValues(alpha: 0.18),
+                            child: Center(
+                              child: CircleAvatar(
+                                radius: 22,
+                                backgroundColor: Colors.white24,
+                                child: Icon(
+                                  widget.badge == '分类'
+                                      ? Icons.folder_rounded
+                                      : Icons.play_arrow_rounded,
+                                  color: Colors.white,
+                                  size: 30,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
-                        // 与常规 PosterCard 一致：悬停 / 键盘 / 遥控器聚焦时
-                        // 明确显示可激活。目录项用文件夹图标，资源项用播放图标。
-                        if (active)
-                          Positioned.fill(
-                            child: ColoredBox(
-                              color: Colors.black.withValues(alpha: 0.18),
-                              child: Center(
-                                child: CircleAvatar(
-                                  radius: 22,
-                                  backgroundColor: Colors.white24,
-                                  child: Icon(
-                                    widget.badge == '分类'
-                                        ? Icons.folder_rounded
-                                        : Icons.play_arrow_rounded,
-                                    color: Colors.white,
-                                    size: 30,
-                                  ),
-                                ),
-                              ),
+                      if (widget.showText)
+                        const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [Colors.transparent, Color(0xB3000000)],
+                              stops: [0.55, 1],
                             ),
                           ),
-                        if (widget.showText)
-                          const DecoratedBox(
+                        ),
+                      if (widget.badge.isNotEmpty)
+                        Positioned(
+                          left: 10,
+                          top: 10,
+                          child: DecoratedBox(
                             decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [Colors.transparent, Color(0xB3000000)],
-                                stops: [0.55, 1],
-                              ),
+                              color: Colors.black.withValues(alpha: 0.62),
+                              borderRadius: BorderRadius.circular(6),
                             ),
-                          ),
-                        if (widget.badge.isNotEmpty)
-                          Positioned(
-                            left: 10,
-                            top: 10,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.62),
-                                borderRadius: BorderRadius.circular(6),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
                               ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 3,
-                                ),
-                                child: Text(
-                                  widget.badge,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w700,
-                                  ),
+                              child: Text(
+                                widget.badge,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ),
                           ),
-                        if (widget.progress > 0)
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            child: ClipRRect(
-                              borderRadius: const BorderRadius.vertical(
-                                bottom: Radius.circular(12),
-                              ),
-                              child: LinearProgressIndicator(
-                                value: widget.progress.clamp(0.0, 1.0),
-                                minHeight: 4,
-                                backgroundColor: Colors.black.withValues(
-                                  alpha: 0.34,
-                                ),
+                        ),
+                      if (widget.progress > 0)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: ClipRRect(
+                            borderRadius: const BorderRadius.vertical(
+                              bottom: Radius.circular(12),
+                            ),
+                            child: LinearProgressIndicator(
+                              value: widget.progress.clamp(0.0, 1.0),
+                              minHeight: 4,
+                              backgroundColor: Colors.black.withValues(
+                                alpha: 0.34,
                               ),
                             ),
                           ),
-                        if (widget.showText)
-                          Positioned(
-                            left: 12,
-                            right: 12,
-                            bottom: 10,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
+                        ),
+                      if (widget.showText)
+                        Positioned(
+                          left: 12,
+                          right: 12,
+                          bottom: 10,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                widget.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  shadows: const [
+                                    Shadow(blurRadius: 8, color: Colors.black),
+                                  ],
+                                ),
+                              ),
+                              if (widget.subtitle.isNotEmpty)
                                 Text(
-                                  widget.title,
-                                  maxLines: 2,
+                                  widget.subtitle,
+                                  maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.titleSmall?.copyWith(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w700,
-                                    shadows: const [
-                                      Shadow(
-                                        blurRadius: 8,
-                                        color: Colors.black,
-                                      ),
-                                    ],
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: Colors.white.withValues(alpha: 0.66),
                                   ),
                                 ),
-                                if (widget.subtitle.isNotEmpty)
-                                  Text(
-                                    widget.subtitle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: Colors.white.withValues(
-                                        alpha: 0.66,
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
+                            ],
                           ),
-                      ],
-                    ),
+                        ),
+                    ],
                   ),
                 ),
               ),
-              if (!widget.showText) ...[
-                const SizedBox(height: 8),
+            ),
+            if (!widget.showText) ...[
+              const SizedBox(height: 8),
+              Text(
+                widget.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontSize: 15,
+                  height: 1.25,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              if (widget.subtitle.isNotEmpty)
                 Text(
-                  widget.title,
-                  maxLines: 2,
+                  widget.subtitle,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontSize: 15,
-                    height: 1.25,
-                    fontWeight: FontWeight.w800,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: Colors.white.withValues(alpha: 0.58),
                   ),
                 ),
-                if (widget.subtitle.isNotEmpty)
-                  Text(
-                    widget.subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: Colors.white.withValues(alpha: 0.58),
-                    ),
-                  ),
-              ],
             ],
-          ),
+          ],
         ),
       ),
     );
@@ -879,157 +872,156 @@ class ImmersiveWideCard extends StatelessWidget {
       onFocusChange: (focused) {
         if (focused) onFocus?.call();
       },
-      builder: (context, active) => AnimatedScale(
-        scale: active ? ImmersiveTokens.scaleCard : 1,
-        duration: ImmersiveTokens.focusDuration,
-        curve: ImmersiveTokens.focusCurve,
-        child: SizedBox(
-          width: width,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(
-                    ImmersiveTokens.radiusWideCard,
-                  ),
-                  border: Border.all(
-                    color: active
-                        ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
-                        : ImmersiveTokens.stroke,
-                    width: active ? ImmersiveTokens.ringWidth : 1,
-                  ),
-                  boxShadow: active
-                      ? ImmersiveTokens.focusShadow(theme.colorScheme.primary)
-                      : const [],
+      builder: (context, active) => SizedBox(
+        // 整卡不做聚焦放大：横卡都排在横向货架里，缩放 1.08 会让卡片溢出货架的
+        // 可视范围而被滚动视口裁掉（最左侧那张最明显）。放大只发生在 ClipRRect
+        // 里的封面上，永远出不了卡片框。
+        width: width,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(
+                  ImmersiveTokens.radiusWideCard,
                 ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: AspectRatio(
-                    aspectRatio: 16 / 9,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        AnimatedScale(
-                          scale: active ? 1.035 : 1,
-                          duration: const Duration(milliseconds: 240),
-                          curve: Curves.easeOut,
-                          child: _ImmersivePoster(
-                            url: fallback,
-                            headers: imageHeaders,
-                            title: title,
+                border: Border.all(
+                  color: active
+                      ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
+                      : ImmersiveTokens.stroke,
+                  width: active ? ImmersiveTokens.ringWidth : 1,
+                ),
+                boxShadow: active
+                    ? ImmersiveTokens.focusShadow(theme.colorScheme.primary)
+                    : const [],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      AnimatedScale(
+                        // 封面自己放大，被 ClipRRect 裁在卡片框内。
+                        scale: active ? 1.06 : 1,
+                        duration: const Duration(milliseconds: 240),
+                        curve: Curves.easeOut,
+                        child: _ImmersivePoster(
+                          url: fallback,
+                          headers: imageHeaders,
+                          title: title,
+                        ),
+                      ),
+                      const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Color(0x22000000),
+                              Colors.transparent,
+                              Color(0xE6000000),
+                            ],
+                            stops: [0, 0.42, 1],
                           ),
                         ),
-                        const DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                Color(0x22000000),
-                                Colors.transparent,
-                                Color(0xE6000000),
-                              ],
-                              stops: [0, 0.42, 1],
-                            ),
-                          ),
-                        ),
-                        if (badge.isNotEmpty)
-                          Positioned(
-                            left: 12,
-                            top: 12,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.68),
-                                borderRadius: BorderRadius.circular(7),
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.12),
-                                ),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 9,
-                                  vertical: 4,
-                                ),
-                                child: Text(
-                                  badge,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        if (active)
-                          const Positioned(
-                            right: 12,
-                            top: 12,
-                            child: CircleAvatar(
-                              radius: 18,
-                              backgroundColor: Color(0xE60D1410),
-                              child: Icon(
-                                Icons.play_arrow_rounded,
-                                color: Colors.white,
-                                size: 24,
-                              ),
-                            ),
-                          ),
+                      ),
+                      if (badge.isNotEmpty)
                         Positioned(
-                          left: 14,
-                          right: 14,
-                          bottom: 13,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                title,
+                          left: 12,
+                          top: 12,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.68),
+                              borderRadius: BorderRadius.circular(7),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.12),
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
+                              ),
+                              child: Text(
+                                badge,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleMedium?.copyWith(
+                                style: theme.textTheme.labelSmall?.copyWith(
                                   color: Colors.white,
                                   fontWeight: FontWeight.w800,
-                                  shadows: const [
-                                    Shadow(blurRadius: 10, color: Colors.black),
-                                  ],
                                 ),
                               ),
-                              if (subtitle.isNotEmpty)
-                                Text(
-                                  subtitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.labelMedium?.copyWith(
-                                    color: Colors.white.withValues(alpha: 0.72),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (progress > 0)
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            child: LinearProgressIndicator(
-                              value: progress.clamp(0.0, 1.0),
-                              minHeight: 5,
-                              backgroundColor: Colors.white.withValues(
-                                alpha: 0.18,
-                              ),
-                              color: theme.colorScheme.primary,
                             ),
                           ),
-                      ],
-                    ),
+                        ),
+                      if (active)
+                        const Positioned(
+                          right: 12,
+                          top: 12,
+                          child: CircleAvatar(
+                            radius: 18,
+                            backgroundColor: Color(0xE60D1410),
+                            child: Icon(
+                              Icons.play_arrow_rounded,
+                              color: Colors.white,
+                              size: 24,
+                            ),
+                          ),
+                        ),
+                      Positioned(
+                        left: 14,
+                        right: 14,
+                        bottom: 13,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w800,
+                                shadows: const [
+                                  Shadow(blurRadius: 10, color: Colors.black),
+                                ],
+                              ),
+                            ),
+                            if (subtitle.isNotEmpty)
+                              Text(
+                                subtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: Colors.white.withValues(alpha: 0.72),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (progress > 0)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: LinearProgressIndicator(
+                            value: progress.clamp(0.0, 1.0),
+                            minHeight: 5,
+                            backgroundColor: Colors.white.withValues(
+                              alpha: 0.18,
+                            ),
+                            color: theme.colorScheme.primary,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

@@ -7,14 +7,14 @@ import 'package:flutter/services.dart';
 import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../core/platform/window_service.dart';
-import '../pages/features_page.dart';
-import '../pages/settings_page.dart';
+import 'immersive_features_page.dart';
 import 'immersive_home_page.dart';
 import 'immersive_library_page.dart';
 import 'immersive_live_page.dart';
 import 'immersive_metrics.dart';
 import 'immersive_rail.dart';
 import 'immersive_search_page.dart';
+import 'immersive_settings_page.dart';
 import 'immersive_widgets.dart';
 
 /// 沉浸观影模式的外壳：顶部细导航 + 全屏页面。
@@ -28,8 +28,6 @@ class ImmersiveShell extends StatefulWidget {
 class _ImmersiveShellState extends State<ImmersiveShell> {
   int _index = 0;
   int _handledSearchSeq = 0;
-  final GlobalKey<SettingsPageState> _settingsKey =
-      GlobalKey<SettingsPageState>();
   Timer? _clock;
   String _time = '';
   DateTime? _lastRootBackAt;
@@ -258,15 +256,8 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
       1 => const ImmersiveSearchPage(),
       2 => const ImmersiveLivePage(),
       3 => const ImmersiveLibraryPage(),
-      // 功能页与设置页一样用常规页面：它是表单式的开关列表，
-      4 => Padding(
-        padding: EdgeInsets.only(top: ImmersiveMetrics.of(context).contentTop),
-        child: const FeaturesPage(),
-      ),
-      _ => Padding(
-        padding: EdgeInsets.only(top: ImmersiveMetrics.of(context).contentTop),
-        child: SettingsPage(key: _settingsKey),
-      ),
+      4 => const ImmersiveFeaturesPage(),
+      _ => const ImmersiveSettingsPage(),
     };
   }
 
