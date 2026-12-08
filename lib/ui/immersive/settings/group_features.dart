@@ -5,6 +5,7 @@ import '../../../models/user_data.dart';
 import '../../../state/app_state.dart';
 import '../../widgets/boss_key_dialog.dart';
 import '../../widgets/content_filter_panel.dart';
+import '../../widgets/drive_share_push.dart';
 import '../../widgets/watch_party_panel.dart';
 import '../immersive_settings_widgets.dart';
 
@@ -22,6 +23,20 @@ List<TvGroup> featuresGroups(AppState app) => [
         title: '打开一起看',
         hint: '通过 Syncplay 服务器跨网同步播放进度，同一房间的人一起播放 / 暂停 / 拖动',
         run: (context) => showWatchPartySheet(context, app),
+      ),
+    ],
+  ),
+  TvGroup(
+    title: '推送',
+    icon: Icons.send_rounded,
+    items: [
+      TvActionItem(
+        icon: Icons.send_rounded,
+        title: '推送网盘分享链接',
+        hint:
+            '粘贴夸克 / UC / 百度网盘的分享链接，用本机已绑定的账号解链后直接播放；'
+            '只读分享，不转存、不写入网盘（${driveSharePushStatus(app)}）',
+        run: (context) => showDriveSharePushDialog(context, app),
       ),
     ],
   ),

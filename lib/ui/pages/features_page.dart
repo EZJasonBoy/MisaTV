@@ -8,6 +8,7 @@ import '../../services/lan/lan_discovery.dart';
 import '../../state/app_state.dart';
 import '../widgets/boss_key_dialog.dart';
 import '../widgets/content_filter_panel.dart';
+import '../widgets/drive_share_push.dart';
 import '../widgets/glass.dart';
 import '../widgets/watch_party_panel.dart';
 
@@ -69,6 +70,33 @@ class FeaturesPage extends StatelessWidget {
                     ),
                   ),
                   child: WatchPartyPanel(app: app),
+                ),
+                const SizedBox(height: 16),
+                _FeatureCard(
+                  title: '推送',
+                  icon: Icons.send_rounded,
+                  trailing: Text(
+                    driveSharePushStatus(app),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      Icons.send_rounded,
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.72,
+                      ),
+                    ),
+                    title: const Text('推送网盘分享链接'),
+                    subtitle: const Text(
+                      '粘贴夸克 / UC / 百度网盘的分享链接，用本机已绑定的账号解链后直接播放；'
+                      '只读分享，不转存、不写入网盘',
+                    ),
+                    onTap: () => showDriveSharePushDialog(context, app),
+                  ),
                 ),
                 const SizedBox(height: 16),
                 _FeatureCard(
@@ -192,7 +220,10 @@ class FeaturesPage extends StatelessWidget {
 
 /// 功能区卡片：与设置页的 _SettingsCard 同一套玻璃拟态，但属于本页私有，
 /// 不复用设置页的私有 part（那会把整棵设置页拖进功能页的编译单元）。
-class _FeatureCard extends StatelessWidget {
+///
+/// **默认折叠**：和设置页的分类一样，点标题栏展开 / 收起；折叠时只留标题与
+/// 右侧状态摘要（已开启 / 已关闭 / 房主 …），状态仍然一眼可见。
+class _FeatureCard extends StatefulWidget {
   const _FeatureCard({
     required this.title,
     required this.icon,
@@ -206,6 +237,13 @@ class _FeatureCard extends StatelessWidget {
   final Widget? trailing;
 
   @override
+  State<_FeatureCard> createState() => _FeatureCardState();
+}
+
+class _FeatureCardState extends State<_FeatureCard> {
+  bool _expanded = false;
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return GlassPanel(
@@ -214,26 +252,41 @@ class _FeatureCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(0, 10, 0, 6),
-            child: Row(
-              children: [
-                Icon(icon, size: 20, color: theme.colorScheme.primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(0, 10, 0, 6),
+              child: Row(
+                children: [
+                  Icon(widget.icon, size: 20, color: theme.colorScheme.primary),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      widget.title,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
-                ),
-                ?trailing,
-              ],
+                  ?widget.trailing,
+                  const SizedBox(width: 4),
+                  AnimatedRotation(
+                    turns: _expanded ? 0.5 : 0,
+                    duration: const Duration(milliseconds: 150),
+                    child: Icon(
+                      Icons.expand_more_rounded,
+                      size: 20,
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.65,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-          const Divider(height: 12),
-          child,
+          if (_expanded) ...[const Divider(height: 12), widget.child],
         ],
       ),
     );
