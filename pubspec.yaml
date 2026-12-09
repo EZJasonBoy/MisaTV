@@ -66,6 +66,7 @@ flutter:
           weight: 700
   assets:
     - assets/images/
+    - assets/images/ai/
     - assets/js_lib/
     - assets/node_runner/
     - assets/node_runtime/

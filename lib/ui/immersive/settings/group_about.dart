@@ -76,25 +76,22 @@ Future<void> showSpecialThanksSheet(BuildContext context) {
           child: SingleChildScrollView(
             child: SpecialThanksSection(
               avatarSize: 44,
-              itemWrapper: (context, contributor, onTap, child) =>
-                  ImmersiveFocusable(
-                    onTap: onTap,
-                    builder: (context, active) => Container(
-                      padding: const EdgeInsets.all(3),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: active
-                              ? ImmersiveTokens.focusRing(
-                                  theme.colorScheme.primary,
-                                )
-                              : Colors.transparent,
-                          width: active ? ImmersiveTokens.ringWidth : 1,
-                        ),
-                      ),
-                      child: child,
+              itemWrapper: (context, onTap, child) => ImmersiveFocusable(
+                onTap: onTap,
+                builder: (context, active) => Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: active
+                          ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
+                          : Colors.transparent,
+                      width: active ? ImmersiveTokens.ringWidth : 1,
                     ),
                   ),
+                  child: child,
+                ),
+              ),
             ),
           ),
         ),
