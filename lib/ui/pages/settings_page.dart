@@ -1367,6 +1367,17 @@ class SettingsPageState extends State<SettingsPage> {
                           subtitle: const Text('退出播放器时保存进度，下次继续'),
                           contentPadding: EdgeInsets.zero,
                         ),
+                        SwitchListTile.adaptive(
+                          value: app.playerSettings.miniWindowDragAnywhere,
+                          onChanged: (v) => app.setPlayerSettings(
+                            app.playerSettings.copyWith(
+                              miniWindowDragAnywhere: v,
+                            ),
+                          ),
+                          title: const Text('允许拖动小窗'),
+                          subtitle: const Text('小窗模式下按住画面即可拖动窗口；关闭时只有顶栏能拖'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
                         ListTile(
                           contentPadding: EdgeInsets.zero,
                           title: const Text('历史保留条数'),

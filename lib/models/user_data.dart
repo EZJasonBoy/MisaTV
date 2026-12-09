@@ -411,6 +411,7 @@ class PlayerSettings {
     this.bossKey = kUnsetBossKey,
     this.autoLandscape = true,
     this.useFfmpeg = true,
+    this.miniWindowDragAnywhere = false,
   });
   final double speed;
   final bool autoPlayNext;
@@ -460,6 +461,12 @@ class PlayerSettings {
   /// 只有顶栏能拖动窗口，单击才能看到顶栏等于「想移动窗口得先点一下」。
   final bool chromeOnMouseMove;
 
+  /// 小窗模式下允许**按住画面**直接拖动窗口（默认关）。
+  ///
+  /// 关掉保持现状：只有顶栏能拖窗口。开启后小窗里按住画面即可挪位置，
+  /// 代价是小窗里画面上的左右滑动（调进度 / 音量）会被窗口拖动接管。
+  final bool miniWindowDragAnywhere;
+
   /// [popOutPlayer] 的实际生效值：沉浸观影模式是独占全屏的大屏布局，
   /// 此时独立窗口一律不弹（设置本身保留，退出沉浸后自动恢复）。
   bool get effectivePopOutPlayer => popOutPlayer && !immersiveMode;
@@ -508,6 +515,7 @@ class PlayerSettings {
     double? immersiveFontScale,
     bool? popOutPlayer,
     bool? chromeOnMouseMove,
+    bool? miniWindowDragAnywhere,
     String? tmdbApiKey,
     String? tmdbReadToken,
     String? bossKey,
@@ -544,6 +552,8 @@ class PlayerSettings {
     immersiveFontScale: immersiveFontScale ?? this.immersiveFontScale,
     popOutPlayer: popOutPlayer ?? this.popOutPlayer,
     chromeOnMouseMove: chromeOnMouseMove ?? this.chromeOnMouseMove,
+    miniWindowDragAnywhere:
+        miniWindowDragAnywhere ?? this.miniWindowDragAnywhere,
     tmdbApiKey: tmdbApiKey ?? this.tmdbApiKey,
     tmdbReadToken: tmdbReadToken ?? this.tmdbReadToken,
     bossKey: normalizeBossKey(bossKey ?? this.bossKey),
@@ -632,6 +642,7 @@ class PlayerSettings {
     'immersiveFontScale': immersiveFontScale,
     'popOutPlayer': popOutPlayer,
     'chromeOnMouseMove': chromeOnMouseMove,
+    'miniWindowDragAnywhere': miniWindowDragAnywhere,
     'tmdbApiKey': tmdbApiKey,
     'tmdbReadToken': tmdbReadToken,
     'bossKey': bossKey,
@@ -700,6 +711,8 @@ class PlayerSettings {
       popOutPlayer: (j['popOutPlayer'] as bool?) ?? false,
       // 旧配置没有这一项：按新默认（移动鼠标即唤出）处理。
       chromeOnMouseMove: (j['chromeOnMouseMove'] as bool?) ?? true,
+      // 默认关：保持「只有顶栏能拖窗口」的现状，避免误触。
+      miniWindowDragAnywhere: (j['miniWindowDragAnywhere'] as bool?) ?? false,
       tmdbApiKey: (j['tmdbApiKey'] ?? '').toString().trim(),
       tmdbReadToken: (j['tmdbReadToken'] ?? '').toString().trim(),
       bossKey: normalizeBossKey((j['bossKey'] ?? '').toString()),

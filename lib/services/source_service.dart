@@ -38,6 +38,47 @@ class SourceService {
 
   late final List<SourceAdapter> _adapters;
 
+  /// 详情短时缓存：同一集短时间内重复进入（返回 / 重新点进来）不再重新请求。
+  ///
+  /// 只缓存**成功**结果且 TTL 很短（45 秒）：详情里的播放地址可能是带时效的签名直链，
+  /// 缓存过久会拿到过期地址，所以宁可短不可长。缓存键含站点 key，换源不串。
+  final Map<String, _DetailCacheEntry> _detailCache =
+      <String, _DetailCacheEntry>{};
+  static const Duration _detailTtl = Duration(seconds: 45);
+  static const int _detailCacheMax = 40;
+
+  /// 清空详情缓存（换订阅 / 退出登录等凭据变化时调用，避免拿到旧数据）。
+  void clearDetailCache() => _detailCache.clear();
+
+  /// 取详情（带短时缓存）。命中未过期缓存时直接返回，不发请求。
+  Future<VodDetail?> _detailCached(
+    SourceBean site,
+    String id,
+    String name,
+  ) async {
+    final key = '${site.key}|$id';
+    final hit = _detailCache[key];
+    if (hit != null && DateTime.now().difference(hit.at) < _detailTtl) {
+      AppLog.i('source', 'detail 命中缓存 key=${site.key} id=${shorten(id, 60)}');
+      return hit.detail;
+    }
+    final detail = await _adapterFor(site).detail(site, id, name: name);
+    final result = detail?.copyWith(detailRequestId: id);
+    if (result != null) {
+      _detailCache[key] = _DetailCacheEntry(result, DateTime.now());
+      if (_detailCache.length > _detailCacheMax) {
+        // 先清过期项；还超就淘汰最早写入的一条。
+        _detailCache.removeWhere(
+          (_, e) => DateTime.now().difference(e.at) >= _detailTtl,
+        );
+        if (_detailCache.length > _detailCacheMax) {
+          _detailCache.remove(_detailCache.keys.first);
+        }
+      }
+    }
+    return result;
+  }
+
   SourceAdapter _adapterFor(SourceBean site) =>
       _adapters.firstWhere((adapter) => adapter.supports(site));
 
@@ -116,10 +157,7 @@ class SourceService {
   }) => _logged(
     'detail',
     site,
-    () async {
-      final detail = await _adapterFor(site).detail(site, id, name: name);
-      return detail?.copyWith(detailRequestId: id);
-    },
+    () => _detailCached(site, id, name),
     note: 'id=${shorten(id, 80)}',
     summarize: (d) => d == null
         ? 'null'
@@ -356,4 +394,12 @@ class SourceService {
       return '';
     }
   }
+}
+
+/// 详情短时缓存项：内容 + 写入时间（用于 TTL 判断）。
+class _DetailCacheEntry {
+  const _DetailCacheEntry(this.detail, this.at);
+
+  final VodDetail detail;
+  final DateTime at;
 }
