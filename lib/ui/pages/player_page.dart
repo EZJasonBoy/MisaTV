@@ -31,6 +31,7 @@ import '../widgets/danmaku_overlay.dart';
 import '../widgets/hover_marquee_text.dart';
 import '../widgets/hyms_captcha_dialog.dart';
 import '../widgets/mouse_drag_scroll.dart';
+import '../widgets/party_chat_overlay.dart';
 import '../widgets/player_overlay_settings.dart';
 import '../widgets/player_key_help.dart';
 import '../widgets/sleep_timer_sheet.dart';
@@ -477,6 +478,10 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 一起看：已消费的远端状态序号，避免同一条暂停 / 拖动被重复应用。
   int _partyActionAppliedSeq = 0;
+
+  /// 一起看：刚做过显式进度对齐（自己拖动 / 跟随对方拖动）时，
+  /// 这之前不再被对方的**普通**状态拽回旧位置（对方还没跟上时尤其明显）。
+  int _partySeekHoldUntil = 0;
 
   /// 播放器「详情」悬浮层开关与每秒刷新时钟 / 网速的计时器。
   bool _detailsVisible = false;
@@ -2268,14 +2273,9 @@ class _PlayerPageState extends State<PlayerPage>
     if (safe < Duration.zero) safe = Duration.zero;
     if (total > Duration.zero && safe > total) safe = total;
     controller.seekTo(safe);
-    // 一起看：观众拖动进度会同步给房主；播放 / 暂停状态按本地当下状态带上
-    // （房主只跟随暂停，不会因为这条消息被拉起来播放）。
-    unawaited(
-      _publishPartyAction(
-        positionSeconds: safe.inMilliseconds / 1000.0,
-        paused: !(_playing || controller.value.isPlaying),
-      ),
-    );
+    // 一起看：显式拖动必须带 doSeek 上报（房主与观众都要发），否则对方只能
+    // 等 1.5 秒心跳被动对齐，还会被随后到达的旧位置广播拽回去。
+    unawaited(_publishPartySeek(safe));
   }
 
   /// 手机全屏横向滑动：按屏幕宽度映射成进度，松手才真正 seek。
@@ -3492,6 +3492,10 @@ class _PlayerPageState extends State<PlayerPage>
                 IgnorePointer(
                   child: ColoredBox(color: Colors.black.withValues(alpha: dim)),
                 ),
+              // 一起看：聊天悬浮窗放在最上层（控制栏也盖不住它），
+              // 控制栏隐藏时自动压暗。
+              if (_app.watchParty.active && !_live)
+                PartyChatFab(app: _app, controlsVisible: _controls),
             ],
           );
         },
@@ -3552,6 +3556,10 @@ class _PlayerPageState extends State<PlayerPage>
                       density: _app.danmakuSettings.density,
                       regionRatio: _app.danmakuSettings.regionRatio,
                     ),
+                    // 一起看：聊天消息像弹幕一样滚过（独立泳道 + 胶囊底，
+                    // 与弹幕区分开）。
+                    if (_app.watchParty.active && !_live && !_mini)
+                      PartyChatDanmaku(app: _app),
                     if (_bufferingHint || _resolving)
                       const Center(
                         child: CircularProgressIndicator(color: Colors.white),
@@ -4587,6 +4595,12 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _showEpisodes() async {
     String? selectedFlag;
     final lineScroll = ScrollController();
+    // 倒序只影响展示顺序，真实下标用 order 映射回去；默认顺序。
+    var reversed = false;
+    // 用户点过页码后固定；没点过就跟着「当前集所在页」走。
+    int? pageOverride;
+    final activeKey = GlobalKey();
+    var located = false;
     await showPlayerSheet<void>(
       context,
       title: '选集',
@@ -4605,6 +4619,41 @@ class _PlayerPageState extends State<PlayerPage>
             final activeIndex = sheetFlag == _flag
                 ? _index
                 : matchEpisodeIndex(episodes, _episodeName, _index);
+            final order = <int>[
+              for (var i = 0; i < episodes.length; i++)
+                reversed ? episodes.length - 1 - i : i,
+            ];
+            // 与详情页一致：每页 50 集，长剧不用一次铺几百个按钮。
+            const pageSize = 50;
+            final pageCount = order.isEmpty
+                ? 1
+                : (order.length / pageSize).ceil();
+            final activePos = activeIndex >= 0 && activeIndex < episodes.length
+                ? order.indexOf(activeIndex)
+                : 0;
+            var page = pageOverride ?? (activePos ~/ pageSize);
+            if (page >= pageCount) page = pageCount - 1;
+            if (page < 0) page = 0;
+            final start = page * pageSize;
+            final end = start + pageSize > order.length
+                ? order.length
+                : start + pageSize;
+            final visible = order.sublist(start, end);
+            // 打开面板后把当前集滚进可视区（只做一次，切页 / 倒序后不再抢滚动）。
+            if (!located) {
+              located = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                final target = activeKey.currentContext;
+                if (target == null) return;
+                unawaited(
+                  Scrollable.ensureVisible(
+                    target,
+                    alignment: 0.5,
+                    duration: const Duration(milliseconds: 200),
+                  ),
+                );
+              });
+            }
             return Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -4643,6 +4692,7 @@ class _PlayerPageState extends State<PlayerPage>
                                         onTap: () {
                                           if (flag == sheetFlag) return;
                                           selectedFlag = flag;
+                                          pageOverride = null;
                                           _episodeSheetRevision.value++;
                                         },
                                       ),
@@ -4657,12 +4707,50 @@ class _PlayerPageState extends State<PlayerPage>
                   ),
                 ],
                 const SizedBox(height: 12),
-                Text(
-                  '${sheetFlag.isEmpty ? '默认线路' : sheetFlag} · '
-                  '共 ${episodes.length} 集',
-                  style: theme.textTheme.bodySmall,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${sheetFlag.isEmpty ? '默认线路' : sheetFlag} · '
+                        '共 ${episodes.length} 集',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                    // 右上角顺序切换：几百集的剧不用每次从头往下拖。
+                    _lineChip(
+                      ctx,
+                      label: reversed ? '倒序' : '顺序',
+                      selected: reversed,
+                      onTap: () {
+                        reversed = !reversed;
+                        pageOverride = null;
+                        _episodeSheetRevision.value++;
+                      },
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
+                if (pageCount > 1) ...[
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (var p = 0; p < pageCount; p++)
+                        _lineChip(
+                          ctx,
+                          label:
+                              '${p * pageSize + 1}-'
+                              '${(p + 1) * pageSize > order.length ? order.length : (p + 1) * pageSize}',
+                          selected: p == page,
+                          onTap: () {
+                            pageOverride = p;
+                            _episodeSheetRevision.value++;
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Flexible(
                   child: GridView.builder(
                     shrinkWrap: true,
@@ -4673,10 +4761,12 @@ class _PlayerPageState extends State<PlayerPage>
                           crossAxisSpacing: 8,
                           mainAxisSpacing: 8,
                         ),
-                    itemCount: episodes.length,
-                    itemBuilder: (_, index) {
+                    itemCount: visible.length,
+                    itemBuilder: (_, i) {
+                      final index = visible[i];
                       final active = index == activeIndex;
                       return InkWell(
+                        key: active ? activeKey : null,
                         borderRadius: BorderRadius.circular(10),
                         onTap: () {
                           Navigator.of(ctx).pop();
