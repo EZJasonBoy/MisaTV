@@ -10,8 +10,30 @@ part of '../player_page.dart';
 /// 到本地收到已经过去了一段时间），位置已经由服务层外推到「当下」，
 /// 所以这里的容差可以比旧的 4 秒小得多。
 extension _PlayerPartyExt on _PlayerPageState {
-  /// 播放器里的一起看入口：房间成员、聊天和房主管理。
-  Future<void> _showPartyPanel() => showWatchPartySheet(context, _app);
+  /// 控制栏「同步进度」：把**我的当前进度**强制广播给全房间对齐。
+  ///
+  /// 房间内任何人都能点（不区分房主 / 观众），用于网速差异导致进度漂移时手动拉齐。
+  /// 10 秒内全房间只允许一次；点完给 2 秒加载时间让其他人跟上。
+  Future<void> _requestPartySync() async {
+    final party = _app.watchParty;
+    if (!party.active || _live) return;
+    if (!party.canSync) {
+      _toast('刚同步过，${party.syncCooldownLeft} 秒后可再次同步');
+      return;
+    }
+    final controller = _controller;
+    final position = controller?.value.position ?? _position;
+    final ok = await party.requestSync(position.inMilliseconds / 1000.0);
+    if (!mounted) return;
+    if (!ok) {
+      _toast('刚同步过，${party.syncCooldownLeft} 秒后可再次同步');
+      return;
+    }
+    // 发起方自己也对齐到广播出去的进度，并给 2 秒加载时间。
+    _partySyncAppliedSeq = party.syncSeq;
+    _partySeekHoldUntil = DateTime.now().millisecondsSinceEpoch + 2500;
+    _toast('已发起同步，房间成员正在对齐…');
+  }
 
   /// 播放房主分发过来的地址。
   ///
@@ -58,6 +80,22 @@ extension _PlayerPartyExt on _PlayerPageState {
       _partyMismatchNotified = false;
       return;
     }
+    // 手动同步进度：房间内任何人点了「同步进度」，全房间强制对齐到发起人的进度。
+    // 房主与观众都要应用（放在角色分支之前）。
+    if (party.syncSeq != _partySyncAppliedSeq) {
+      _partySyncAppliedSeq = party.syncSeq;
+      final controller = _controller;
+      if (controller != null) {
+        final target = Duration(
+          milliseconds: (party.syncPosition * 1000).round(),
+        );
+        unawaited(controller.seekTo(target));
+        // 刚强制对齐过：短时间内忽略对方的普通状态，避免被旧位置广播拽回。
+        _partySeekHoldUntil = DateTime.now().millisecondsSinceEpoch + 2500;
+        _toast('已同步到房间进度');
+      }
+      return;
+    }
     // 房主只接受观众的显式动作（暂停 / 拖动），它们带 doSeek 标记；
     // 观众心跳、开始播放、退出播放都不带，房主一律忽略 ——
     // 否则观众一按播放 / 一关播放器，房主就跟着动。
@@ -74,9 +112,11 @@ extension _PlayerPartyExt on _PlayerPageState {
       if ((controller.value.position - target).inMilliseconds.abs() > 400) {
         unawaited(controller.seekTo(target));
       }
-      // 观众暂停 → 房主暂停。继续播放不放行：何时恢复由房主决定。
+      // 暂停 / 继续播放双向同步：观众的显式操作房主都跟随。
       if (action.paused && controller.value.isPlaying) {
         unawaited(controller.pause());
+      } else if (!action.paused && !controller.value.isPlaying) {
+        unawaited(controller.play());
       }
       return;
     }

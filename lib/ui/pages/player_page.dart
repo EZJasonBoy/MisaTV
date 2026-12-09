@@ -37,7 +37,6 @@ import '../widgets/player_key_help.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/volume_hud.dart';
 import '../widgets/volume_sheet.dart';
-import '../widgets/watch_party_panel.dart';
 import '../../services/drive/drive_line_hint.dart';
 import '../../services/download/video_download_service.dart';
 import '../../services/torrent/magnet.dart';
@@ -478,6 +477,9 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 一起看：已消费的远端状态序号，避免同一条暂停 / 拖动被重复应用。
   int _partyActionAppliedSeq = 0;
+
+  /// 一起看：已应用的手动同步序号（房间内任何人点「同步进度」都会 +1）。
+  int _partySyncAppliedSeq = 0;
 
   /// 一起看：刚做过显式进度对齐（自己拖动 / 跟随对方拖动）时，
   /// 这之前不再被对方的**普通**状态拽回旧位置（对方还没跟上时尤其明显）。
@@ -2222,17 +2224,23 @@ class _PlayerPageState extends State<PlayerPage>
   void _togglePlay() {
     final controller = _controller;
     if (controller == null) return;
-    if (controller.value.isPlaying) {
+    final willPause = controller.value.isPlaying;
+    if (willPause) {
       controller.pause();
-      // 一起看：观众的暂停会同步给房主；继续播放不上报，由房主决定何时恢复。
-      unawaited(
-        _publishPartyAction(
-          positionSeconds: controller.value.position.inMilliseconds / 1000.0,
-          paused: true,
-        ),
-      );
     } else {
       controller.play();
+    }
+    // 一起看：暂停 / 继续播放**双向同步**（房主与观众都强制上报）。
+    // 房主走 _publishPartyState(force)，观众走 _publishPartyAction（带 doSeek）。
+    final seconds = controller.value.position.inMilliseconds / 1000.0;
+    if (_app.watchParty.active && !_live) {
+      if (_app.watchParty.hosting) {
+        unawaited(_publishPartyState(force: true, positionSeconds: seconds));
+      } else {
+        unawaited(
+          _publishPartyAction(positionSeconds: seconds, paused: willPause),
+        );
+      }
     }
     _showControls();
   }
@@ -3535,6 +3543,12 @@ class _PlayerPageState extends State<PlayerPage>
                 onLongPressStart: (_) => _startHoldRate(),
                 onLongPressEnd: (_) => _endHoldRate(),
                 onLongPressCancel: _endHoldRate,
+                // 小窗 + 「允许拖动小窗」开关打开：按住画面直接拖窗口。
+                // 桌面端拖动进度 / 音量是移动端专属（这里为 null），不冲突；
+                // 单击唤出控制栏、双击全屏、长按倍速仍照常。
+                onPanStart: _mini && _app.playerSettings.miniWindowDragAnywhere
+                    ? (_) => startWindowDrag()
+                    : null,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -4268,10 +4282,10 @@ class _PlayerPageState extends State<PlayerPage>
                                   ),
                                 if (_app.watchParty.active)
                                   _barAction(
-                                    icon: Icons.groups_rounded,
-                                    label: '一起看',
+                                    icon: Icons.sync_rounded,
+                                    label: '同步进度',
                                     active: true,
-                                    onTap: _showPartyPanel,
+                                    onTap: _requestPartySync,
                                     compact: compact,
                                   ),
                                 if (!_live && _isMobile) ...[

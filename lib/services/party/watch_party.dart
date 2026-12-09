@@ -94,6 +94,19 @@ class WatchPartyService extends ChangeNotifier {
   /// 避免每次 notifyListeners 都重复打开播放器。
   int sharedMediaSeq = 0;
 
+  /// 房主解散房间（房主退出）时置位，供成员侧界面提示并退出。
+  String roomClosedReason = '';
+
+  /// 手动同步进度：最近一次全房间强制对齐的进度（秒）与序号。
+  ///
+  /// 房间内任何人点「同步进度」都会广播，播放器据 [syncSeq] 变化去 seek。
+  double syncPosition = 0;
+  int syncSeq = 0;
+
+  /// 全房间最近一次同步的时间（发送或收到都刷新），用于 10 秒限频。
+  DateTime? _lastSyncAt;
+  static const Duration syncCooldown = Duration(seconds: 10);
+
   /// 最近一次广播播放地址时是否成功装进协议字段。
   /// false 表示地址过长，需要用户在界面上手动发给朋友。
   bool mediaSharedAutomatically = true;
@@ -369,8 +382,12 @@ class WatchPartyService extends ChangeNotifier {
           }
           _addChat('${event.username} 离开了房间', system: true);
           if (!hosting && event.username == hostName) {
+            // 房主走了：房间解散，成员一起退出（否则成员会停在一个没人推资源的房间里）。
             hostName = '';
-            _addChat('房主已离开房间', system: true);
+            roomClosedReason = '房主已离开房间';
+            _addChat(roomClosedReason, system: true);
+            unawaited(leave(keepNotice: true));
+            return;
           }
         }
         break;
@@ -459,6 +476,31 @@ class WatchPartyService extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    // 房主解散房间：成员跟着退出（房主 leave 前会广播 close）。
+    if (command == 'close') {
+      if (hosting || sender.isEmpty || sender != hostName) return;
+      roomClosedReason = '房主已解散房间';
+      _addChat(roomClosedReason, system: true);
+      unawaited(leave(keepNotice: true));
+      return;
+    }
+    // 手动同步进度：@misa:sync:<秒>。任何人都能发；10 秒限频，发/收都刷新锁。
+    const syncPrefix = 'sync:';
+    if (command.startsWith(syncPrefix)) {
+      if (sender == myName) return; // 自己的回显
+      final pos = double.tryParse(command.substring(syncPrefix.length).trim());
+      if (pos == null || !pos.isFinite) return;
+      if (!canSync) return; // 限频：10 秒内全房间只允许一次
+      _lastSyncAt = DateTime.now();
+      syncPosition = pos < 0 ? 0 : pos;
+      syncSeq++;
+      AppLog.i(
+        'party',
+        '收到手动同步：${syncPosition.toStringAsFixed(1)}s（来自 $sender）',
+      );
+      notifyListeners();
+      return;
+    }
     const kickPrefix = 'kick:';
     if (command.startsWith(kickPrefix)) {
       final target = command.substring(kickPrefix.length).trim();
@@ -523,6 +565,37 @@ class WatchPartyService extends ChangeNotifier {
       lastError = '发送消息失败：$e';
       notifyListeners();
     }
+  }
+
+  /// 全房间现在能否再发起一次手动同步（10 秒限频，发送方与接收方共用同一把锁）。
+  bool get canSync {
+    final at = _lastSyncAt;
+    if (at == null) return true;
+    return DateTime.now().difference(at) >= syncCooldown;
+  }
+
+  /// 距离下次可同步还剩多少秒（0 = 现在就能同步）。
+  int get syncCooldownLeft {
+    final at = _lastSyncAt;
+    if (at == null) return 0;
+    final left = syncCooldown - DateTime.now().difference(at);
+    return left.isNegative ? 0 : left.inSeconds + 1;
+  }
+
+  /// 手动同步进度：把「我的当前进度」强制广播给全房间对齐。
+  ///
+  /// 房间内任何人都能发起（不区分房主 / 观众），用于网速差异导致进度漂移时手动拉齐。
+  /// 10 秒内全房间只允许一次（发送与接收都会刷新 [_lastSyncAt]），避免互相来回拽。
+  /// 返回 false 表示被限频拒绝。
+  Future<bool> requestSync(double positionSeconds) async {
+    if (!active) return false;
+    if (!canSync) return false;
+    _lastSyncAt = DateTime.now();
+    syncPosition = positionSeconds < 0 ? 0 : positionSeconds;
+    syncSeq++;
+    notifyListeners();
+    await _sendControl('sync:${syncPosition.toStringAsFixed(3)}');
+    return true;
   }
 
   /// 房主移出成员。
@@ -650,6 +723,15 @@ class WatchPartyService extends ChangeNotifier {
 
   Future<void> leave({bool keepNotice = false}) async {
     final client = _client;
+    // 房主退出 = 解散房间：断开前先广播 close，让成员跟着退（否则成员会留在
+    // 一个没人推资源的房间里干等）。断开后就发不出去了，必须放最前面。
+    if (hosting && client != null) {
+      try {
+        await client.sendChat('@misa:close');
+      } catch (_) {
+        // 发送失败不影响本地退出；成员侧还有「房主 userLeft」的兜底判断。
+      }
+    }
     _client = null;
     _stopHeartbeat();
     await _cancelSubs();
@@ -673,7 +755,13 @@ class WatchPartyService extends ChangeNotifier {
     _lastPosition = 0;
     _lastPaused = true;
     _lastLocalChat = '';
-    if (!keepNotice) kickedReason = '';
+    syncPosition = 0;
+    syncSeq = 0;
+    _lastSyncAt = null;
+    if (!keepNotice) {
+      kickedReason = '';
+      roomClosedReason = '';
+    }
     AppLog.i('party', '已退出一起看');
     notifyListeners();
   }

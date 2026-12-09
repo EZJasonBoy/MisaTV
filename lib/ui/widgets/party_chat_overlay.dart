@@ -25,8 +25,8 @@ class _PartyChatDanmakuState extends State<PartyChatDanmaku>
   static const _laneHeight = 34.0;
   static const _topInset = 64.0;
 
-  /// 滚动速度（像素/秒）：比弹幕慢一点，方便读完整句。
-  static const _speed = 96.0;
+  /// 滚动速度（像素/秒）：从设置读取（默认 48，原 96 的一半，方便读完整句）。
+  double get _speed => widget.app.danmakuSettings.partyChatSpeed;
 
   static const _fontSize = 15.0;
 
@@ -84,7 +84,7 @@ class _PartyChatDanmakuState extends State<PartyChatDanmaku>
     final width = _measure(label, chat.text);
     final durationMs = ((_width + width) / _speed * 1000).round().clamp(
       4000,
-      24000,
+      60000,
     );
     // 选最空闲的一行：这一行最后一条开始得最早。
     var lane = 0;

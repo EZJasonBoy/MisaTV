@@ -742,6 +742,7 @@ class _DanmakuStyleDialogState extends State<_DanmakuStyleDialog> {
   late double _fontSize = widget.initial.fontSize;
   late double _opacity = widget.initial.opacity;
   late double _speed = widget.initial.speed;
+  late double _partyChatSpeed = widget.initial.partyChatSpeed;
   late double _offset = widget.initial.offset;
   late final TextEditingController _blockWordCtrl = TextEditingController(
     text: widget.initial.blockWords.join('\n'),
@@ -833,6 +834,15 @@ class _DanmakuStyleDialogState extends State<_DanmakuStyleDialog> {
                 '${_speed.round()}px/s',
               ),
               slider(
+                '一起看浮窗弹幕速度',
+                _partyChatSpeed,
+                20,
+                200,
+                18,
+                (v) => _partyChatSpeed = v,
+                '${_partyChatSpeed.round()}px/s',
+              ),
+              slider(
                 '时间偏移',
                 _offset,
                 -10,
@@ -868,6 +878,7 @@ class _DanmakuStyleDialogState extends State<_DanmakuStyleDialog> {
               fontSize: _fontSize,
               opacity: _opacity,
               speed: _speed,
+              partyChatSpeed: _partyChatSpeed,
               offset: _offset,
               blockWords: normalizeDanmakuBlockWords(_blockWordCtrl.text),
             ),
