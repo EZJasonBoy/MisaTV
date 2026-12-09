@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:xml/xml.dart';
 
 import '../core/utils/text_utils.dart';
+import '../models/spider_action.dart';
 import '../models/vod.dart';
 
 class CmsMovie {
@@ -327,7 +328,68 @@ class MovieParser {
     type: v.type,
     sourceKey: sourceKey,
     tag: v.tag,
+    action: v.action,
   );
+
+  /// 解析 `spider.action()` 的返回值（对齐 TVBox 的 `Result.web` + `Result.msg`）。
+  ///
+  /// 蜘蛛可能回非 JSON / 空串 / HTML，一律按「没有结果」处理而不是抛错 ——
+  /// 调用方靠「空结果」回落到自建面板。
+  static SpiderActionResult parseSpiderAction(String text) {
+    final raw = text.trim();
+    if (raw.isEmpty || !raw.startsWith('{')) return const SpiderActionResult();
+    Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {
+      return const SpiderActionResult();
+    }
+    if (decoded is! Map) return const SpiderActionResult();
+    final map = Map<String, dynamic>.from(decoded);
+    // 与原生一致：`code` 非 0 时不给提示。
+    final code = map['code'];
+    final msg = code is num && code != 0 ? '' : _s(map['msg']).trim();
+    return SpiderActionResult(web: _parseWeb(map['web']), msg: msg);
+  }
+
+  static SpiderWeb? _parseWeb(Object? raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final url = _s(map['url']).trim();
+    final uri = Uri.tryParse(url);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return null;
+    }
+    final mode = _s(map['mode']).trim();
+    final cookies = <SpiderCookieRule>[];
+    final rawCookies = map['cookie'];
+    if (rawCookies is List) {
+      for (final item in rawCookies) {
+        if (item is! Map) continue;
+        final group = Map<String, dynamic>.from(item);
+        final rawKeys = group['keys'];
+        final keys = <String>[
+          if (rawKeys is List)
+            for (final key in rawKeys)
+              if (_s(key).trim().isNotEmpty) _s(key).trim(),
+        ];
+        if (keys.isEmpty) continue;
+        // 缺省用页面主地址；给了就必须同样是 http(s)。
+        final groupUrl = _s(group['url']).trim();
+        final groupUri = Uri.tryParse(groupUrl.isEmpty ? url : groupUrl);
+        if (groupUri == null ||
+            (groupUri.scheme != 'http' && groupUri.scheme != 'https')) {
+          continue;
+        }
+        cookies.add(SpiderCookieRule(url: groupUri.toString(), keys: keys));
+      }
+    }
+    return SpiderWeb(
+      url: uri.toString(),
+      mode: mode == 'view' ? 'view' : 'browser',
+      cookies: cookies,
+    );
+  }
 
   static VodDetail? toDetail(CmsMovie? movie, String sourceKey) {
     if (movie == null || movie.videos.isEmpty) return null;

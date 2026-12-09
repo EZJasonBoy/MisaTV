@@ -47,6 +47,7 @@ import java.util.zip.ZipFile
  *   String searchContent(String, boolean, String)
  *   String playerContent(String, String, List<String>)
  *   String liveContent(String)
+ *   String action(String)
  *   Object[] proxy(Map<String,String>)
  */
 class SpiderHostPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
@@ -603,6 +604,13 @@ for (dir in dirs) {
                 }
                 "liveContent" -> clazz.getMethod("liveContent", String::class.java)
                     .invoke(sp, args.getOrNull(0) ?: "") as? String ?: ""
+                "action" -> try {
+                    // TVBox 配置中心 / 扫码登录入口；蜘蛛没实现 action 时按「没有结果」返回空串。
+                    clazz.getMethod("action", String::class.java)
+                        .invoke(sp, args.getOrNull(0) ?: "") as? String ?: ""
+                } catch (_: NoSuchMethodException) {
+                    ""
+                }
                 "proxy" -> {
                     val params = LinkedHashMap<String, String>()
                     if (args.isNotEmpty() && args[0].isNotEmpty()) {

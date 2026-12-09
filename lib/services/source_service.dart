@@ -4,6 +4,7 @@ import '../core/logging/app_log.dart';
 import '../core/logging/log_redact.dart';
 import '../core/utils/text_utils.dart';
 import '../models/site_config.dart';
+import '../models/spider_action.dart';
 import '../models/vod.dart';
 import 'cms_source.dart';
 import 'jar_spider_service.dart';
@@ -141,6 +142,27 @@ class SourceService {
     note: 'url=${redactUrl(url)}',
     summarize: (text) => 'chars=${text.length}',
   );
+
+  /// 蜘蛛的 `action(action)`：TVBox 配置中心 / 扫码登录入口。
+  ///
+  /// 失败一律按「没有结果」返回（不抛）—— 调用方靠空结果回落到自建面板。
+  Future<SpiderActionResult> action(SourceBean site, String action) async {
+    try {
+      return await _logged(
+        'action',
+        site,
+        () =>
+            _adapterFor(site)
+                .action(site, action)
+                .timeout(Duration(seconds: site.timeout + 15)),
+        note: 'action=${shorten(action, 60)}',
+        summarize: (r) => 'web=${r.hasWeb} msg=${shorten(r.msg, 60)}',
+      );
+    } catch (e) {
+      AppLog.w('source', 'action 失败 key=${site.key}：$e');
+      return const SpiderActionResult();
+    }
+  }
 
   /// 直链播放初始化超时后的换路重取：跳过原生免转存，直接让 serve host 出 `/chunk`。
   ///

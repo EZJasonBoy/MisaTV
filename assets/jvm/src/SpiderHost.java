@@ -1167,6 +1167,16 @@ public class SpiderHost {
       }
       return ret == null ? "" : new com.google.gson.Gson().toJson(ret);
     }
+    if ("action".equals(method)) {
+      // TVBox 配置中心 / 扫码登录入口。蜘蛛没实现 action（部分壳 / 第三方 payload）
+      // 时按「没有结果」返回空串，不能抛 —— 否则宿主会把这次调用判成失败。
+      try {
+        Object ret = sp.getClass().getMethod("action", String.class).invoke(sp, r.length > 0 ? r[0] : "");
+        return ret == null ? "" : ret.toString();
+      } catch (NoSuchMethodException e) {
+        return "";
+      }
+    }
     throw new IllegalArgumentException("unknown method: " + method);
   }
 }

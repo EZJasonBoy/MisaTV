@@ -13,6 +13,7 @@ import '../../services/quotes/movie_quotes.dart';
 import '../../state/app_state.dart';
 import '../detail_opener.dart';
 import '../pages/detail_page.dart';
+import '../spider_action_opener.dart';
 import '../widgets/drive_config_sheet.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/glass.dart';
@@ -60,6 +61,9 @@ class _HomePageState extends State<HomePage> {
   ///
   /// 这时不再显示骨架屏（已有内容可看），只在网格上方挂一条「正在更新」。
   bool _revalidating = false;
+
+  /// 配置源（云盘配置 / 配置中心）拉不到原生首页时，回落到宿主自建的网盘面板。
+  bool _driveConfigFallback = false;
 
   /// 站点 / 分类切换后，旧请求的结果直接丢弃。
   int _loadSeq = 0;
@@ -193,29 +197,11 @@ class _HomePageState extends State<HomePage> {
     final app = AppScope.of(context);
     final site = app.activeSite;
     _folders.clear();
-    // 网盘配置源返回的是 Android 操作项，桌面端直接展示宿主自己的登录面板，
-    // 不再拉起蜘蛛（部分壳类在桌面端会卡在解包/初始化，首页永远等不到结果）。
-    if (site != null && isDriveConfigSource(site)) {
-      _loadSeq++;
-      _stopSlowHint();
-      setState(() {
-        _loadedSiteKey =
-            '${app.activeProfileId ?? ''}|${site.key}|${_filterSignature(app)}';
-        _data = null;
-        _items.clear();
-        _hidden = 0;
-        _loading = false;
-        _loadingMore = false;
-        _slowLoading = false;
-        _revalidating = false;
-        _error = null;
-        _tid = null;
-        _pg = 1;
-        _hasMore = false;
-        _pageInput.text = '1';
-      });
-      return;
-    }
+    // 配置源优先走源自己的首页（原生配置中心：条目带 action → 蜘蛛返回 web 页面）。
+    // 拉不到（超时 / 报错 / 没有任何条目）才回落到宿主自建的网盘面板 ——
+    // 部分加固壳在桌面端会卡在解包 / 初始化，首页永远等不到结果。
+    final configSource = site != null && isDriveConfigSource(site);
+    if (configSource) _driveConfigFallback = false;
     if (site == null) {
       _loadSeq++;
       _stopSlowHint();
@@ -310,7 +296,9 @@ class _HomePageState extends State<HomePage> {
       }
       final result = await app.sourceService
           .home(site)
-          .timeout(_loadTimeout(site));
+          .timeout(
+            configSource ? const Duration(seconds: 12) : _loadTimeout(site),
+          );
       if (!mounted || seq != _loadSeq) return;
       _stopSlowHint();
       final visible = _visibleItems(app, result.items);
@@ -332,6 +320,10 @@ class _HomePageState extends State<HomePage> {
         _slowLoading = false;
         _revalidating = false;
       });
+      if (configSource && result.items.isEmpty && result.classes.isEmpty) {
+        _showDriveConfigFallback(app, site);
+        return;
+      }
       if (cacheKey != null && result.items.isNotEmpty) {
         unawaited(
           homeCacheWrite(
@@ -345,6 +337,10 @@ class _HomePageState extends State<HomePage> {
       }
     } on TimeoutException {
       if (!mounted || seq != _loadSeq) return;
+      if (configSource) {
+        _showDriveConfigFallback(app, site);
+        return;
+      }
       _stopSlowHint();
       setState(() {
         _loading = false;
@@ -354,6 +350,10 @@ class _HomePageState extends State<HomePage> {
       });
     } catch (e) {
       if (!mounted || seq != _loadSeq) return;
+      if (configSource) {
+        _showDriveConfigFallback(app, site);
+        return;
+      }
       _stopSlowHint();
       setState(() {
         _loading = false;
@@ -366,6 +366,29 @@ class _HomePageState extends State<HomePage> {
             : classifySpiderFailure(e).message;
       });
     }
+  }
+
+  /// 配置源拉不到原生首页：清空列表，build 里改渲染宿主自建的网盘面板。
+  void _showDriveConfigFallback(AppState app, SourceBean site) {
+    _loadSeq++;
+    _stopSlowHint();
+    setState(() {
+      _driveConfigFallback = true;
+      _loadedSiteKey =
+          '${app.activeProfileId ?? ''}|${site.key}|${_filterSignature(app)}';
+      _data = null;
+      _items.clear();
+      _hidden = 0;
+      _loading = false;
+      _loadingMore = false;
+      _slowLoading = false;
+      _revalidating = false;
+      _error = null;
+      _tid = null;
+      _pg = 1;
+      _hasMore = false;
+      _pageInput.text = '1';
+    });
   }
 
   Future<Map<String, String>?> _showAListLogin(String origin) {
@@ -608,7 +631,7 @@ class _HomePageState extends State<HomePage> {
 
     final site = app.activeSite;
     // 网盘配置源不依赖 JVM / 蜘蛛：即使加固壳解包失败也先给出宿主的登录面板。
-    if (site != null && isDriveConfigSource(site)) {
+    if (site != null && isDriveConfigSource(site) && _driveConfigFallback) {
       return LayoutBuilder(
         builder: (context, constraints) {
           final isNarrow = constraints.maxWidth < 720;
@@ -1045,14 +1068,17 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  void _openDetail(BuildContext context, VodItem item) {
+  Future<void> _openDetail(BuildContext context, VodItem item) async {
     if (item.isFolder) {
       _enterFolder(item);
       return;
     }
+    // 条目带 action：走 TVBox 原生配置中心（蜘蛛返回 web 页面 / msg 提示）。
+    if (await tryHandleSpiderAction(context, item)) return;
+    if (!context.mounted) return;
     final app = AppScope.of(context);
-    // 云盘配置源返回的是「登入 / 清除 / 排序 / 授权」这类操作项，没有影片详情；
-    // 直接换成宿主的网盘登录面板，否则点进去只有一段说明。
+    // 源没有实现 action（或调用失败）时，云盘配置源的操作项仍回落到宿主自己的
+    // 网盘登录面板，否则点进去只有一段说明。
     final configSite = _driveConfigSite(app, item);
     if (configSite != null) {
       unawaited(showDriveConfigActionSheet(context, app, item, configSite));

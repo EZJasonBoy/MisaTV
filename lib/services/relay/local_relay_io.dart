@@ -1852,8 +1852,10 @@ class LocalRelay {
   /// 写进响应；`rewriteCatVodLoopbackUrls` 把它们改写成这条路由，地址因此不再
   /// 绑定随机端口，进程重启 / 端口漂移后依然有效。
   Future<void> _handleCatVod(HttpRequest request) async {
-    if (request.method != 'GET' && request.method != 'HEAD') {
-      return _text(request.response, 405, '只支持 GET / HEAD');
+    if (request.method != 'GET' &&
+        request.method != 'HEAD' &&
+        request.method != 'POST') {
+      return _text(request.response, 405, '只支持 GET / HEAD / POST');
     }
     final rest = request.uri.path.substring('/nodecat/'.length);
     final slash = rest.indexOf('/');
@@ -1881,9 +1883,23 @@ class LocalRelay {
         'if-range',
         'if-none-match',
         'accept',
+        // 配置中心页的登录 / 保存都是带 JSON 请求体的 POST，会话靠 Cookie 维持。
+        'content-type',
+        'cookie',
+        'authorization',
+        'origin',
+        'referer',
+        'user-agent',
       ]) {
         final value = request.headers.value(name);
         if (value != null) upstream.headers.set(name, value);
+      }
+      if (request.method == 'POST') {
+        final length = request.contentLength;
+        if (length >= 0) upstream.contentLength = length;
+        await for (final chunk in request) {
+          upstream.add(chunk);
+        }
       }
       final response = await upstream.close();
       request.response.statusCode = response.statusCode;

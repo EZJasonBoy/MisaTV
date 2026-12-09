@@ -34,5 +34,9 @@ class JsSpiderService {
     List<String> vipFlags = const [],
   }) async => null;
 
+  Future<String> action(SourceBean site, String action) async => '';
+
+  Future<String?> catDirectUrl(SourceBean site, String path) async => null;
+
   Future<void> dispose() async {}
 }

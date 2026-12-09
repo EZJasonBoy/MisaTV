@@ -10,6 +10,7 @@ import '../../models/vod.dart';
 import '../../services/discover/cover_images.dart';
 import '../../services/fonts/hero_fonts.dart';
 import '../detail_opener.dart';
+import '../spider_action_opener.dart';
 import '../widgets/hover_marquee_text.dart';
 import '../widgets/mouse_drag_scroll.dart';
 import 'designed_title.dart';
@@ -1914,6 +1915,20 @@ void openImmersiveItem(
     app.requestSearch(item.name);
     return;
   }
+  unawaited(
+    _openImmersiveItem(context, item, autoPlay: autoPlay, fromStart: fromStart),
+  );
+}
+
+Future<void> _openImmersiveItem(
+  BuildContext context,
+  VodItem item, {
+  required bool autoPlay,
+  required bool fromStart,
+}) async {
+  // 条目带 action：走 TVBox 原生配置中心（蜘蛛返回 web 页面 / msg 提示）。
+  if (await tryHandleSpiderAction(context, item)) return;
+  if (!context.mounted) return;
   // 详情页的具体实现由各入口注入（见 ui/detail_opener.dart）：
   // 全功能版是 pages/detail_page.dart，TV 版是 tv_detail_page.dart。
   // 这里只依赖注入点，避免把 4000 多行的常规详情页拖进 TV 构建。

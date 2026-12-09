@@ -42,6 +42,7 @@ class VodItem {
     this.type = '',
     this.sourceKey = '',
     this.tag = '',
+    this.action = '',
     this.sourceName = '',
     this.sameFromOtherSources = 0,
   });
@@ -55,6 +56,10 @@ class VodItem {
   final String type;
   final String sourceKey;
   final String tag;
+
+  /// TVBox 原生配置中心：条目带 `action` 时点击不进详情，而是调
+  /// `spider.action(action)`，由蜘蛛返回 `web` 页面（见 [SpiderActionResult]）。
+  final String action;
   final String sourceName;
   final int sameFromOtherSources;
 
@@ -68,6 +73,9 @@ class VodItem {
     return value == '1' || value == 'folder';
   }
 
+  /// 带 `action` 的条目是操作项（登录 / 清除 / 打开配置页），不是影片。
+  bool get isAction => action.trim().isNotEmpty;
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
@@ -78,6 +86,7 @@ class VodItem {
     'type': type,
     'sourceKey': sourceKey,
     if (tag.isNotEmpty) 'tag': tag,
+    if (action.isNotEmpty) 'action': action,
     if (sourceName.isNotEmpty) 'sourceName': sourceName,
     if (sameFromOtherSources > 0) 'sameFromOtherSources': sameFromOtherSources,
   };
@@ -92,6 +101,7 @@ class VodItem {
     type: (j['type'] ?? '').toString(),
     sourceKey: (j['sourceKey'] ?? '').toString(),
     tag: (j['tag'] ?? '').toString(),
+    action: (j['action'] ?? '').toString(),
     sourceName: (j['sourceName'] ?? '').toString(),
     sameFromOtherSources: (j['sameFromOtherSources'] as num?)?.toInt() ?? 0,
   );

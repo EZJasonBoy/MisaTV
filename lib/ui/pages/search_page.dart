@@ -7,9 +7,11 @@ import '../../models/site_config.dart';
 import '../../models/vod.dart';
 import '../../services/matching/title_matching.dart';
 import '../../state/app_state.dart';
+import '../spider_action_opener.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/glass.dart';
 import '../widgets/import_sheet.dart';
+import '../widgets/mouse_drag_scroll.dart';
 import '../widgets/poster_card.dart';
 import '../widgets/source_variants_sheet.dart';
 import 'detail_page.dart';
@@ -148,12 +150,14 @@ class _SearchPageState extends State<SearchPage> {
       context,
       variants: variants,
       currentSourceKey: item.sourceKey,
-      onOpen: (picked) {
+      onOpen: (picked) async {
         if (!mounted) return;
         if (picked.isFolder) {
           openFolderBrowse(context, picked);
           return;
         }
+        if (await tryHandleSpiderAction(context, picked)) return;
+        if (!mounted) return;
         Navigator.of(context)
             .push(MaterialPageRoute(builder: (_) => DetailPage(item: picked)));
       },
@@ -891,7 +895,7 @@ class _SearchPageState extends State<SearchPage> {
                             onShowSources: item.sameFromOtherSources > 0
                                 ? () => _showVariants(item)
                                 : null,
-                            onTap: () {
+                            onTap: () async {
                               _hideSourceOverlay();
                               // 网盘型加固源（如「观影」）先给云盘目录，逐层
                               // 展开后才到资源列表，不能直接当详情打开。
@@ -899,6 +903,10 @@ class _SearchPageState extends State<SearchPage> {
                                 openFolderBrowse(context, item);
                                 return;
                               }
+                              if (await tryHandleSpiderAction(context, item)) {
+                                return;
+                              }
+                              if (!context.mounted) return;
                               if (app.isDoubanSourceKey(item.sourceKey)) {
                                 app.requestSearch(item.name);
                                 return;
@@ -1031,23 +1039,33 @@ class _ProgressPanel extends StatelessWidget {
           ),
           if (hitSources.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                if (hitSources.length > 1)
-                  _SourceChip(
-                    label: '全部 ${progress.aggregatedItems.length}',
-                    selected: selectedKey == null,
-                    onTap: () => onSelect(null),
-                  ),
-                for (final source in hitSources)
-                  _SourceChip(
-                    label: '${source.name} ${source.count}',
-                    selected: selectedKey == source.key,
-                    onTap: () => onSelect(source.key),
-                  ),
-              ],
+            // 源多时铺成多行会把结果挤到屏幕外：改成一行横向滑动（与设置页
+            // 顶部分类同一套做法），桌面端鼠标可拖拽。
+            ScrollConfiguration(
+              behavior: const MouseDragScrollBehavior(),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    if (hitSources.length > 1) ...[
+                      _SourceChip(
+                        label: '全部 ${progress.aggregatedItems.length}',
+                        selected: selectedKey == null,
+                        onTap: () => onSelect(null),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    for (var i = 0; i < hitSources.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 8),
+                      _SourceChip(
+                        label: '${hitSources[i].name} ${hitSources[i].count}',
+                        selected: selectedKey == hitSources[i].key,
+                        onTap: () => onSelect(hitSources[i].key),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
             const SizedBox(height: 8),
             Text(

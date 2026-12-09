@@ -178,6 +178,25 @@ class JsSpiderService {
     return text;
   }
 
+  /// 调用蜘蛛的 `action`（TVBox 配置中心 / 扫码登录入口），返回原始 JSON。
+  Future<String> action(SourceBean site, String action) =>
+      _invoke(site, 'action', [action]);
+
+  /// 猫源 bundle 的直连地址（`http://127.0.0.1:<当前端口><路径>`）。
+  ///
+  /// bundle 自带页面里的接口用的是**根绝对路径**（如 `/website/...`），经本机
+  /// 中继的 `/nodecat/<id>/…` 前缀打开会全部 404，所以必须直连 bundle 自己。
+  /// 进程没起来时顺手拉起（只用本地脚本缓存，不联网）；拿不到端口返回 null。
+  Future<String?> catDirectUrl(SourceBean site, String path) async {
+    final uri = Uri.tryParse(site.api);
+    if (uri == null || uri.scheme != 'nodecat' || uri.host.isEmpty) {
+      return null;
+    }
+    final port = await NodeCatVodService.shared.ensurePort(uri.host);
+    if (port <= 0) return null;
+    return 'http://127.0.0.1:$port$path';
+  }
+
   void _throwIfError(String text) {
     final t = text.trim();
     if (!t.startsWith('{')) return;

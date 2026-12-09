@@ -45,6 +45,8 @@ class JarSpiderService {
     List<String> vipFlags = const [],
   }) async => null;
 
+  Future<String> action(SourceBean site, String action) async => '';
+
   /// Web 版没有壳内取流进程，探针直接视为就绪。
   Future<bool> warmUpLocalPlayUrl(
     String url, {

@@ -217,6 +217,7 @@ class NodeCatVodService {
     'detail': '/detail',
     'search': '/search',
     'play': '/play',
+    'action': '/action',
   };
 
   static final NodeCatVodService shared = NodeCatVodService._(
@@ -332,8 +333,12 @@ class NodeCatVodService {
       {'op': 'invoke', 'path': path, 'body': _bodyFor(action, args)},
       // 这些动作是「有则用之」的兜底：真实 CatVod bundle 大量不注册对应子路由，
       // 路由不存在（404）时按「没有结果」返回空串，不能当硬错误把首页 / 搜索拖垮。
+      // action 同理：bundle 不实现 action 时条目点击应回落到自建面板，而不是报错。
       optional:
-          action == 'homeVod' || action == 'homeVideo' || action == 'search',
+          action == 'homeVod' ||
+          action == 'homeVideo' ||
+          action == 'search' ||
+          action == 'action',
     );
     return _rewrite(reply.body, id, process.port);
   }
@@ -376,6 +381,11 @@ class NodeCatVodService {
         };
       case 'live':
         return {'url': str(0), 'id': str(0)};
+      case 'action':
+        return {
+          'action': str(0),
+          'args': [str(0)],
+        };
       default:
         return {'args': args};
     }
