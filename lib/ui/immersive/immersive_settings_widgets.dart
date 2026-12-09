@@ -574,11 +574,11 @@ Future<String?> showImmersiveTextInput(
           ),
         ),
         actions: [
-          _TvDialogButton(
+          TvDialogButton(
             label: '取消',
             onTap: () => Navigator.of(dialogContext).pop(),
           ),
-          _TvDialogButton(
+          TvDialogButton(
             label: '保存',
             primary: true,
             onTap: () => Navigator.of(dialogContext).pop(controller.text),
@@ -611,12 +611,12 @@ Future<bool> showImmersiveConfirm(
         title: Text(title),
         content: Text(message),
         actions: [
-          _TvDialogButton(
+          TvDialogButton(
             label: cancelLabel,
             autofocus: true,
             onTap: () => Navigator.of(dialogContext).pop(false),
           ),
-          _TvDialogButton(
+          TvDialogButton(
             label: confirmLabel,
             primary: true,
             destructive: destructive,
@@ -629,8 +629,9 @@ Future<bool> showImmersiveConfirm(
 }
 
 /// 弹窗按钮：可聚焦，遥控器方向键能在两个按钮间移动。
-class _TvDialogButton extends StatelessWidget {
-  const _TvDialogButton({
+class TvDialogButton extends StatelessWidget {
+  const TvDialogButton({
+    super.key,
     required this.label,
     required this.onTap,
     this.primary = false,

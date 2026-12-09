@@ -4,8 +4,11 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/app_version.dart';
 import '../../../services/update/update_service.dart';
 import '../../../state/app_state.dart';
+import '../../widgets/special_thanks.dart';
 import '../../widgets/update_dialog.dart';
 import '../immersive_settings_widgets.dart';
+import '../immersive_tokens.dart';
+import '../immersive_widgets.dart';
 
 /// 「关于」分类：版本信息与检查更新。
 ///
@@ -50,8 +53,62 @@ TvGroup aboutGroup(AppState app) => TvGroup(
         await launchUrl(Uri.parse('https://t.me/MisaTV1'));
       },
     ),
+    TvActionItem(
+      icon: Icons.favorite_outline_rounded,
+      title: '特别鸣谢',
+      hint: 'GitHub 上本项目的贡献者 · 排名不分先后',
+      run: (context) => showSpecialThanksSheet(context),
+    ),
   ],
 );
+
+/// 「特别鸣谢」弹层：贡献者头像墙，遥控器方向键可逐个聚焦、OK 打开主页。
+Future<void> showSpecialThanksSheet(BuildContext context) {
+  final theme = Theme.of(context);
+  return showDialog<void>(
+    context: context,
+    builder: (dialogContext) => Theme(
+      data: theme,
+      child: AlertDialog(
+        backgroundColor: ImmersiveTokens.surface1,
+        content: SizedBox(
+          width: 640,
+          child: SingleChildScrollView(
+            child: SpecialThanksSection(
+              avatarSize: 44,
+              itemWrapper: (context, contributor, onTap, child) =>
+                  ImmersiveFocusable(
+                    onTap: onTap,
+                    builder: (context, active) => Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: active
+                              ? ImmersiveTokens.focusRing(
+                                  theme.colorScheme.primary,
+                                )
+                              : Colors.transparent,
+                          width: active ? ImmersiveTokens.ringWidth : 1,
+                        ),
+                      ),
+                      child: child,
+                    ),
+                  ),
+            ),
+          ),
+        ),
+        actions: [
+          TvDialogButton(
+            label: '关闭',
+            autofocus: true,
+            onTap: () => Navigator.of(dialogContext).pop(),
+          ),
+        ],
+      ),
+    ),
+  );
+}
 
 void _snack(BuildContext context, String message) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
