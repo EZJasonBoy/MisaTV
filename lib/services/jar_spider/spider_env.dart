@@ -63,6 +63,16 @@ class SpiderEnv {
     '115': ['Wex_pan115_cookie', 'Wex_115_cookie'],
     'thunder': ['thunderCfg', 'Wex_thunder_token'],
     'guangya': ['Wex_GuangYa_Cache', 'Wex_guangya_token'],
+    // wex 系配置中心（PanConfig）用这些键存额外网盘的登录态（实测自 payload 常量）：
+    // 面板里手动粘贴的 Cookie 经这里写进 `NewWexFnw_preferences`，wex 蜘蛛才读得到。
+    'pan189': ['Wex_pan189_cookie'],
+    'pan123': ['Wex_123_Login'],
+    'bili': ['Wex_bili_cookie'],
+    'pan139': ['Wex_139_cookie'],
+    'pan1me': ['Wex_pan1me_cookie'],
+    'panlian': ['Wex_panlian_account'],
+    'guanying': ['Wex_guanying_cookie'],
+    'woniu': ['Wex_WoNiu4K_Cookie'],
   };
 
   static const _wexPrefsName = 'NewWexFnw_preferences';

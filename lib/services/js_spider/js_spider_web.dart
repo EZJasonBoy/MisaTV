@@ -38,5 +38,7 @@ class JsSpiderService {
 
   Future<String?> catDirectUrl(SourceBean site, String path) async => null;
 
+  Future<void> restartCat(String catId) async {}
+
   Future<void> dispose() async {}
 }

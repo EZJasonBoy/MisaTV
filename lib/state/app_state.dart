@@ -38,6 +38,7 @@ import '../services/artwork/artwork_service.dart';
 import '../services/jvm/jvm_runtime.dart';
 import '../services/jar_spider/spider_failure.dart';
 import '../services/jar_spider/warmup_plan.dart';
+import '../services/js_spider/cat_config_bridge.dart';
 import '../services/js_spider/node_cat_vod.dart';
 import '../services/lan/flow_payload.dart';
 import '../services/lan/lan_discovery.dart';
@@ -1323,6 +1324,8 @@ class AppState extends ChangeNotifier {
     // 站点类（如 DoubanAmns / DoubanGuard）会 ClassNotFoundException，
     // 表现就是「快速切换订阅后必须重启才能打开」。
     _syncGlobalJar();
+    // 把猫源配置中心里已登录、而 App 还没有的网盘凭据补进来（→ SpiderEnv → jar 源）。
+    unawaited(syncCatCookiesOnStart());
   }
 
   /// 导入 / 更新 Kazumi 规则（同名同 key 覆盖），并立即合并到源列表。
@@ -4777,6 +4780,7 @@ class AppState extends ChangeNotifier {
     LocalRelay.instance.clearPlaySession(provider);
     await store.saveDriveAccounts(driveAccounts);
     notifyListeners();
+    unawaited(_exportToCatSources());
     AppLog.i(
       'drive',
       '保存网盘账号 provider=$provider user=${shorten(account.username, 40)}',
@@ -4801,9 +4805,70 @@ class AppState extends ChangeNotifier {
     LocalRelay.instance.clearPlaySession(provider);
     await store.saveDriveAccounts(driveAccounts);
     notifyListeners();
+    unawaited(_exportToCatSources());
     AppLog.i('drive', '移除网盘账号 provider=$provider');
     if (provider == 'thunder' && xunleiCloudService.account.loggedIn) {
       unawaited(xunleiCloudService.logout().catchError((_) {}));
+    }
+  }
+
+  /// 把 App 的网盘凭据写进所有猫源的 `default.db.json`。
+  ///
+  /// 猫源 `/website` 配置页与猫源播放链路都读这份文件；不写的话「软件面板里登录了，
+  /// 猫源配置中心仍显示未登录 / 猫源播放也不生效」。
+  Future<void> _exportToCatSources() async {
+    for (final site in config?.sites ?? const <SourceBean>[]) {
+      final id = _catSourceId(site);
+      if (id == null) continue;
+      await CatConfigBridge.writeCookies(id, driveTokens);
+    }
+  }
+
+  /// 猫源站点 → 猫源 id（`nodecat://<id>/spider/...`）；不是猫源返回 null。
+  static String? _catSourceId(SourceBean site) {
+    final uri = Uri.tryParse(site.api);
+    if (uri == null || uri.scheme != 'nodecat') return null;
+    final id = uri.host.trim();
+    return id.isEmpty ? null : id;
+  }
+
+  /// 从猫源 `default.db.json` 导入网盘凭据（猫源 `/website` 里刚登录的）。
+  ///
+  /// 导入后经 `_syncDriveTokens` → `SpiderEnv.sync` 落到 jar 系蜘蛛的文件通道，
+  /// 于是「猫源配置中心配的」也能被 jar 源（wex / 玩偶等）读到。
+  /// 只在 cookie 与当前不同才写，避免无谓的会话校验与写盘。
+  Future<void> importCatCookies(String catId) async {
+    final cookies = await CatConfigBridge.readCookies(catId);
+    for (final entry in cookies.entries) {
+      final current = (driveAccounts[entry.key]?.cookie ?? '').trim();
+      if (current == entry.value) continue;
+      try {
+        await saveDriveAccount(entry.key, entry.value);
+      } catch (e) {
+        AppLog.w('drive', '导入猫源凭据失败 provider=${entry.key}：$e');
+      }
+    }
+  }
+
+  /// 启动时对齐一次：猫源有而 App 没有的凭据补进来（把猫源配置接到 jar 源）。
+  ///
+  /// App 已有的凭据不动（它会在下次保存时导出到猫源），避免启动就用猫源的旧会话
+  /// 覆盖用户在面板里刚登录的那一份。
+  Future<void> syncCatCookiesOnStart() async {
+    for (final site in config?.sites ?? const <SourceBean>[]) {
+      final id = _catSourceId(site);
+      if (id == null) continue;
+      final cookies = await CatConfigBridge.readCookies(id);
+      for (final entry in cookies.entries) {
+        if ((driveAccounts[entry.key]?.cookie ?? '').trim().isNotEmpty) {
+          continue;
+        }
+        try {
+          await saveDriveAccount(entry.key, entry.value);
+        } catch (e) {
+          AppLog.w('drive', '启动导入猫源凭据失败 provider=${entry.key}：$e');
+        }
+      }
     }
   }
 

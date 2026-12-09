@@ -476,7 +476,16 @@ class JarSpiderAndroidService extends JarSpiderService {
 
   @override
   Future<String> action(SourceBean site, String action) async {
-    return _invoke(site, 'action', [action]);
+    final text = await _invoke(site, 'action', [action]);
+    // 原始返回单独记一行：上层只打 web/msg 是否解析出来，壳返回空 / 非 JSON /
+    // web.url 不是 http(s) 时从这里能直接看出蜘蛛到底回了什么。
+    final trimmed = text.trim();
+    AppLog.i(
+      'jar',
+      'action 原文 key=${site.key} action=$action len=${text.length} '
+          'body=${trimmed.length > 300 ? trimmed.substring(0, 300) : trimmed}',
+    );
+    return text;
   }
 
   @override

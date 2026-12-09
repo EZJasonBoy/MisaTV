@@ -352,6 +352,22 @@ class NodeCatVodService {
     }
   }
 
+  /// 重启指定猫源的进程：关掉当前进程并清掉缓存，下次调用重新拉起。
+  ///
+  /// 配置页（`/website`）写完 `default.db.json` 后调用 —— bundle 可能把配置缓存在
+  /// 内存里，不重启的话猫源自己的播放链路仍按旧配置走。
+  Future<void> restart(String id) async {
+    if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(id)) return;
+    final process = _processes.remove(id);
+    _starting.remove(id);
+    if (process == null) return;
+    try {
+      await process.close();
+    } catch (_) {
+      // 关不掉也无妨：进程退出时会经 onExit 自己摘掉缓存。
+    }
+  }
+
   Map<String, dynamic> _bodyFor(String action, List<dynamic> args) {
     String str(int i) => i < args.length ? '${args[i]}' : '';
     switch (action) {

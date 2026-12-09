@@ -662,7 +662,14 @@ class _HomePageState extends State<HomePage> {
                         constraints: const BoxConstraints(maxWidth: 760),
                         child: Padding(
                           padding: const EdgeInsets.fromLTRB(18, 8, 18, 32),
-                          child: DriveConfigPanel(app: app, site: site),
+                          child: DriveConfigPanel(
+                            app: app,
+                            site: site,
+                            classNames: [
+                              for (final c in _data?.classes ?? const [])
+                                c.name,
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -1081,7 +1088,15 @@ class _HomePageState extends State<HomePage> {
     // 网盘登录面板，否则点进去只有一段说明。
     final configSite = _driveConfigSite(app, item);
     if (configSite != null) {
-      unawaited(showDriveConfigActionSheet(context, app, item, configSite));
+      unawaited(
+        showDriveConfigActionSheet(
+          context,
+          app,
+          item,
+          configSite,
+          classNames: [for (final c in _data?.classes ?? const []) c.name],
+        ),
+      );
       return;
     }
     // 豆瓣/豆豆片单这类推荐源只有推荐数据（详情为空、没有可播线路），

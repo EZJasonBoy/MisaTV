@@ -197,6 +197,13 @@ class JsSpiderService {
     return 'http://127.0.0.1:$port$path';
   }
 
+  /// 重启指定猫源的 Node 进程（配置页写盘后调用）。
+  ///
+  /// bundle 可能把 `default.db.json` 缓存在内存里；不重启的话刚在 `/website` 登录的
+  /// 网盘，猫源自己的播放链路仍按旧配置走。下次调用会重新拉起进程并读到新配置。
+  Future<void> restartCat(String catId) =>
+      NodeCatVodService.shared.restart(catId);
+
   void _throwIfError(String text) {
     final t = text.trim();
     if (!t.startsWith('{')) return;

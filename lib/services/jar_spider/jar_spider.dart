@@ -17,6 +17,7 @@ import '../../core/net/proxy_runtime.dart';
 import '../../core/net/url_utils.dart';
 import '../../core/utils/file_url.dart';
 import '../../models/site_config.dart';
+import '../../models/spider_dialog.dart';
 import '../../models/vod.dart';
 import '../bundled_runtime.dart';
 import '../drive/baidu_native.dart';
@@ -1394,7 +1395,42 @@ class JarSpiderService {
   Future<String> action(SourceBean site, String action) async {
     final text = await _invokeWithAowuFallback(site, 'action', [action]);
     _throwIfError(text);
+    // 原始返回单独记一行：上层只打 web/msg 是否解析出来，壳返回空 / 非 JSON /
+    // web.url 不是 http(s) 时从这里能直接看出蜘蛛到底回了什么。
+    AppLog.i(
+      'jar',
+      'action 原文 key=${site.key} action=$action len=${text.length} '
+          'body=${shorten(text.trim(), 300)}',
+    );
     return text;
+  }
+
+  /// 以「常驻 + 对话框」方式跑一次 action（配置中心原生弹窗）。
+  ///
+  /// aowu / wex 的配置中心不走 `Result.web`，而是弹原生 Android 对话框；桌面端由
+  /// stub 捕获视图树 → 事件推给 Dart（[SpiderDialogEvent]）→ Flutter 渲染 → 用户操作
+  /// 经 [JarDialogSession] 回传宿主。action 本身很快返回，对话框在之后异步弹出，所以
+  /// 必须用 hold 常驻进程，交互结束才关闭。
+  Future<JarDialogSession> actionDialogSession(
+    SourceBean site,
+    String action,
+  ) async {
+    final text = await _invokeWithAowuFallback(site, 'action', [
+      action,
+    ], hold: true);
+    _throwIfError(text);
+    AppLog.i(
+      'jar',
+      'action(对话框) key=${site.key} action=$action len=${text.length} '
+          'body=${shorten(text.trim(), 200)}',
+    );
+    final host = _playHost;
+    if (host == null) {
+      throw SourceException('配置中心对话框进程未就绪');
+    }
+    final session = JarDialogSession(host, text);
+    session.start();
+    return session;
   }
 
   /// 播放结束/切集时释放常驻取流进程（应用退出时 stdin 关闭，子进程也会自行退出）。
@@ -5329,5 +5365,97 @@ class _DexPrepatch {
         if (f.existsSync()) f.deleteSync();
       } catch (_) {}
     }
+  }
+}
+
+/// 配置中心原生对话框会话：把宿主推来的对话框事件转成流，并把用户操作回传宿主。
+///
+/// action 本身很快返回，对话框之后才异步弹出；本会话在「没有活动对话框且静默一小段」
+/// 后自动收尾（[dialogs] 流关闭），调用方 `await for` 渲染完即可 [close]。
+class JarDialogSession implements SpiderDialogHost {
+  JarDialogSession(this._host, this.resultText);
+
+  final JarSpiderHost _host;
+  final String resultText;
+
+  final StreamController<SpiderDialogEvent> _dialogs =
+      StreamController<SpiderDialogEvent>();
+  Timer? _idleTimer;
+  int _active = 0;
+  String _currentDialogId = '';
+  bool _started = false;
+  bool _closed = false;
+
+  /// 静默多久且没有活动对话框就认为交互结束（等链式弹窗 / 异步登录结果）。
+  static const Duration _idleGrace = Duration(milliseconds: 1200);
+
+  Stream<SpiderDialogEvent> get dialogs => _dialogs.stream;
+
+  /// 宿主 JVM 的 stderr 尾部：对话框在后台线程构建，缺方法 / 抛异常会落在这里。
+  String get errorTail => _host.errorTail;
+
+  void start() {
+    if (_started) return;
+    _started = true;
+    _host.onEvent = _onEvent;
+    // action 已返回：先按「可能没有对话框」排一次收尾，弹窗来了会取消它。
+    _scheduleIdleClose();
+  }
+
+  void _onEvent(Map<String, dynamic> event) {
+    if (_closed) return;
+    final type = (event['ev'] ?? '').toString();
+    if (type == 'dialog') {
+      _idleTimer?.cancel();
+      _active++;
+      final dialog = SpiderDialogEvent.fromJson(event);
+      _currentDialogId = dialog.id;
+      if (!_dialogs.isClosed) _dialogs.add(dialog);
+    } else if (type == 'dialogDismissed') {
+      if (_active > 0) _active--;
+      _scheduleIdleClose();
+    }
+  }
+
+  void _scheduleIdleClose() {
+    _idleTimer?.cancel();
+    if (_active > 0 || _closed) return;
+    _idleTimer = Timer(_idleGrace, () {
+      if (_active > 0 || _closed) return;
+      if (!_dialogs.isClosed) _dialogs.close();
+    });
+  }
+
+  @override
+  Future<void> click(String nodeId) =>
+      _host.sendUiCommand({'cmd': 'click', 'node': nodeId});
+
+  @override
+  Future<void> input(String nodeId, String text) =>
+      _host.sendUiCommand({'cmd': 'input', 'node': nodeId, 'text': text});
+
+  @override
+  Future<void> button(int which) => _host.sendUiCommand({
+    'cmd': 'button',
+    'dlg': _currentDialogId,
+    'which': which,
+  });
+
+  @override
+  Future<void> check(String nodeId, bool checked) =>
+      _host.sendUiCommand({'cmd': 'check', 'node': nodeId, 'checked': checked});
+
+  @override
+  Future<void> dismiss(String dialogId) =>
+      _host.sendUiCommand({'cmd': 'dismiss', 'dlg': dialogId});
+
+  /// 结束会话：关闭事件流并让常驻进程退出。
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    _idleTimer?.cancel();
+    _host.onEvent = null;
+    if (!_dialogs.isClosed) await _dialogs.close();
+    await _host.close();
   }
 }

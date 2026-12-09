@@ -1,11 +1,16 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../app.dart';
+import '../core/logging/app_log.dart';
 import '../models/site_config.dart';
 import '../models/spider_action.dart';
 import '../models/vod.dart';
+import '../services/movie_parser.dart';
 import '../state/app_state.dart';
 import 'widgets/spider_action_web_page.dart';
+import 'widgets/spider_dialog_view.dart';
 
 /// 条目是「源自己的配置中心」时按原生方式处理，不进详情页：
 ///
@@ -32,12 +37,31 @@ Future<bool> tryHandleSpiderAction(BuildContext context, VodItem item) async {
         context,
         SpiderWeb(url: direct ?? config.url, mode: 'view'),
       );
+      // 页面里登录的网盘写进了猫源自己的 `default.db.json`：导回 App（→ SpiderEnv
+      // → jar 源），并重启猫源进程让它按新配置重新加载 —— bundle 可能把配置缓存在
+      // 内存里，不重启的话「猫源配的 → 猫源自己播放」仍然读到旧配置。
+      final catId = Uri.tryParse(site.api)?.host.trim() ?? '';
+      if (catId.isNotEmpty) {
+        await app.importCatCookies(catId);
+        await app.sourceService.js.restartCat(catId);
+      }
       return true;
     }
   }
 
+  // 桌面（Windows / mac）不显示 TVBox 源的原生配置中心：aowu / wex 的原生 Android
+  // 对话框在桌面起不来（原生桥 / 绘制 stub 缺口）。桌面统一回落到宿主自绘的网盘面板
+  // （凭据经 SpiderEnv 同步给蜘蛛）。安卓与 TV 走原生（真机 ARM 原生桥 + 原生对话框可用）。
+  // 注意：猫源（nodecat）的 `/website` 网页在桌面仍要保留，只拦 TVBox 源这一段。
+  if (Platform.isWindows || Platform.isMacOS) return false;
+
   final action = item.action.trim();
   if (action.isEmpty) return false;
+  // jar 源（aowu / wex 等）配置中心是原生 Android 对话框：走常驻对话框会话，
+  // 由 stub 捕获视图树 → Flutter 渲染 → 用户操作回传宿主。返回 web 的仍走内置浏览器。
+  if (site.isJarSpider) {
+    return _handleJarDialogAction(context, app, site, action, item);
+  }
   final messenger = ScaffoldMessenger.maybeOf(context);
   final result = await app.sourceService.action(site, action);
   final msg = result.msg.trim();
@@ -48,6 +72,72 @@ Future<bool> tryHandleSpiderAction(BuildContext context, VodItem item) async {
   if (web == null) return msg.isNotEmpty;
   if (!context.mounted) return true;
   final title = item.name.trim();
+  await openSpiderActionWeb(
+    context,
+    web,
+    title: title.isEmpty ? '配置中心' : title,
+  );
+  return true;
+}
+
+/// jar 源配置中心：先看 action 是否返回 web（原生链路），没有就渲染它弹出的原生对话框。
+///
+/// 返回 false 表示既没有 web 也没有对话框（源没实现），调用方回落自建面板。
+Future<bool> _handleJarDialogAction(
+  BuildContext context,
+  AppState app,
+  SourceBean site,
+  String action,
+  VodItem item,
+) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  final title = item.name.trim();
+  // 1) 先试常驻对话框会话（aowu / wex 的原生弹窗）。
+  try {
+    final session = await app.sourceService.jar.actionDialogSession(
+      site,
+      action,
+    );
+    try {
+      final parsed = MovieParser.parseSpiderAction(session.resultText);
+      final web = parsed.web;
+      if (web != null) {
+        if (!context.mounted) return true;
+        await openSpiderActionWeb(
+          context,
+          web,
+          title: title.isEmpty ? '配置中心' : title,
+        );
+        return true;
+      }
+      var shown = false;
+      await for (final dialog in session.dialogs) {
+        if (!context.mounted) break;
+        await showSpiderDialog(context, dialog, session);
+        shown = true;
+      }
+      if (shown) return true;
+      // 没弹框：对话框在后台线程构建，缺方法 / 抛异常会落到宿主 stderr。
+      AppLog.w(
+        'spider-action',
+        'jar 对话框未弹出 key=${site.key} action=$action '
+            'stderr=${session.errorTail}',
+      );
+    } finally {
+      await session.close();
+    }
+  } catch (error) {
+    AppLog.w('spider-action', 'jar 对话框会话失败 key=${site.key}：$error');
+  }
+  // 2) 回退一次性 action：原生 web 链路 / msg；都没有才回落自建面板。
+  final result = await app.sourceService.action(site, action);
+  final msg = result.msg.trim();
+  if (msg.isNotEmpty) {
+    messenger?.showSnackBar(SnackBar(content: Text(msg)));
+  }
+  final web = result.web;
+  if (web == null) return msg.isNotEmpty;
+  if (!context.mounted) return true;
   await openSpiderActionWeb(
     context,
     web,
