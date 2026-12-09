@@ -115,7 +115,10 @@ class SourceService {
   }) => _logged(
     'detail',
     site,
-    () => _adapterFor(site).detail(site, id, name: name),
+    () async {
+      final detail = await _adapterFor(site).detail(site, id, name: name);
+      return detail?.copyWith(detailRequestId: id);
+    },
     note: 'id=${shorten(id, 80)}',
     summarize: (d) => d == null
         ? 'null'

@@ -19,6 +19,7 @@ void main() {
   });
 
   testWidgets('常规卡片悬停显示播放图标且点击始终有效', (tester) async {
+    const title = '这是一个足够长的影片标题用来检查单行省略';
     var taps = 0;
     await tester.pumpWidget(
       MaterialApp(
@@ -28,7 +29,7 @@ void main() {
               width: 160,
               height: 260,
               child: PosterCard(
-                item: const VodItem(id: '', name: ''),
+                item: const VodItem(id: '', name: title),
                 onTap: () => taps++,
               ),
             ),
@@ -37,17 +38,26 @@ void main() {
       ),
     );
 
+    final caption = tester.widget<Text>(find.text(title));
+    expect(caption.maxLines, 1);
+    expect(caption.overflow, TextOverflow.ellipsis);
     expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset.zero);
     await mouse.moveTo(tester.getCenter(find.byType(PosterCard)));
     await tester.pump();
     expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+    expect(find.byType(OverflowBox), findsOneWidget);
 
     await tester.tap(find.byType(PosterCard));
     await tester.pump();
     expect(taps, 1);
+    await mouse.moveTo(Offset.zero);
+    await tester.pump();
+    expect(find.byType(OverflowBox), findsNothing);
     await mouse.removePointer();
+    // 让缺图卡片的封面回退计时器执行完。
+    await tester.pump(const Duration(milliseconds: 200));
   });
 
   testWidgets('窄卡片悬停跑马灯不再触发 infinite size，卡片不会消失', (tester) async {
@@ -96,15 +106,20 @@ void main() {
     await mouse.removePointer();
   });
 
-  testWidgets('沉浸卡片聚焦显示播放图标，目录显示文件夹图标', (tester) async {
+  testWidgets('沉浸卡片悬停或聚焦时滚动单行标题，目录显示文件夹图标', (tester) async {
+    const title = '这是一个足够长的影片标题用来检查单行省略';
+    final focusNode = FocusNode();
+    addTearDown(focusNode.dispose);
     var taps = 0;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: Center(
             child: ImmersiveCard(
-              title: '',
+              title: title,
               badge: '分类',
+              showText: false,
+              focusNode: focusNode,
               width: 160,
               onTap: () => taps++,
             ),
@@ -113,6 +128,10 @@ void main() {
       ),
     );
 
+    final caption = tester.widget<Text>(find.text(title));
+    expect(caption.maxLines, 1);
+    expect(caption.overflow, TextOverflow.ellipsis);
+    final captionSize = tester.getSize(find.byType(HoverMarqueeText));
     expect(find.byIcon(Icons.folder_rounded), findsNothing);
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset.zero);
@@ -120,6 +139,19 @@ void main() {
     await tester.pump();
     expect(find.byIcon(Icons.folder_rounded), findsOneWidget);
     expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
+    expect(find.byType(OverflowBox), findsOneWidget);
+    expect(tester.getSize(find.byType(HoverMarqueeText)), captionSize);
+
+    await mouse.moveTo(Offset.zero);
+    await tester.pump();
+    expect(find.byType(OverflowBox), findsNothing);
+
+    focusNode.requestFocus();
+    await tester.pump();
+    expect(find.byType(OverflowBox), findsOneWidget);
+    focusNode.unfocus();
+    await tester.pump();
+    expect(find.byType(OverflowBox), findsNothing);
 
     await tester.tap(find.byType(ImmersiveCard));
     await tester.pump();

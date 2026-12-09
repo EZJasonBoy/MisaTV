@@ -4225,6 +4225,7 @@ class AppState extends ChangeNotifier {
         sourceKey: detail.sourceKey,
         sourceName: site?.displayName ?? '',
         vodId: detail.id,
+        detailRequestId: detail.detailRequestId,
         pic: detail.cleanPic,
         remarks: detail.remarks,
         flag: flag,

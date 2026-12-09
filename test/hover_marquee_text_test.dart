@@ -87,14 +87,18 @@ void main() {
     expect(find.text('另一个特别长的体育比赛直播标题'), findsOneWidget);
   });
 
-  testWidgets('短标题悬停不启动滚动', (tester) async {
+  testWidgets('两行内完整显示的标题悬停不启动滚动', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(
         home: Scaffold(
           body: Center(
             child: SizedBox(
-              width: 300,
-              child: HoverMarqueeText('短标题', style: TextStyle(fontSize: 16)),
+              width: 100,
+              child: HoverMarqueeText(
+                'short title',
+                maxLines: 2,
+                style: TextStyle(fontSize: 16),
+              ),
             ),
           ),
         ),
@@ -107,7 +111,8 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('短标题'), findsOneWidget);
+    expect(find.text('short title'), findsOneWidget);
+    expect(find.byType(OverflowBox), findsNothing);
     await gesture.removePointer();
   });
 

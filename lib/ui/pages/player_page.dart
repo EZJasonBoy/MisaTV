@@ -44,6 +44,7 @@ import '../../services/boss_key/boss_key_service.dart';
 import '../../services/artwork/artwork_service.dart';
 import '../../services/player/auto_line_switch.dart';
 import '../../services/player/drive_slow_switch.dart';
+import '../../services/player/history_playlist.dart';
 import '../../services/player/network_speed_smoother.dart';
 import '../../services/player/external_players.dart';
 import '../../services/player/skip_segments.dart';
@@ -101,6 +102,7 @@ class PlayerSession {
     this.ephemeral = false,
     this.loadFullDetail,
     this.onClosedProgress,
+    this.historyEpisodeIndex,
   });
 
   final VodDetail detail;
@@ -127,6 +129,9 @@ class PlayerSession {
   ///
   /// 流转接收端用它把进度回传给推送方：接收端是 [ephemeral]，不写本机历史。
   final void Function(int positionMs, int durationMs)? onClosedProgress;
+
+  /// 原线路下标，独立于快速起播单集列表中的下标。
+  final int? historyEpisodeIndex;
 }
 
 class PlayerPage extends StatefulWidget {
@@ -166,6 +171,7 @@ class _PlayerPageState extends State<PlayerPage>
   late String _flag = widget.session.flag;
   late List<Episode> _episodes = widget.session.episodes;
   late bool _ephemeral = widget.session.ephemeral;
+  final _episodeSheetRevision = ValueNotifier(0);
   bool _closedProgressReported = false;
   bool _opened = false;
   bool _controls = true;
@@ -339,7 +345,7 @@ class _PlayerPageState extends State<PlayerPage>
   Timer? _driveSlowTimer;
   int _driveSlowEpisode = -1;
   int _driveSlowSwitchedEpisode = -1;
-  bool _driveSwitchInFlight = false;
+  Completer<void>? _driveSwitchDone;
 
   /// 已经确认「网盘直链读不出尾部索引」的线路（`站点|线路`）。
   ///
@@ -358,11 +364,9 @@ class _PlayerPageState extends State<PlayerPage>
   /// 已经搜索并尝试过的其他源（同一源只换一次）。
   final Set<String> _autoTriedSources = {};
 
-  /// 自动换线流程进行中（防止多个失败回调同时换线）。
-  bool _autoSwitching = false;
-
-  /// 自动换线运行代次：用户手动操作会作废旧的一轮。
-  int _autoRunSeq = 0;
+  /// 自动换线的完成信号，用户手动操作会作废旧的一轮。
+  Completer<void>? _autoSwitchDone;
+  bool get _autoSwitching => _autoSwitchDone != null;
 
   /// 当前这次打开是否已经触发过自动换线（内核 error 回调会重复）。
   bool _autoErrorHandled = false;
@@ -414,8 +418,16 @@ class _PlayerPageState extends State<PlayerPage>
   /// 当前这一集已解析出的播放地址（投屏时据此解出真实上游地址）。
   PlayResult? _currentPlay;
 
-  /// `_currentPlay` 对应的集数下标；切集取链过程中它仍指旧集，避免被外部播放器误用。
+  /// `_currentPlay` 在线路中的集数下标，换线路或换源时清空。
   int? _currentPlayIndex;
+
+  PlayResult? get _cachedCurrentPlay {
+    final play = _currentPlay;
+    if (play == null || !play.playable || _currentPlayIndex != _index) {
+      return null;
+    }
+    return play;
+  }
 
   /// 静音前的音量，取消静音时恢复。
   double _lastVolume = 1.0;
@@ -695,55 +707,86 @@ class _PlayerPageState extends State<PlayerPage>
     _detailsVisible = _app.playerSettings.overlayVisible;
     if (_detailsVisible) _startDetailsTimer();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await _openEpisode(
+      if (!mounted) return;
+      final opening = _openEpisode(
         index: widget.session.episodeIndex,
         play: widget.session.initialPlay,
         startMs: widget.session.startPositionMs,
       );
-      // 首播已经用「当前一集」发起取链后再补全选集：提前替换 _episodes
-      // 会让在途的 _openEpisode 用错下标。
-      if (mounted && widget.session.loadFullDetail != null) {
-        unawaited(_hydrateDetailFromSession());
-      }
+      await _hydrateDetailFromSession(opening);
     });
   }
 
   /// 后台补全历史快速起播时的完整选集。
   ///
-  /// 只在用户还没有切线路 / 切集时应用；hydrate 失败保持单集会话，
-  /// 不打断当前播放。
-  Future<void> _hydrateDetailFromSession() async {
-    final loader = widget.session.loadFullDetail;
-    if (loader == null) return;
-    final siteAtStart = _site.key;
-    final flagAtStart = _flag;
-    final episodeAtStart = episodeSignature(_episodeName);
-    VodDetail? full;
+  /// 等首播及同集重试结束，再把取流进程让给详情请求。
+  Future<void> _hydrateDetailFromSession(Future<bool> opening) async {
+    final session = widget.session;
+    final loader = session.loadFullDetail;
+    final openSeq = _openSeq;
+    await opening;
+    if (loader == null ||
+        session.episodeIndex < 0 ||
+        session.episodeIndex >= session.episodes.length) {
+      return;
+    }
+    bool isCurrent() =>
+        mounted &&
+        _openSeq == openSeq &&
+        identical(_site, session.site) &&
+        _flag == session.flag &&
+        identical(_episodes, session.episodes);
+    final episode = session.episodes[session.episodeIndex];
+    VodDetail? detail;
+    while (isCurrent()) {
+      // 详情请求期间也可能触发低速换路，等播放器用原选集完成重开。
+      final recovery = _driveSwitchDone ?? _autoSwitchDone;
+      if (recovery != null) {
+        await recovery.future;
+        continue;
+      }
+      if (detail != null) break;
+      detail = await _loadHistoryDetail(loader);
+      if (detail == null) return;
+    }
+    if (detail == null || !isCurrent()) return;
+    final match = locateHistoryEpisode(
+      detail,
+      flag: session.flag,
+      name: episode.name,
+      rawUrl: session.initialPlay == null ? episode.url : '',
+      historyIndex: session.historyEpisodeIndex,
+    );
+    if (match == null) return;
+    final episodes = detail.episodeList(match.flag);
+    final updatedDetail = detail.copyWith(id: session.detail.id);
+    setState(() {
+      if (_currentPlayIndex == _index) _currentPlayIndex = match.index;
+      if (_driveSlowEpisode == _index) _driveSlowEpisode = match.index;
+      if (_driveSlowSwitchedEpisode == _index) {
+        _driveSlowSwitchedEpisode = match.index;
+      }
+      if (_directRetriedEpisode == _index) _directRetriedEpisode = match.index;
+      if (_serveRetriedEpisode == _index) _serveRetriedEpisode = match.index;
+      if (_mediaRetriedEpisode == _index) _mediaRetriedEpisode = match.index;
+      _detail = updatedDetail;
+      _flag = match.flag;
+      _episodes = episodes;
+      _index = match.index;
+    });
+    _episodeSheetRevision.value++;
+    AppLog.i('player', '历史续播已补全选集 ${episodes.length} 集 flag=$_flag');
+  }
+
+  Future<VodDetail?> _loadHistoryDetail(
+    Future<VodDetail?> Function() loader,
+  ) async {
     try {
-      full = await loader();
+      return await loader();
     } catch (e) {
       AppLog.w('player', '历史续播补全选集失败（保持单集）', e);
-      return;
+      return null;
     }
-    if (!mounted || full == null) return;
-    final detail = full;
-    // 用户已经切线路 / 切集 / 换源：不要用旧详情把选择覆盖回去。
-    if (_site.key != siteAtStart ||
-        _flag != flagAtStart ||
-        episodeSignature(_episodeName) != episodeAtStart) {
-      return;
-    }
-    if (!detail.flags.contains(_flag)) return;
-    final episodes = detail.episodeList(_flag);
-    if (episodes.length <= 1) return;
-    final index = matchEpisodeIndex(episodes, _episodeName, _index);
-    if (index < 0) return;
-    setState(() {
-      _detail = detail;
-      _episodes = episodes;
-      _index = index;
-    });
-    AppLog.i('player', '历史续播已补全选集 ${episodes.length} 集 flag=$_flag');
   }
 
   void _onPlayerValue() {
@@ -826,17 +869,19 @@ class _PlayerPageState extends State<PlayerPage>
     bool allowLogin = true,
     bool bypassRelay = false,
     bool autoAttempt = false,
+    int? retryOf,
   }) async {
     final app = _app;
     if (!mounted || index < 0 || index >= _episodes.length) return false;
+    // 同集重试沿用本次打开的序号，外部切集、换线或重试会作废旧请求。
+    if (retryOf != null && retryOf != _openSeq) return false;
     if (!autoAttempt) {
       // 用户手动切集 / 重试：作废正在进行的自动换线，并允许重新尝试全部线路。
       _manualSeq++;
       _autoErrorHandled = false;
       _autoTriedAttempts.clear();
       _autoTriedSources.clear();
-      _autoRunSeq++;
-      _autoSwitching = false;
+      _autoSwitchDone = null;
       final done = _autoSearchDone;
       if (done != null && !done.isCompleted) done.complete();
       final sub = _autoSearchSub;
@@ -857,7 +902,7 @@ class _PlayerPageState extends State<PlayerPage>
     // 同一集正在取链时重复点击直接忽略：否则会并发拉多个常驻取流进程、
     // 同时初始化多个 controller，最后真的会同时播放好几份。
     if (play == null && _loadingIndex == index) return false;
-    final seq = ++_openSeq;
+    final seq = retryOf ?? ++_openSeq;
     if (play == null) {
       _loadingIndex = index;
       setState(() {
@@ -941,16 +986,16 @@ class _PlayerPageState extends State<PlayerPage>
             hint,
             message: target.message,
           );
-          if (!mounted) return false;
+          if (seq != _openSeq || !mounted) return false;
           if (ready) {
             _loadingIndex = null;
-            await _openEpisode(
+            return _openEpisode(
               index: index,
               startMs: startMs,
               allowLogin: false,
               autoAttempt: autoAttempt,
+              retryOf: seq,
             );
-            return false;
           }
         }
       }
@@ -1224,14 +1269,22 @@ class _PlayerPageState extends State<PlayerPage>
       }
       _applyVideoAspect(controller);
       if (!_ephemeral) {
+        final session = widget.session;
+        final temporaryHistoryPlaylist =
+            session.loadFullDetail != null &&
+            identical(_episodes, session.episodes);
         await app.recordHistory(
           detail: _detail,
           site: _site,
           flag: _flag,
           episodeName: _episodeName,
-          episodeIndex: _index,
+          episodeIndex: temporaryHistoryPlaylist
+              ? session.historyEpisodeIndex ?? _index
+              : _index,
           url: target.url,
-          rawUrl: _episodes[_index].url,
+          rawUrl: temporaryHistoryPlaylist && session.initialPlay != null
+              ? ''
+              : _episodes[_index].url,
           headers: target.headers,
           positionMs: appliedStart,
         );
@@ -1302,39 +1355,39 @@ class _PlayerPageState extends State<PlayerPage>
           _error = '';
         });
         _toast('大文件直链读取超时，正在改用壳内取流');
-        unawaited(() async {
-          final again = await app.sourceService.replayViaServe(
-            site: _site,
-            config: app.config ?? const SiteConfig(),
-            flag: _flag,
-            rawUrl: _episodes[index].url,
+        final again = await app.sourceService.replayViaServe(
+          site: _site,
+          config: app.config ?? const SiteConfig(),
+          flag: _flag,
+          rawUrl: _episodes[index].url,
+        );
+        if (seq != _openSeq || !mounted) return false;
+        if (again == null || !again.playable) {
+          AppLog.w('player', '壳内取流也未取到，改走直连（本集不再重试壳内）index=$index');
+          // ★ 这里**不能**把 `_serveRetriedEpisode` 重置回 -1。
+          //
+          //   实测 2026-11-18 11:02:43 → 11:03:02 出现过死循环：壳内取流失败
+          //   → 重置标记 → 用直链重开 → 看门狗 2.5 秒又判死 → 再次尝试壳内
+          //   → 又失败……每 6.5 秒一轮，用户看到的是「一直在转圈」。
+          //
+          //   现在保留标记：本集的壳内取流已经试过且失败了，就老实用直链，
+          //   由看门狗之外的正常流程处理（`bypassRelay: true` 让 libmdk 自己
+          //   去顺序读，5.7GB 虽然慢但不至于原地打转）。
+          _driveServePreferred.remove('${_site.key}|$_flag');
+          return _openEpisode(
+            index: index,
+            play: target,
+            startMs: startMs,
+            bypassRelay: true,
+            retryOf: seq,
           );
-          if (!mounted) return;
-          if (again == null || !again.playable) {
-            AppLog.w('player', '壳内取流也未取到，改走直连（本集不再重试壳内）index=$index');
-            // ★ 这里**不能**把 `_serveRetriedEpisode` 重置回 -1。
-            //
-            //   实测 2026-11-18 11:02:43 → 11:03:02 出现过死循环：壳内取流失败
-            //   → 重置标记 → 用直链重开 → 看门狗 2.5 秒又判死 → 再次尝试壳内
-            //   → 又失败……每 6.5 秒一轮，用户看到的是「一直在转圈」。
-            //
-            //   现在保留标记：本集的壳内取流已经试过且失败了，就老实用直链，
-            //   由看门狗之外的正常流程处理（`bypassRelay: true` 让 libmdk 自己
-            //   去顺序读，5.7GB 虽然慢但不至于原地打转）。
-            _driveServePreferred.remove('${_site.key}|$_flag');
-            unawaited(
-              _openEpisode(
-                index: index,
-                play: target,
-                startMs: startMs,
-                bypassRelay: true,
-              ),
-            );
-            return;
-          }
-          unawaited(_openEpisode(index: index, play: again, startMs: startMs));
-        }());
-        return false;
+        }
+        return _openEpisode(
+          index: index,
+          play: again,
+          startMs: startMs,
+          retryOf: seq,
+        );
       }
       final controller = _controller;
       _controller = null;
@@ -1377,19 +1430,14 @@ class _PlayerPageState extends State<PlayerPage>
           _error = '';
         });
         _toast('线路加载超时，正在尝试直连播放');
-        unawaited(
-          Future<void>.delayed(const Duration(milliseconds: 500), () {
-            if (mounted) {
-              _openEpisode(
-                index: index,
-                play: target,
-                startMs: startMs,
-                bypassRelay: true,
-              );
-            }
-          }),
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        return _openEpisode(
+          index: index,
+          play: target,
+          startMs: startMs,
+          bypassRelay: true,
+          retryOf: seq,
         );
-        return false;
       }
       if (!autoAttempt && localSpiderUrl && _mediaRetriedEpisode != index) {
         _mediaRetriedEpisode = index;
@@ -1399,12 +1447,8 @@ class _PlayerPageState extends State<PlayerPage>
           _error = '';
         });
         _toast('取流进程未就绪，正在重新取链');
-        unawaited(
-          Future<void>.delayed(const Duration(milliseconds: 800), () {
-            if (mounted) _openEpisode(index: index, startMs: startMs);
-          }),
-        );
-        return false;
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        return _openEpisode(index: index, startMs: startMs, retryOf: seq);
       }
       // 远程直链被防盗链拒绝（403 / 过期签名）时，fvp 同样只报
       // `invalid or unsupported media`。历史续播复用的是上一次解析出的地址，
@@ -1433,12 +1477,8 @@ class _PlayerPageState extends State<PlayerPage>
           _error = '';
         });
         _toast('播放地址可能已过期，正在重新获取');
-        unawaited(
-          Future<void>.delayed(const Duration(milliseconds: 500), () {
-            if (mounted) _openEpisode(index: index, startMs: startMs);
-          }),
-        );
-        return false;
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        return _openEpisode(index: index, startMs: startMs, retryOf: seq);
       }
       _mediaRetriedEpisode = -1;
       // DASH(MPD) 线路：内置内核（libmdk + 随包 ffmpeg 只有 muxer、没有 dashdec）
@@ -1552,9 +1592,10 @@ class _PlayerPageState extends State<PlayerPage>
     _driveSlowTimer = Timer.periodic(DriveSlowSwitchPolicy.sampleInterval, (
       timer,
     ) {
+      final index = _driveSlowEpisode;
       if (!mounted ||
+          index < 0 ||
           _index != index ||
-          _driveSlowEpisode != index ||
           _error.isNotEmpty ||
           _handedToExternalPlayer) {
         timer.cancel();
@@ -1599,7 +1640,7 @@ class _PlayerPageState extends State<PlayerPage>
     required PlayResult target,
     required int startMs,
   }) async {
-    if (_driveSwitchInFlight ||
+    if (_driveSwitchDone != null ||
         _driveSlowSwitchedEpisode == index ||
         !_site.isJarSpider ||
         !PlayPageUnwrap.isRangeThrottledDriveCdn(target.url) ||
@@ -1607,10 +1648,12 @@ class _PlayerPageState extends State<PlayerPage>
         index >= _episodes.length) {
       return;
     }
-    _driveSwitchInFlight = true;
+    final done = _driveSwitchDone = Completer<void>();
+    final openSeq = _openSeq;
+    final lineKey = '${_site.key}|$_flag';
     _driveSlowSwitchedEpisode = index;
     _serveRetriedEpisode = index;
-    _driveServePreferred.add('${_site.key}|$_flag');
+    _driveServePreferred.add(lineKey);
     final resume = _controller?.value.position.inMilliseconds ?? startMs;
     AppLog.w(
       'player',
@@ -1625,16 +1668,22 @@ class _PlayerPageState extends State<PlayerPage>
         flag: _flag,
         rawUrl: _episodes[index].url,
       );
-      if (!mounted || _index != index) return;
+      if (!mounted || _openSeq != openSeq) return;
       if (again == null || !again.playable) {
-        _driveServePreferred.remove('${_site.key}|$_flag');
+        _driveServePreferred.remove(lineKey);
         AppLog.w('player', '壳内取流未取到，保持当前直链 index=$index');
         _toast('壳内取流未取到，继续使用当前直链');
         return;
       }
-      unawaited(_openEpisode(index: index, play: again, startMs: resume));
+      await _openEpisode(
+        index: index,
+        play: again,
+        startMs: resume,
+        retryOf: openSeq,
+      );
     } finally {
-      _driveSwitchInFlight = false;
+      _driveSwitchDone = null;
+      done.complete();
     }
   }
 
@@ -1678,8 +1727,7 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _scheduleAutoSwitch(String reason, {int startMs = 0}) async {
     if (_autoSwitching || !mounted) return;
     if (!_app.playerSettings.autoSwitchLine || _ephemeral) return;
-    _autoSwitching = true;
-    final run = ++_autoRunSeq;
+    final done = _autoSwitchDone = Completer<void>();
     final manual = _manualSeq;
     try {
       // 旧 controller 必须在下一只初始化前彻底释放；否则 fvp/libmdk 的
@@ -1716,7 +1764,8 @@ class _PlayerPageState extends State<PlayerPage>
       }
       await _tryOtherSources(reason: reason, startMs: startMs, manual: manual);
     } finally {
-      if (run == _autoRunSeq) _autoSwitching = false;
+      if (identical(_autoSwitchDone, done)) _autoSwitchDone = null;
+      done.complete();
     }
   }
 
@@ -1902,6 +1951,7 @@ class _PlayerPageState extends State<PlayerPage>
       _flag = flag;
       _episodes = episodes;
       _index = index;
+      _currentPlayIndex = null;
       _driveSlowSwitchedEpisode = -1;
       _resolving = true;
       _buffering = true;
@@ -2016,6 +2066,7 @@ class _PlayerPageState extends State<PlayerPage>
       _flag = flag;
       _episodes = episodes;
       _index = index;
+      _currentPlayIndex = null;
       _error = '';
       _directRetriedEpisode = -1;
       _mediaRetriedEpisode = -1;
@@ -2663,6 +2714,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   void dispose() {
+    _episodeSheetRevision.dispose();
     // 离开播放器：清掉「正在播放」标志，流转进来时就不会再弹打断确认。
     _app.isPlayingSomething = false;
     // 离开播放器即作废睡眠定时器：它的作用域就是这一集，不该在后台继续倒计时。
@@ -3313,10 +3365,8 @@ class _PlayerPageState extends State<PlayerPage>
     if (_openingMpv) return;
     _openingMpv = true;
     try {
-      final cached = _currentPlay;
-      final useCached =
-          cached != null && _currentPlayIndex == _index && cached.playable;
-      final play = useCached ? cached : await _resolve(_index);
+      final cached = _cachedCurrentPlay;
+      final play = cached ?? await _resolve(_index);
       if (play == null || !play.playable) {
         _toast(
           play?.message.isNotEmpty == true ? play!.message : '当前地址无法交给 MPV 播放',
@@ -3328,7 +3378,7 @@ class _PlayerPageState extends State<PlayerPage>
       final source = _app.preparePlay(play, forceRelay: true);
       AppLog.i(
         'player',
-        '交给 Yaozhi MPV 前${useCached ? '复用当前播放地址' : '重新取链'} '
+        '交给 Yaozhi MPV 前${cached != null ? '复用当前播放地址' : '重新取链'} '
             'index=$_index 原地址=${redactUrl(play.url)} '
             'MPV地址=${redactUrl(source.url)} len=${source.url.length}',
       );
@@ -4535,20 +4585,21 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   Future<void> _showEpisodes() async {
-    var sheetFlag = _flag;
+    String? selectedFlag;
     final lineScroll = ScrollController();
     await showPlayerSheet<void>(
       context,
       title: '选集',
       builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheet) {
+        return ListenableBuilder(
+          listenable: _episodeSheetRevision,
+          builder: (ctx, _) {
             final theme = Theme.of(ctx);
             final flags = <String>[..._detail.flags];
             if (flags.isEmpty) flags.add(_flag);
-            if (flags.length == 1 && flags.first != sheetFlag) {
-              flags.insert(0, sheetFlag);
-            }
+            final sheetFlag = flags.contains(selectedFlag)
+                ? selectedFlag!
+                : _flag;
             final episodes = _detail.episodeList(sheetFlag);
             // 当前线路高亮正在播放的集；切到别的线路后按集名 / 集号找到同一集。
             final activeIndex = sheetFlag == _flag
@@ -4591,7 +4642,8 @@ class _PlayerPageState extends State<PlayerPage>
                                         selected: flag == sheetFlag,
                                         onTap: () {
                                           if (flag == sheetFlag) return;
-                                          setSheet(() => sheetFlag = flag);
+                                          selectedFlag = flag;
+                                          _episodeSheetRevision.value++;
                                         },
                                       ),
                                     ),

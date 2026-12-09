@@ -86,7 +86,7 @@ class ImmersiveHistoryPage extends StatelessWidget {
                     itemBuilder: (context, index) {
                       final item = items[index];
                       final vod = VodItem(
-                        id: item.vodId,
+                        id: item.detailLookupId,
                         name: item.name,
                         pic: item.pic,
                         sourceKey: item.sourceKey,

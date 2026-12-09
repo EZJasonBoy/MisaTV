@@ -136,6 +136,7 @@ class HistoryItem {
     this.sourceKey = '',
     this.sourceName = '',
     this.vodId = '',
+    this.detailRequestId = '',
     this.pic = '',
     this.remarks = '',
     this.flag = '',
@@ -154,6 +155,7 @@ class HistoryItem {
   final String sourceKey;
   final String sourceName;
   final String vodId;
+  final String detailRequestId;
   final String pic;
   final String remarks;
   final String flag;
@@ -178,6 +180,9 @@ class HistoryItem {
   final int positionMs;
   final int durationMs;
 
+  String get detailLookupId =>
+      detailRequestId.isEmpty ? vodId : detailRequestId;
+
   double get progress =>
       durationMs <= 0 ? 0 : (positionMs / durationMs).clamp(0.0, 1.0);
 
@@ -188,6 +193,7 @@ class HistoryItem {
     'sourceKey': sourceKey,
     'sourceName': sourceName,
     'vodId': vodId,
+    if (detailRequestId.isNotEmpty) 'detailRequestId': detailRequestId,
     'pic': pic,
     'remarks': remarks,
     'flag': flag,
@@ -207,6 +213,7 @@ class HistoryItem {
     sourceKey: (j['sourceKey'] ?? '').toString(),
     sourceName: (j['sourceName'] ?? '').toString(),
     vodId: (j['vodId'] ?? '').toString(),
+    detailRequestId: (j['detailRequestId'] ?? '').toString(),
     pic: (j['pic'] ?? '').toString(),
     remarks: (j['remarks'] ?? '').toString(),
     flag: (j['flag'] ?? '').toString(),
@@ -240,6 +247,7 @@ class HistoryItem {
     sourceKey: sourceKey,
     sourceName: sourceName,
     vodId: vodId,
+    detailRequestId: detailRequestId,
     pic: pic,
     remarks: remarks,
     flag: flag ?? this.flag,
