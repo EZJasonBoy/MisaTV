@@ -1,5 +1,6 @@
 package com.kniephos.kniephos
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -138,6 +139,46 @@ class MainActivity : FlutterActivity() {
             src.copyTo(dst, overwrite = true)
             return dst.absolutePath
         }
+    }
+
+    /// 把日志文件交给系统分享面板，由用户自己选用哪个应用发出去。
+    ///
+    /// 先拷到 `cacheDir/share/` 再走 FileProvider：日志落在应用支持目录里，不同 ROM
+    /// 上它的实际位置（filesDir / 外部 files）并不一致，拷到 cache 最稳，也不必把内部
+    /// 路径直接暴露给接收方。拷贝在主线程做（单文件 ≤ 8 MB，用户刚点过按钮）。
+    private fun shareLogFile(srcPath: String, displayName: String): String {
+        val src = File(srcPath)
+        if (!src.exists() || !src.isFile) {
+            throw IllegalArgumentException("日志文件不存在：$srcPath")
+        }
+        val safeName = displayName
+            .replace(Regex("[\\\\/\\u0000-\\u001F]"), "_")
+            .ifEmpty { "misatv.log" }
+        val dir = File(cacheDir, "share").apply { mkdirs() }
+        val dst = File(dir, safeName)
+        src.copyTo(dst, overwrite = true)
+        val uri = FileProvider.getUriForFile(
+            this,
+            "$packageName.update_fileprovider",
+            dst,
+        )
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, safeName)
+            putExtra(Intent.EXTRA_TITLE, safeName)
+            clipData = ClipData.newRawUri(safeName, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, "发送日志").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(chooser)
+        } catch (t: Throwable) {
+            throw IllegalStateException("没有可用的分享应用", t)
+        }
+        return dst.absolutePath
     }
 
     private fun installApk(path: String): String {
@@ -469,6 +510,16 @@ class MainActivity : FlutterActivity() {
                             result.success(saved)
                         } catch (t: Throwable) {
                             result.error("EXPORT_FAILED", t.message ?: t.toString(), null)
+                        }
+                    }
+                    "shareLogFile" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        val name = call.argument<String>("name") ?: "misatv.log"
+                        try {
+                            shareLogFile(path, name)
+                            result.success(true)
+                        } catch (t: Throwable) {
+                            result.error("SHARE_FAILED", t.message ?: t.toString(), null)
                         }
                     }
                     "getScreenBrightness" -> {

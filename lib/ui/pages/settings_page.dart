@@ -2040,6 +2040,40 @@ class SettingsPageState extends State<SettingsPage> {
                                   await AppLog.openDirectory();
                                 },
                         ),
+                        if (!kIsWeb &&
+                            defaultTargetPlatform ==
+                                TargetPlatform.android) ...[
+                          const SizedBox(height: 8),
+                          _ActionRow(
+                            icon: Icons.share_rounded,
+                            title: '发送最新日志',
+                            subtitle: '拉起系统分享，自己选用哪个应用把日志发出去',
+                            onTap: AppLog.directory.isEmpty
+                                ? null
+                                : () async {
+                                    try {
+                                      final sent =
+                                          await AppLog.shareLatestLog();
+                                      if (!context.mounted) return;
+                                      if (sent == false) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                              const SnackBar(
+                                                content: Text('暂无可发送的日志文件'),
+                                              ),
+                                            );
+                                      }
+                                    } catch (e) {
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(content: Text('发送日志失败：$e')),
+                                      );
+                                    }
+                                  },
+                          ),
+                        ],
                       ],
                     ),
                   ),
