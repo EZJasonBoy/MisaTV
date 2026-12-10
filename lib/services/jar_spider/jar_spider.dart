@@ -1405,6 +1405,16 @@ class JarSpiderService {
     return text;
   }
 
+  /// 一次 `action` 调用的完整结果（安卓原生链路用）。
+  ///
+  /// 安卓端蜘蛛自己弹原生 Android 对话框（TVBox / FongMi 语义），宿主必须知道
+  /// 它到底弹没弹，否则会把自己的自绘面板再叠一层上去。桌面端由 stub 捕获对话框
+  /// → Flutter 渲染，用不到这些标记，按「实现了 action、没弹原生框」返回。
+  Future<JarActionOutcome> actionOutcome(SourceBean site, String action) async {
+    final text = await this.action(site, action);
+    return JarActionOutcome(text: text, hasAction: true, dialogShown: false);
+  }
+
   /// 以「常驻 + 对话框」方式跑一次 action（配置中心原生弹窗）。
   ///
   /// aowu / wex 的配置中心不走 `Result.web`，而是弹原生 Android 对话框；桌面端由
@@ -5366,6 +5376,28 @@ class _DexPrepatch {
       } catch (_) {}
     }
   }
+}
+
+/// 一次 `action` 调用的完整结果。
+///
+/// [hasAction]：蜘蛛类是否实现了 `action(String)`（没实现就什么都不该发生）。
+/// [dialogShown]：调用后进程里是否新增了窗口，即蜘蛛自己弹了原生对话框。
+/// [activityAvailable]：壳的 `Init.getActivity()` 能否拿到当前 Activity（诊断用：
+/// 拿不到时蜘蛛弹不出对话框）。
+class JarActionOutcome {
+  const JarActionOutcome({
+    required this.text,
+    required this.hasAction,
+    required this.dialogShown,
+    this.activityAvailable = false,
+  });
+
+  /// `action` 的原始返回（web / msg 就在里面）。
+  final String text;
+
+  final bool hasAction;
+  final bool dialogShown;
+  final bool activityAvailable;
 }
 
 /// 配置中心原生对话框会话：把宿主推来的对话框事件转成流，并把用户操作回传宿主。

@@ -488,6 +488,40 @@ class JarSpiderAndroidService extends JarSpiderService {
     return text;
   }
 
+  /// 安卓：蜘蛛自己弹原生 Android 对话框（TVBox / FongMi 语义），宿主只调一次
+  /// `action`。这里把「有没有实现 action / 调用后有没有弹出对话框」一并带回来，
+  /// 上层据此决定要不要回落自绘面板 —— 原生框已经弹出来时不能再叠一层。
+  @override
+  Future<JarActionOutcome> actionOutcome(SourceBean site, String action) async {
+    final loaded = await _ensureLoaded(site);
+    final reply = await _channel.invokeMethod<Map<dynamic, dynamic>>('invoke', {
+      'method': 'action',
+      'args': [action],
+      'className': _className(site),
+      'instanceKey': loaded.key,
+    });
+    final ok = reply?['ok'] == true;
+    if (!ok) {
+      throw SourceException(reply?['error'] ?? '蜘蛛调用失败：action');
+    }
+    final text = (reply?['data'] as String?) ?? '';
+    final outcome = JarActionOutcome(
+      text: text,
+      hasAction: reply?['hasAction'] == true,
+      dialogShown: reply?['dialogShown'] == true,
+      activityAvailable: reply?['activity'] == true,
+    );
+    final trimmed = text.trim();
+    AppLog.i(
+      'jar',
+      'action 原文 key=${site.key} action=$action len=${text.length} '
+          'hasAction=${outcome.hasAction} dialogShown=${outcome.dialogShown} '
+          'activity=${outcome.activityAvailable} '
+          'body=${trimmed.length > 300 ? trimmed.substring(0, 300) : trimmed}',
+    );
+    return outcome;
+  }
+
   @override
   Future<PlayResult?> play(
     SourceBean site,
