@@ -378,13 +378,20 @@ class JarSpiderAndroidService extends JarSpiderService {
     if (uri == null) return url;
     final host = uri.host.toLowerCase();
     if (host != '127.0.0.1' && host != 'localhost') return url;
-    // 只接管 /proxy 路由（对齐桌面端 spider_host.rewriteLocalProxy）：加固壳自己会
-    // 起本地 HTTP 取流服务处理 /chunk 多线程分片下载，必须保持原样由壳本地服务器响应；
-    // 若改写到进程内代理端口（只认 /proxy），播放器会拿到错误响应而 Source error。
-    if (uri.path == '/proxy') {
-      return uri.replace(host: '127.0.0.1', port: proxyPort).toString();
-    }
-    return url;
+    // 只接管**宿主代理契约**的地址（对齐桌面端 spider_host.rewriteLocalProxy）：
+    // CatVod 的 `/proxy?do=…` 或 `/proxy/<do>/…`，这些要交给进程内代理 → 蜘蛛的
+    // `proxy(Map)`。
+    //
+    // 壳自己起的本地取流服务必须原样保留：wex 的 `/chunk`、`/_catvod_owner/…`，
+    // 以及**嗷呜系壳自己的多线程代理 `/proxy?url=…&thread=…&remove=…`** —— 它不是
+    // 宿主代理契约，改写过去蜘蛛的 `proxy()` 收到不认识的参数，播放器直接
+    // 「invalid or unsupported media」（实测就是这么坏的）。
+    final path = uri.path;
+    final isHostProxy = path == '/proxy'
+        ? uri.queryParameters.containsKey('do')
+        : path.startsWith('/proxy/');
+    if (!isHostProxy) return url;
+    return uri.replace(host: '127.0.0.1', port: proxyPort).toString();
   }
 
   // ---------------------------------------------------------------------------
