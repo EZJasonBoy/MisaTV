@@ -58,18 +58,25 @@ Future<bool> tryHandleSpiderAction(BuildContext context, VodItem item) async {
 
   final action = item.action.trim();
   if (action.isEmpty) {
-    // 有的配置条目不带 action，而是把网页地址直接写在 vod_id 里（猫源 /website、
-    // 牛二 / 二小 这类）。只对「名字像配置项」的条目自动打开，避免把普通视频
-    // （有些源的 vod_id 本身就是完整网址）误当成网页。
+    // 有的配置条目不带 action：
+    //   · 把网页地址直接写在 vod_id 里（猫源 /website 这类）→ 直接用内置浏览器打开；
+    //   · 把 **action 名**写在 vod_id 里（wex / 二小 的配置中心就是这样：
+    //     「网页版配置中心」id=web、「网盘线路排序」id=panorder、「夸克扫码登录」id=quark）
+    //     → 按 action 调一次蜘蛛，让它自己弹原生框 / 回网页。
+    // 两种都只对「名字像配置项」的条目生效，避免把普通视频误判（有些源的 vod_id
+    // 本身就是完整网址）。
     final id = item.id.trim();
     final uri = Uri.tryParse(id);
-    final looksLikeConfig = RegExp('配置|网页|登录|网盘|云盘|扫码|管理').hasMatch(item.name);
+    final looksLikeConfig = RegExp('配置|网页|登录|网盘|云盘|扫码|管理|排序|线路')
+        .hasMatch(item.name);
     final isWeb =
         uri != null && (uri.scheme == 'http' || uri.scheme == 'https');
     if (looksLikeConfig) {
       AppLog.i(
         'spider-action',
-        '条目无 action key=${site.key} name=${item.name} id=$id',
+        '条目无 action key=${site.key} name=${item.name} id=$id '
+            'tag=${item.tag} remarks=${item.remarks} type=${item.type} '
+            'pic=${item.pic.isEmpty ? '' : '有'}',
       );
     }
     if (looksLikeConfig && isWeb) {
@@ -80,6 +87,23 @@ Future<bool> tryHandleSpiderAction(BuildContext context, VodItem item) async {
         title: item.name.trim(),
       );
       return true;
+    }
+    // vod_id 是 action 名：短、不含路径分隔符、不是纯数字（普通视频 id 形如
+    // `/voddetail/123.html` 或纯数字）。调不动就返回 false，调用方照常进详情。
+    final looksLikeActionName =
+        id.isNotEmpty &&
+        id.length <= 24 &&
+        !id.contains('/') &&
+        !RegExp(r'^\d+$').hasMatch(id);
+    if (looksLikeConfig && looksLikeActionName && site.isJarSpider) {
+      AppLog.i(
+        'spider-action',
+        '把 vod_id 当 action 调一次 key=${site.key} action=$id',
+      );
+      if (Platform.isAndroid) {
+        return _handleAndroidNativeAction(context, app, site, id, item);
+      }
+      return _handleJarDialogAction(context, app, site, id, item);
     }
     return false;
   }
