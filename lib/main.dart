@@ -141,8 +141,8 @@ Future<void> _bootstrap(
   };
   AppLog.i('app', '日志目录: ${AppLog.directory}');
   // 构建标记：排查「改了没生效」时，用它确认 APK 到底是不是含最新改动的这一版。
-  AppLog.i('app', '构建标记: aowu-bridge-2026-12-10e');
-  AppLog.i('app', '构建特性: vod_id 当 action 名调蜘蛛');
+  AppLog.i('app', '构建标记: aowu-bridge-2026-12-10f');
+  AppLog.i('app', '构建特性: 壳本地代理不再被改写 + 备注网址开配置页');
 
   // 沉浸 Hero 的可选字体包：后台恢复已安装字体，不阻塞首屏。
   unawaited(HeroFontService.instance.init());

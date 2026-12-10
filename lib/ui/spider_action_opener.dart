@@ -88,6 +88,23 @@ Future<bool> tryHandleSpiderAction(BuildContext context, VodItem item) async {
       );
       return true;
     }
+    // wex（二小）的「网页版配置中心」把地址放在**备注**里（实测 remarks=
+    // http://192.168.x.x:19988/config），action('web') 什么都不回。
+    final remarks = item.remarks.trim();
+    final remarksUri = Uri.tryParse(remarks);
+    final remarksIsWeb =
+        remarksUri != null &&
+        (remarksUri.scheme == 'http' || remarksUri.scheme == 'https');
+    if (looksLikeConfig && remarksIsWeb) {
+      if (!context.mounted) return true;
+      AppLog.i('spider-action', '条目备注是网页地址，直接打开 url=$remarks');
+      await openSpiderActionWeb(
+        context,
+        SpiderWeb(url: remarks),
+        title: item.name.trim(),
+      );
+      return true;
+    }
     // vod_id 是 action 名：短、不含路径分隔符、不是纯数字（普通视频 id 形如
     // `/voddetail/123.html` 或纯数字）。调不动就返回 false，调用方照常进详情。
     final looksLikeActionName =
