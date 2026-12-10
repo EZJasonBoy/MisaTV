@@ -207,7 +207,8 @@ class MovieParser {
   }
 
   static List<SortClass> parseClasses(Map<String, dynamic> root) {
-    final raw = root['class'];
+    // 标准键是 `class`；个别蜘蛛（嗷呜系）用复数 `classes`，一并认。
+    final raw = root['class'] ?? root['classes'];
     final entries = <Map<String, dynamic>>[];
     if (raw is List) {
       for (final e in raw) {
@@ -337,7 +338,11 @@ class MovieParser {
   /// 调用方靠「空结果」回落到自建面板。
   static SpiderActionResult parseSpiderAction(String text) {
     final raw = text.trim();
-    if (raw.isEmpty || !raw.startsWith('{')) return const SpiderActionResult();
+    if (raw.isEmpty) return const SpiderActionResult();
+    // 有的蜘蛛（牛二等）不包 JSON，直接回一个网页地址。
+    final bare = _bareWeb(raw);
+    if (bare != null) return SpiderActionResult(web: bare);
+    if (!raw.startsWith('{')) return const SpiderActionResult();
     Object? decoded;
     try {
       decoded = jsonDecode(raw);
@@ -349,7 +354,21 @@ class MovieParser {
     // 与原生一致：`code` 非 0 时不给提示。
     final code = map['code'];
     final msg = code is num && code != 0 ? '' : _s(map['msg']).trim();
-    return SpiderActionResult(web: _parseWeb(map['web']), msg: msg);
+    // `web` 标准是对象；有的蜘蛛给裸地址字符串，或把地址放在顶层 `url`。
+    final webRaw = map['web'];
+    final web = webRaw is String ? _bareWeb(webRaw) : _parseWeb(webRaw);
+    return SpiderActionResult(web: web ?? _bareWeb(_s(map['url'])), msg: msg);
+  }
+
+  /// 文本本身就是一个 http(s) 地址时，按「打开这个网页」处理。
+  static SpiderWeb? _bareWeb(String raw) {
+    final url = raw.trim();
+    if (url.isEmpty) return null;
+    final uri = Uri.tryParse(url);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return null;
+    }
+    return SpiderWeb(url: url);
   }
 
   static SpiderWeb? _parseWeb(Object? raw) {
