@@ -455,8 +455,8 @@ FlowReceiver（启动时全局安装，走 appNavigatorKey）
 启动后 `UpdateGate` 会请求 GitHub 的 `/releases/latest`，只有远端版本高于
 `kAppVersion`（`lib/core/app_version.dart`，与 `pubspec.yaml` 的 `version` 保持一致，
 有测试守护）才弹窗，三个按钮分别是【下载】（按当前平台精确挑选 Release 资产：安卓全功能版
-选 `MisaTV-android-arm64.apk`，TV 版选 `MisaTV-TV-arm64.apk`，Windows 选
-`MisaTV-windows-x64.zip`，macOS 选 `MisaTV-macos-arm64.zip`；Linux 仅选择明确标注
+选 `MisaTV-1.6.0-android-arm64.apk`，TV 版选 `MisaTV-1.6.0-TV-arm64.apk`，Windows 选
+`MisaTV-1.6.0-windows-x64.zip`，macOS 选 `MisaTV-1.6.0-macos-arm64.zip`；Linux 仅选择明确标注
 Linux 的资产。没有匹配资产就打开发布页，绝不回退下载其他平台的包）、【网盘下载】
 （123 云盘固定地址）、【稍后提醒】（什么都不持久化，所以下次启动还会再弹）。安卓下载完成后
 按钮变为【安装更新】，通过 `FileProvider` 调起系统安装器；首次安装未知来源应用时会先打开
