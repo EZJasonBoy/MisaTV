@@ -57,7 +57,32 @@ Future<bool> tryHandleSpiderAction(BuildContext context, VodItem item) async {
   if (Platform.isWindows || Platform.isMacOS) return false;
 
   final action = item.action.trim();
-  if (action.isEmpty) return false;
+  if (action.isEmpty) {
+    // 有的配置条目不带 action，而是把网页地址直接写在 vod_id 里（猫源 /website、
+    // 牛二 / 二小 这类）。只对「名字像配置项」的条目自动打开，避免把普通视频
+    // （有些源的 vod_id 本身就是完整网址）误当成网页。
+    final id = item.id.trim();
+    final uri = Uri.tryParse(id);
+    final looksLikeConfig = RegExp('配置|网页|登录|网盘|云盘|扫码|管理').hasMatch(item.name);
+    final isWeb =
+        uri != null && (uri.scheme == 'http' || uri.scheme == 'https');
+    if (looksLikeConfig) {
+      AppLog.i(
+        'spider-action',
+        '条目无 action key=${site.key} name=${item.name} id=$id',
+      );
+    }
+    if (looksLikeConfig && isWeb) {
+      if (!context.mounted) return true;
+      await openSpiderActionWeb(
+        context,
+        SpiderWeb(url: id),
+        title: item.name.trim(),
+      );
+      return true;
+    }
+    return false;
+  }
   // jar 源（aowu / wex 等）配置中心是原生 Android 对话框：
   //   · 安卓 / TV：蜘蛛自己弹（TVBox / FongMi 语义），宿主只调一次 action；
   //   · 桌面：原生对话框起不来，走常驻对话框会话，由 stub 捕获视图树 → Flutter 渲染

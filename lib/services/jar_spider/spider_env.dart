@@ -204,6 +204,16 @@ class SpiderEnv {
       '嗷呜凭据通道 dir=${dir.path} providers=$written '
           'exists=${dir.existsSync()}',
     );
+    // 把目录里现有的文件列出来：嗷呜自己的凭据文件叫什么、多大，日志里一眼可见
+    // （用户没法把目录发过来，只能靠这行日志把格式对死）。
+    if (dir.existsSync()) {
+      final listing = dir
+          .listSync()
+          .whereType<File>()
+          .map((f) => '${f.uri.pathSegments.last}(${f.lengthSync()})')
+          .join(' ');
+      AppLog.i('jar', '嗷呜目录文件: $listing');
+    }
   }
 
   /// 通道 2：SharedPreferences 种子（内置 prefs-shim 读 `<base>/shared_prefs/seed.txt`）。
