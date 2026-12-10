@@ -337,6 +337,25 @@ class SpiderHostPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             }
         }
 
+        // 通道 2b：嗷呜系壳（`*Amns` / `Aowu`）不读 SharedPreferences，只读自己目录
+        // 下的文件，目录是 <spiderCache>/files/aowu。这里**只补写、不删除** —— 目录里
+        // 还有它自己写的 woshinidie.jar / database_aowu.db / xunlei.auth。
+        val aowuRoots = mutableSetOf<File>()
+        if (driveCacheDir.isNotEmpty()) aowuRoots.add(File(driveCacheDir, "files/aowu"))
+        try { ctx.filesDir?.let { aowuRoots.add(File(it, "aowu")) } } catch (_: Throwable) {}
+        for ((provider, names) in fileNames) {
+            val value = driveCookies[provider].orEmpty()
+            if (value.isEmpty()) continue
+            for (root in aowuRoots) {
+                for (name in names) {
+                    try {
+                        root.mkdirs()
+                        File(root, name).writeText(value)
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
+
         // 通道 3：Pizazz / 太太太硬了 家族的 JSON 三字段判定。
         try {
            val dirs = mutableListOf<File>()
@@ -683,7 +702,7 @@ for (dir in dirs) {
             var extra: Map<String, Any?> = emptyMap()
             val data = when (method) {
                 "homeContent" -> clazz.getMethod("homeContent", Boolean::class.javaPrimitiveType)
-                    .invoke(sp, true) as? String ?: ""
+                    .invoke(sp, args.getOrNull(0)?.toBooleanStrictOrNull() ?: true) as? String ?: ""
                 "homeVideoContent" -> clazz.getMethod("homeVideoContent").invoke(sp) as? String ?: ""
                 "categoryContent" -> {
                     val extend = LinkedHashMap<String, String>()

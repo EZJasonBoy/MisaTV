@@ -126,6 +126,7 @@ class SpiderEnv {
 
     // 各通道互相隔离：某一个文件被 JVM 占用时，不能让其余通道也不写。
     await _guard(() => _syncWexFiles(spiderCacheDir, normalized));
+    await _guard(() => _syncAowuFiles(spiderCacheDir, normalized));
     await _guard(() => _syncWexSeed(spiderCacheDir, normalized, extra));
     await _guard(
       () => _syncPizazzFiles(
@@ -162,6 +163,26 @@ class SpiderEnv {
         }
         return;
       }
+      dir.createSync(recursive: true);
+      for (final name in names) {
+        File(p.join(dir.path, name)).writeAsStringSync(value, flush: true);
+      }
+    });
+  }
+
+  /// 通道 1b：`<spiderCache>/files/aowu/…`。
+  ///
+  /// 嗷呜系壳（`*Amns` / `Aowu`）不读 SharedPreferences，只读自己目录下的文件；
+  /// 目录与 wex 通道同名同格式，补写一份它才认得。这里**只写不删** —— 那个目录里
+  /// 还有它自己写的 `woshinidie.jar` / `database_aowu.db` / `xunlei.auth`。
+  static Future<void> _syncAowuFiles(
+    String spiderCacheDir,
+    Map<String, String> cookies,
+  ) async {
+    final dir = Directory(p.join(spiderCacheDir, 'files', 'aowu'));
+    _wexFiles.forEach((provider, names) {
+      final value = cookies[provider] ?? '';
+      if (value.isEmpty) return;
       dir.createSync(recursive: true);
       for (final name in names) {
         File(p.join(dir.path, name)).writeAsStringSync(value, flush: true);

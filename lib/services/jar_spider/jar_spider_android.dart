@@ -396,7 +396,29 @@ class JarSpiderAndroidService extends JarSpiderService {
     final text = await _homeText(site);
     final body = MovieParser.parseJson(text);
     var items = MovieParser.toItems(body.movie, site.key);
-    final classes = body.classes;
+    var classes = body.classes;
+    if (classes.isEmpty) {
+      // 没有分类：要么蜘蛛 homeContent(true) 只回筛选，要么回了非 JSON / 空。
+      // 先把原文头记下来（定位「嗷呜没有分类」这类问题只能靠它），再按 false 要一次。
+      final head = text.length > 200 ? text.substring(0, 200) : text;
+      AppLog.i('jar', 'home 无分类 key=${site.key} len=${text.length} head=$head');
+      try {
+        final alt = await _invoke(site, 'homeContent', const ['false']);
+        final altBody = MovieParser.parseJson(alt);
+        if (altBody.classes.isNotEmpty) {
+          classes = altBody.classes;
+          if (items.isEmpty) {
+            items = MovieParser.toItems(altBody.movie, site.key);
+          }
+          AppLog.i(
+            'jar',
+            'homeContent(false) 补到分类 key=${site.key} classes=${classes.length}',
+          );
+        }
+      } catch (e) {
+        AppLog.w('jar', 'homeContent(false) 失败 key=${site.key}：$e');
+      }
+    }
     if (items.isEmpty) {
       final extra = await _invoke(site, 'homeVideoContent', const []);
       if (extra.trim().isNotEmpty) {
