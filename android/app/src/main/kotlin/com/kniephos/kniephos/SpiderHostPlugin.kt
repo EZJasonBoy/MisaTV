@@ -353,6 +353,13 @@ class SpiderHostPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                         File(root, name).writeText(value)
                     } catch (_: Throwable) {}
                 }
+                // 嗷呜自己的凭据文件是 `<provider>.auth`（它的目录里有 xunlei.auth，
+                // 内容是 JSON）；键名不确定，多写几个它不会读的字段也不影响。
+                try {
+                    val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+                    File(root, "$provider.auth")
+                        .writeText("{\"cookie\":\"$escaped\",\"value\":\"$escaped\"}")
+                } catch (_: Throwable) {}
             }
         }
 

@@ -187,6 +187,13 @@ class SpiderEnv {
       for (final name in names) {
         File(p.join(dir.path, name)).writeAsStringSync(value, flush: true);
       }
+      // 嗷呜自己的凭据文件是 `<provider>.auth`（实测它的目录里有 `xunlei.auth`，
+      // 内容是 JSON）。键名不确定，多写几个它不会读的字段也不影响。
+      final escaped = value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+      File(p.join(dir.path, '$provider.auth')).writeAsStringSync(
+        '{"cookie":"$escaped","value":"$escaped"}',
+        flush: true,
+      );
     });
   }
 
