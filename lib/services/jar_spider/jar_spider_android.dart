@@ -391,6 +391,32 @@ class JarSpiderAndroidService extends JarSpiderService {
   // 公开接口（与桌面端 JarSpiderService 同签名，覆盖原 JVM 进程调用）
   // ---------------------------------------------------------------------------
 
+  /// 安卓预热：基类的 `warmUpSite` 走的是**桌面 JVM** 链路 —— 基类的私有
+  /// `_home` / `_invoke` 属于另一个 library，这里的同名私有方法并不会覆盖它们，
+  /// 所以安卓上预热只会报「JVM 运行时随包内置，但初始化失败」并白等一次重试。
+  /// 这里改成用插件预热一次 `homeContent`（顺带把 jar 下载 / dex 加载做完）。
+  @override
+  Future<bool> warmUpSite(
+    SourceBean site, {
+    required bool runtimeReady,
+    Duration? timeout,
+  }) async {
+    if (!site.isJarSpider) return false;
+    try {
+      await _invoke(
+        site,
+        'homeContent',
+        const [],
+      ).timeout(timeout ?? const Duration(seconds: 90));
+      AppLog.i('jar', '预热完成 ${site.key}');
+      return true;
+    } catch (e) {
+      // 预热失败不影响启动，真正打开首页时还会再试一次。
+      AppLog.i('jar', '预热跳过 ${site.key}：$e');
+      return false;
+    }
+  }
+
   @override
   Future<CmsResult> home(SourceBean site) async {
     final text = await _homeText(site);
