@@ -211,7 +211,10 @@ class SpiderHostPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         activityCallbacksRegistered = true
         app.registerActivityLifecycleCallbacks(
             object : android.app.Application.ActivityLifecycleCallbacks {
-                override fun onActivityCreated(activity: android.app.Activity) {}
+                override fun onActivityCreated(
+                    activity: android.app.Activity,
+                    savedInstanceState: android.os.Bundle?,
+                ) {}
                 override fun onActivityStarted(activity: android.app.Activity) {}
                 override fun onActivityResumed(activity: android.app.Activity) {
                     currentActivity = activity
@@ -615,8 +618,13 @@ for (dir in dirs) {
 
     /** 进程内当前窗口（root view）数量：蜘蛛弹出的原生对话框会新增一个窗口。 */
     private fun windowCount(): Int = try {
+        // WindowInspector 是 @hide 内部类，public android.jar 里没有符号，
+        // 只能反射拿；拿不到再退回 WindowManagerGlobal.mViews。
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            android.view.WindowInspector.getGlobalWindowViews().size
+            val views = Class.forName("android.view.WindowInspector")
+                .getMethod("getGlobalWindowViews")
+                .invoke(null)
+            (views as? Array<*>)?.size ?: -1
         } else {
             val cls = Class.forName("android.view.WindowManagerGlobal")
             val instance = cls.getMethod("getInstance").invoke(null)
@@ -624,7 +632,14 @@ for (dir in dirs) {
             (field.get(instance) as? Collection<*>)?.size ?: -1
         }
     } catch (_: Throwable) {
-        -1
+        try {
+            val cls = Class.forName("android.view.WindowManagerGlobal")
+            val instance = cls.getMethod("getInstance").invoke(null)
+            val field = cls.getDeclaredField("mViews").apply { isAccessible = true }
+            (field.get(instance) as? Collection<*>)?.size ?: -1
+        } catch (_: Throwable) {
+            -1
+        }
     }
 
     /** 窗口列表只能在主线程读，跨线程用 latch 取一次。 */
