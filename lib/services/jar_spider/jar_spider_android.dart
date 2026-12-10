@@ -423,11 +423,24 @@ class JarSpiderAndroidService extends JarSpiderService {
     final body = MovieParser.parseJson(text);
     var items = MovieParser.toItems(body.movie, site.key);
     var classes = body.classes;
+    // 无条件记一行：嗷呜配置站「没有分类」这类问题只能靠原文定位，不能只在
+    // classes 为空时才记 —— 万一这段代码根本没跑到，日志里也能一眼看出来。
+    final head = text.length > 200 ? text.substring(0, 200) : text;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } catch (_) {}
+    final keys = decoded is Map
+        ? decoded.keys.map((e) => '$e').join(',')
+        : '(非 JSON)';
+    AppLog.i(
+      'jar',
+      'home 诊断 key=${site.key} len=${text.length} classes=${classes.length} '
+          'items=${items.length} keys=[$keys] head=$head',
+    );
     if (classes.isEmpty) {
       // 没有分类：要么蜘蛛 homeContent(true) 只回筛选，要么回了非 JSON / 空。
-      // 先把原文头记下来（定位「嗷呜没有分类」这类问题只能靠它），再按 false 要一次。
-      final head = text.length > 200 ? text.substring(0, 200) : text;
-      AppLog.i('jar', 'home 无分类 key=${site.key} len=${text.length} head=$head');
+      // 再按 false 要一次，有的蜘蛛只在 filter=false 时才回分类。
       try {
         final alt = await _invoke(site, 'homeContent', const ['false']);
         final altBody = MovieParser.parseJson(alt);
@@ -445,12 +458,33 @@ class JarSpiderAndroidService extends JarSpiderService {
         AppLog.w('jar', 'homeContent(false) 失败 key=${site.key}：$e');
       }
     }
-    if (items.isEmpty) {
-      final extra = await _invoke(site, 'homeVideoContent', const []);
-      if (extra.trim().isNotEmpty) {
-        final more = MovieParser.parseJson(extra);
-        final extraItems = MovieParser.toItems(more.movie, site.key);
-        if (extraItems.isNotEmpty) items = extraItems;
+    if (classes.isEmpty || items.isEmpty) {
+      // 没有分类（或没有条目）时再问一次 `homeVideoContent`：有的蜘蛛把配置入口
+      // 放在那里。和 homeContent 的条目按「名字 + action」去重合并，别丢项。
+      try {
+        final extra = await _invoke(site, 'homeVideoContent', const []);
+        if (extra.trim().isNotEmpty) {
+          final more = MovieParser.parseJson(extra);
+          final extraItems = MovieParser.toItems(more.movie, site.key);
+          if (extraItems.isNotEmpty) {
+            final merged = [...items];
+            final seen = merged.map((e) => '${e.name}|${e.action}').toSet();
+            var added = 0;
+            for (final item in extraItems) {
+              if (seen.add('${item.name}|${item.action}')) {
+                merged.add(item);
+                added++;
+              }
+            }
+            items = merged;
+            AppLog.i(
+              'jar',
+              'homeVideoContent 合并 key=${site.key} 新增=$added 合计=${items.length}',
+            );
+          }
+        }
+      } catch (e) {
+        AppLog.w('jar', 'homeVideoContent 失败 key=${site.key}：$e');
       }
     }
     if (items.isEmpty && classes.isNotEmpty) {

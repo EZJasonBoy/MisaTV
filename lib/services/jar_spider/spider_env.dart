@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../../core/logging/app_log.dart';
+
 /// 把已绑定的网盘凭据同步成 jar 系蜘蛛**期望的落盘格式**。
 ///
 /// 为什么必须有这一层：加固壳 / jar 系蜘蛛（wex、AiNew* 等家族）**不读** ext 里的
@@ -180,6 +182,7 @@ class SpiderEnv {
     Map<String, String> cookies,
   ) async {
     final dir = Directory(p.join(spiderCacheDir, 'files', 'aowu'));
+    final written = <String>[];
     _wexFiles.forEach((provider, names) {
       final value = cookies[provider] ?? '';
       if (value.isEmpty) return;
@@ -194,7 +197,13 @@ class SpiderEnv {
         '{"cookie":"$escaped","value":"$escaped"}',
         flush: true,
       );
+      written.add(provider);
     });
+    AppLog.i(
+      'jar',
+      '嗷呜凭据通道 dir=${dir.path} providers=$written '
+          'exists=${dir.existsSync()}',
+    );
   }
 
   /// 通道 2：SharedPreferences 种子（内置 prefs-shim 读 `<base>/shared_prefs/seed.txt`）。
