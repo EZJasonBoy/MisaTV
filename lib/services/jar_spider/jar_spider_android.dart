@@ -664,6 +664,13 @@ class JarSpiderAndroidService extends JarSpiderService {
       }
     }
 
+    // ★ 免登录兜底：壳没取到直链（典型是没绑网盘账号）且功能页开关打开时，
+    //   用游客身份再试一次；只读分享、不转存、不写用户网盘。
+    if (result.url.trim().isEmpty) {
+      final guest = await resolveGuestDrivePlay(flag, id);
+      if (guest != null) return guest;
+    }
+
     if (result.url.isNotEmpty && result.url.contains('127.0.0.1')) {
       final url = _rewriteLocalProxy(result.url, loaded.proxyPort);
       if (url.contains(':5266')) {

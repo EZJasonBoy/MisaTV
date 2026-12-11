@@ -21,8 +21,11 @@ import '../../models/spider_dialog.dart';
 import '../../models/vod.dart';
 import '../bundled_runtime.dart';
 import '../drive/baidu_native.dart';
+import '../drive/drive_descriptor.dart';
 import '../drive/drive_ext.dart';
+import '../drive/quark_guest.dart';
 import '../drive/quark_native.dart';
+import '../drive/uc_guest.dart';
 import '../drive/uc_native.dart';
 import '../runtime_extension.dart';
 import '../jvm/arm_bridge_runtime.dart';
@@ -155,6 +158,11 @@ class JarSpiderService {
 
   final Map<String, String> Function()? driveTokens;
 
+  /// 网盘「免登录直链」是否开启（功能页开关，默认关）。
+  ///
+  /// 开启后：未绑定夸克 / UC 账号、或账号链路解链失败时，再试一次游客取链。
+  bool Function()? guestDriveEnabled;
+
   /// 网盘登录附带的其他种子键（如 UC TV Token 的 `Wex_ucpan_token` / `Wex_ucpan_device_id`）。
   final Map<String, String> Function()? driveSeed;
 
@@ -222,6 +230,12 @@ class JarSpiderService {
   /// 要白等 1.3 秒（实测 17:14:11 → 17:14:24 两次都是 1.3s）。记下来直接跳过，
   /// 用户重开同一集时省掉这一段。
   final Set<String> _nativeDriveDead = {};
+
+  /// 免登录（游客）取链本会话已判失败的分享（`provider|分享参数`）。
+  ///
+  /// 游客接口无 SLA：同一份分享参数失败一次后再打只会再失败一次，
+  /// 记下来省掉用户重开同一集时的白等。
+  final Set<String> _guestDriveDead = {};
 
   /// 浏览 / 搜索用常驻进程池：同一份 jar 最多 3 个 host。
   ///
@@ -775,10 +789,12 @@ class JarSpiderService {
         }
       }
     }
+    var tryGuest = false;
     final ucCookie = (tokens['uc'] ?? '').trim();
     if (looksLikeUcShare(id, flag: flag)) {
       if (ucCookie.isEmpty) {
-        AppLog.w('drive', 'UC 分享播放但未绑定账号，回退 jar：${shorten(id, 80)}');
+        AppLog.w('drive', 'UC 分享播放但未绑定账号，尝试免登录直链：${shorten(id, 80)}');
+        tryGuest = true;
       } else {
         final link = await resolveUcDirect(
           id,
@@ -791,6 +807,7 @@ class JarSpiderService {
           return PlayResult(url: link.url, flag: flag, headers: link.headers);
         }
         AppLog.w('drive', 'UC 免转存解链失败：${link.reason}');
+        tryGuest = true;
       }
     }
     // 夸克线路在桌面端优先走蜘蛛的多线程代理（/chunk 或 5266），避免原生单线程
@@ -799,13 +816,66 @@ class JarSpiderService {
     final quarkCookie = (tokens['quark'] ?? '').trim();
     if (looksLikeQuarkShare(id, flag: flag)) {
       if (quarkCookie.isEmpty) {
-        AppLog.w('drive', '夸克分享播放但未绑定账号，回退 jar：${shorten(id, 80)}');
+        AppLog.w('drive', '夸克分享播放但未绑定账号，尝试免登录直链：${shorten(id, 80)}');
+        tryGuest = true;
       } else {
         AppLog.i('drive', '夸克线路跳过单线程免转存直链，优先走蜘蛛多线程代理');
         _nativeDriveFailed = true;
       }
     }
+    // ★ 免登录兜底：只在「没绑账号」或「账号解链失败」时试，绝不抢蜘蛛的多线程
+    //   代理（已绑账号时游客直链更慢，优先级更低）。
+    if (tryGuest) {
+      final guest = await resolveGuestDrivePlay(flag, id);
+      if (guest != null) return guest;
+    }
     return null;
+  }
+
+  /// 网盘「免登录（游客态）」取链：只在功能页开关打开时生效。
+  ///
+  /// 游客直链不带任何账号 Cookie，播放请求头也完全不同（中继靠 `guest` 标记
+  /// 跳过账号 Cookie 注入），所以返回的 [PlayResult] 一律带 `guest: true`。
+  /// 公开给安卓实现复用（它的 play 不走账号原生解链）。
+  Future<PlayResult?> resolveGuestDrivePlay(String flag, String id) async {
+    if (guestDriveEnabled?.call() != true) return null;
+    final ucLike = looksLikeUcShare(id, flag: flag);
+    final quarkLike = looksLikeQuarkShare(id, flag: flag);
+    if (!ucLike && !quarkLike) return null;
+    final provider = ucLike ? 'uc' : 'quark';
+    final key = driveShareKey(provider, id);
+    if (_guestDriveDead.contains(key)) {
+      AppLog.i('drive', '$provider 免登录取链本会话已判失败，跳过 ${shorten(id, 80)}');
+      return null;
+    }
+    NativeDriveLink? link;
+    if (ucLike) {
+      link = await resolveUcGuest(
+        id,
+        flag: flag,
+        episodeName: extractUcShare(id, flag: flag)?.name ?? '',
+      );
+    }
+    // 壳常把 UC 分享标成「夸克无限」：UC 失败后再按夸克试一次。
+    if ((link == null || !link.ok) && quarkLike && !looksLikeUcCompound(id)) {
+      link = await resolveQuarkGuest(
+        id,
+        flag: flag,
+        episodeName: extractQuarkShare(id, flag: flag)?.name ?? '',
+      );
+    }
+    if (link == null || !link.ok || link.url.isEmpty) {
+      _guestDriveDead.add(key);
+      AppLog.w('drive', '$provider 免登录取链失败：${link?.reason ?? '未识别'}');
+      return null;
+    }
+    AppLog.i('drive', '$provider 免登录直链 ${shorten(link.url, 120)}');
+    return PlayResult(
+      url: link.url,
+      flag: flag,
+      headers: link.headers,
+      guest: true,
+    );
   }
 
   Future<PlayResult?> _resolveNativeQuarkFallback(
@@ -815,7 +885,7 @@ class JarSpiderService {
     if (!looksLikeQuarkShare(id, flag: flag)) return null;
     final tokens = driveTokens?.call();
     final quarkCookie = (tokens?['quark'] ?? '').trim();
-    if (quarkCookie.isEmpty) return null;
+    if (quarkCookie.isEmpty) return resolveGuestDrivePlay(flag, id);
     final ref = extractQuarkShare(id, flag: flag);
     final link = await resolveQuarkDirect(
       id,

@@ -178,6 +178,31 @@ void main() {
     expect(app.flowReceiveEnabled, isFalse);
   });
 
+  testWidgets('网盘免登录直链：默认关闭，开启后开关同步', (tester) async {
+    final app = await _app();
+    await tester.pumpWidget(_wrap(app, const FeaturesPage()));
+    await tester.pump();
+
+    expect(find.text('网盘免登录直链'), findsOneWidget);
+    await expandCard(tester, '网盘免登录直链');
+    final card = find
+        .ancestor(of: find.text('网盘免登录直链'), matching: find.byType(GlassPanel))
+        .first;
+    SwitchListTile tile() => tester.widget<SwitchListTile>(
+      find.descendant(of: card, matching: find.byType(SwitchListTile)),
+    );
+
+    // 默认关闭：游客接口无保障，必须由用户显式开启。
+    expect(tile().value, isFalse);
+
+    await app.setPlayerSettings(
+      app.playerSettings.copyWith(driveGuestLinks: true),
+    );
+    await tester.pumpAndSettle();
+    expect(tile().value, isTrue);
+    expect(find.text('已开启'), findsWidgets);
+  });
+
   testWidgets('窄屏与宽屏都不溢出', (tester) async {
     final app = await _app();
     await tester.pumpWidget(_wrap(app, const FeaturesPage()));

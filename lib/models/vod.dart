@@ -313,6 +313,7 @@ class PlayResult {
     this.headers = const {},
     this.message = '',
     this.externalLink = '',
+    this.guest = false,
   });
 
   final String url;
@@ -322,6 +323,12 @@ class PlayResult {
   final Map<String, String> headers;
   final String message;
   final String externalLink;
+
+  /// 直链来自网盘「免登录（游客态）」取链。
+  ///
+  /// 游客直链**不能带账号 Cookie**（夸克连 Referer 都不能带），所以中继必须
+  /// 跳过 provider 的 Cookie 注入与播放期 Cookie 会话，否则 CDN 直接 403。
+  final bool guest;
 
   bool get playable => externalLink.isEmpty && isPlayableMediaUrl(url);
 
@@ -333,6 +340,7 @@ class PlayResult {
     'headers': headers,
     'message': message,
     'externalLink': externalLink,
+    'guest': guest,
   };
 
   factory PlayResult.fromJson(Map<String, dynamic> json) => PlayResult(
@@ -348,6 +356,7 @@ class PlayResult {
     },
     message: (json['message'] ?? '').toString(),
     externalLink: (json['externalLink'] ?? '').toString(),
+    guest: json['guest'] == true,
   );
 }
 

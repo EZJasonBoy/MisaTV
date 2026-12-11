@@ -13,7 +13,9 @@ import '../artwork/tmdb_network.dart';
 import '../drive/baidu_native.dart';
 import '../live/live_ua_policy.dart';
 import '../drive/drive_descriptor.dart';
+import '../drive/quark_guest.dart';
 import '../drive/quark_native.dart';
+import '../drive/uc_guest.dart';
 import '../drive/uc_native.dart';
 import '../spider_debug/spider_debug_service.dart';
 import '../torrent/bt_stream.dart';
@@ -51,6 +53,10 @@ class LocalRelay {
   int _port = 0;
   String _fileRoot = '';
   Map<String, String> Function() _driveTokens = () => const {};
+
+  /// 网盘「免登录直链」是否开启（功能页开关）。开启后 `do=pan` 在账号链路
+  /// 失败 / 未绑定账号时会再试一次游客取链。
+  bool Function() _guestDriveEnabled = () => false;
 
   /// TVBus Go 引擎的 `/tvbus` 配置内容（直播源的 `core.resp`）。
   String Function()? tvbusConfig;
@@ -381,11 +387,13 @@ class LocalRelay {
     String Function()? cacheDir,
     bool Function()? cacheEnabled,
     int Function()? cacheLimitMb,
+    bool Function()? guestDriveEnabled,
     Future<String?> Function(String token, int index)? externalEpisodeResolver,
   }) async {
     if (_server != null) return;
     _fileRoot = fileRoot;
     _driveTokens = driveTokens;
+    _guestDriveEnabled = guestDriveEnabled ?? () => false;
     _rules = rules;
     _purifyEnabled = purifyEnabled;
     _davAuth = davAuth ?? (_) => '';
@@ -502,6 +510,7 @@ class LocalRelay {
     String url, {
     Map<String, String> headers = const {},
     String provider = '',
+    bool guest = false,
   }) {
     if (!running) return url;
     if (isRelayUrl(url)) return url;
@@ -513,7 +522,12 @@ class LocalRelay {
     }
     final headerToken = _rememberPlayHeaders(headers);
     if (headerToken.isNotEmpty) query['hk'] = headerToken;
-    if (provider.isNotEmpty) query['ck'] = provider;
+    // ★ 游客（免登录）直链不能带账号 Cookie：只打 `ng` 标记，绝不写 `ck`。
+    if (guest) {
+      query['ng'] = '1';
+    } else if (provider.isNotEmpty) {
+      query['ck'] = provider;
+    }
     return Uri.parse('$baseUrl/play')
         .replace(queryParameters: query)
         .toString();
@@ -715,7 +729,11 @@ class LocalRelay {
       AppLog.i('relay', '/play 拒绝僵尸请求（该地址已换路）${redactUrl(target)}');
       return _text(res, 410, '该地址已切换到壳内取流');
     }
-    final provider = (query['ck'] ?? '').trim();
+    // ★ 游客（免登录）直链：整条链路都不能碰账号 Cookie —— 不注入 provider
+    //   Cookie、不进播放期 Cookie 会话（否则 CDN 直接 403）。Range 夹取仍按
+    //   host 生效，不受影响。
+    final guest = query['ng'] == '1';
+    final provider = guest ? '' : (query['ck'] ?? '').trim();
     final headers = _headersFromQuery(query, provider);
     // ★ 百度 dlink 的防盗链按 UA 判定：浏览器 UA 恒定 403 31326/user is not authorized
     //   （winbox 真机实证），必须用网盘客户端 UA。jar 有时只给浏览器 UA，这里强制纠正。
@@ -2174,6 +2192,42 @@ class LocalRelay {
         );
       }
     }
+    // ★ 免登录兜底：账号链路没解出来、且用户在功能页开了「免登录直链」时，
+    //   再试一次游客取链（不带任何账号 Cookie）。放在 JVM 转发之后：壳内存里
+    //   的分享会话只有那只 JVM 能解，先让它试，避免多打一轮游客请求。
+    var guestLink = false;
+    if ((link == null || !link.ok || link.url.isEmpty) &&
+        _guestDriveEnabled() &&
+        (quarkLike || ucLike)) {
+      final flag = (q['flag'] ?? provider).trim();
+      if (quarkLike && !looksLikeUcCompound(text)) {
+        final guest = await resolveQuarkGuest(
+          text,
+          flag: flag,
+          episodeName: name,
+        );
+        if (guest.ok && guest.url.isNotEmpty) {
+          link = guest;
+          guestLink = true;
+          AppLog.i('relay', 'do=pan 夸克免登录直链命中');
+        }
+      }
+      if (!guestLink) {
+        final ucText = ucLike ? text : _ucTextFromPan(q, text);
+        if (ucText.isNotEmpty) {
+          final guest = await resolveUcGuest(
+            ucText,
+            flag: flag,
+            episodeName: name,
+          );
+          if (guest.ok && guest.url.isNotEmpty) {
+            link = guest;
+            guestLink = true;
+            AppLog.i('relay', 'do=pan UC 免登录直链命中');
+          }
+        }
+      }
+    }
     if (link == null || !link.ok || link.url.isEmpty) {
       return _text(res, 502, '网盘解链失败：${link?.reason ?? '未识别的网盘'}');
     }
@@ -2188,7 +2242,13 @@ class LocalRelay {
         headers[HttpHeaders.refererHeader] = 'https://pan.baidu.com/';
       }
     }
-    await _streamTarget(request, link.url, headers, provider: provider);
+    // 游客直链按 host 夹 Range 即可，绝不能再带 provider（会注入账号 Cookie）。
+    await _streamTarget(
+      request,
+      link.url,
+      headers,
+      provider: guestLink ? '' : provider,
+    );
   }
 
   /// 通用宿主代理 `do=proxy` / `do=url` / `do=img`：按 `url` 原样转发。

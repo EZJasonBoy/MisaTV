@@ -3585,6 +3585,22 @@ class AppState extends ChangeNotifier {
       }
     }
     // 网盘直链可能不带 header，但依赖本机登录的 Cookie；同样必须经中继注入。
+    // ★ 免登录（游客）直链是另一套口径：必须经中继补 UA，但**绝不能带账号
+    //   Cookie**（夸克连 Referer 都不能带），所以走 `guest` 标记、不写 provider。
+    if (play.guest) {
+      final wrapped = relay.playUrl(url, headers: play.headers, guest: true);
+      if (wrapped == url) return play;
+      return PlayResult(
+        url: wrapped,
+        parse: play.parse,
+        playUrl: play.playUrl,
+        flag: play.flag,
+        headers: const {},
+        message: play.message,
+        externalLink: play.externalLink,
+        guest: true,
+      );
+    }
     final provider = _providerForPlay(url, play.flag);
     final lower = url.toLowerCase();
     final localProxy =

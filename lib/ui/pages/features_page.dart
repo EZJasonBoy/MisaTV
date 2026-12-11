@@ -100,6 +100,48 @@ class FeaturesPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
                 _FeatureCard(
+                  title: '网盘免登录直链',
+                  icon: Icons.cloud_off_rounded,
+                  trailing: Text(
+                    app.playerSettings.driveGuestLinks ? '已开启' : '已关闭',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: app.playerSettings.driveGuestLinks
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SwitchListTile.adaptive(
+                        value: app.playerSettings.driveGuestLinks,
+                        onChanged: (v) => app.setPlayerSettings(
+                          app.playerSettings.copyWith(driveGuestLinks: v),
+                        ),
+                        title: const Text('免登录解析夸克 / UC 分享'),
+                        subtitle: const Text(
+                          '没绑定网盘账号时，用游客身份直接解析分享并播放；'
+                          '只读分享，不转存、不写入网盘',
+                        ),
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                      Text(
+                        '游客直链按连接限速更狠（单连接可能只有 100KB/s 级），'
+                        '大文件容易缓冲；接口无保障，随时可能失效。'
+                        '已绑定账号时仍优先走账号链路与蜘蛛多线程取流，游客只做兜底。',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurface.withValues(
+                            alpha: 0.5,
+                          ),
+                          height: 1.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                _FeatureCard(
                   title: '接收设备流转',
                   icon: Icons.cast_connected_rounded,
                   trailing: Text(

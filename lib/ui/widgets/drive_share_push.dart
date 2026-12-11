@@ -4,7 +4,9 @@ import '../../core/logging/app_log.dart';
 import '../../models/vod.dart';
 import '../../services/drive/baidu_native.dart';
 import '../../services/drive/drive_descriptor.dart';
+import '../../services/drive/quark_guest.dart';
 import '../../services/drive/quark_native.dart';
+import '../../services/drive/uc_guest.dart';
 import '../../services/drive/uc_native.dart';
 import '../../state/app_state.dart';
 import '../raw_play.dart';
@@ -129,7 +131,9 @@ class DriveBindStatus extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Text(
-          anyBound
+          app.playerSettings.driveGuestLinks
+              ? '未绑定的夸克 / UC 会走「免登录直链」（较慢、可能失效）；百度仍需登录。'
+              : anyBound
               ? '未绑定的网盘分享会被拒绝；绑定入口在「设置 → 网盘与下载」。'
               : '还没有绑定任何网盘账号：到「设置 → 网盘与下载」登录后才能解析分享链接。',
           style: theme.textTheme.labelSmall?.copyWith(
@@ -157,7 +161,12 @@ Future<bool> playDriveShare(
     return false;
   }
   final cookie = (app.driveTokens[provider] ?? '').trim();
-  if (cookie.isEmpty) {
+  // 免登录直链：功能页开关打开时，未绑定的夸克 / UC 走游客取链（百度不支持）。
+  final guest =
+      cookie.isEmpty &&
+      app.playerSettings.driveGuestLinks &&
+      provider != 'baidu';
+  if (cookie.isEmpty && !guest) {
     messenger.showSnackBar(
       SnackBar(content: Text('未绑定${_labelOf(provider)}账号，请先到「设置 → 网盘与下载」登录')),
     );
@@ -175,8 +184,14 @@ Future<bool> playDriveShare(
   try {
     link = switch (provider) {
       'baidu' => await resolveBaiduDirect(text, cookie: cookie),
-      'uc' => await resolveUcDirect(text, cookie: cookie),
-      _ => await resolveQuarkDirect(text, cookie: cookie),
+      'uc' =>
+        guest
+            ? await resolveUcGuest(text)
+            : await resolveUcDirect(text, cookie: cookie),
+      _ =>
+        guest
+            ? await resolveQuarkGuest(text)
+            : await resolveQuarkDirect(text, cookie: cookie),
     };
   } finally {
     if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
@@ -191,14 +206,19 @@ Future<bool> playDriveShare(
     );
     return false;
   }
-  AppLog.i('drive', '推送解链成功（$provider）');
+  AppLog.i('drive', '推送解链成功（$provider${guest ? '·免登录' : ''}）');
+  // 游客直链必须经中继补 UA 且不带账号 Cookie：这里先包好中继地址，
+  // 播放器拿到的就是已经带 `ng` 标记的地址。
+  final prepared = app.preparePlay(
+    PlayResult(url: link.url, headers: link.headers, guest: guest),
+  );
   await openRawPlayback(
     context,
     title: '网盘推送 · ${_labelOf(provider)}',
     subtitle: '网盘分享',
-    episodes: [Episode(name: '分享资源', url: link.url)],
+    episodes: [Episode(name: '分享资源', url: prepared.url)],
     flag: '推送',
-    headers: link.headers,
+    headers: prepared.headers,
     sourceKey: 'drive-push',
     forceEmbedded: true,
   );

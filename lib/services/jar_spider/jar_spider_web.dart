@@ -13,6 +13,9 @@ class JarSpiderService {
 
   Future<void> Function(String provider)? refreshDriveSession;
 
+  /// 网盘「免登录直链」开关（Web 版没有蜘蛛，保持接口一致）。
+  bool Function()? guestDriveEnabled;
+
   Future<void> resetDriveState() async {}
 
   String globalJar = '';
