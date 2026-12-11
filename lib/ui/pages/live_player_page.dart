@@ -442,6 +442,11 @@ class _LivePlayerPageState extends State<LivePlayerPage>
       final controller = VideoPlayerController.networkUrl(
         Uri.parse(target),
         httpHeaders: viaRelay ? const {} : headers,
+        // 安卓走 SurfaceView（平台视图）：独立显示层，由 SurfaceFlinger 直接
+        // 合成，帧率与屏幕刷新同步、不撕裂；纹理模式既掉帧又会撕裂。
+        viewType: defaultTargetPlatform == TargetPlatform.android
+            ? VideoViewType.platformView
+            : VideoViewType.textureView,
       );
       _controller = controller;
       controller.addListener(_onPlayerValue);
@@ -1200,8 +1205,11 @@ class _LivePlayerPageState extends State<LivePlayerPage>
           final t = Curves.easeOutCubic.transform(_fsAnim.value);
           final dim = 1 - t;
           // Windows 不缩放视频，避免无边框全屏异常时一直放大；其他平台保留
-          // 原有过渡。
-          final content = defaultTargetPlatform == TargetPlatform.windows
+          // 原有过渡。动画静止时 scale 恒为 1.0，不必再包一层 Transform
+          // （安卓 SurfaceView 平台视图被套变换会多一层 mutator）。
+          final animating = _fsAnim.value < 1;
+          final content =
+              defaultTargetPlatform == TargetPlatform.windows || !animating
               ? (child ?? const SizedBox.expand())
               : Transform.scale(
                   scale: _fullscreen ? 1.045 - 0.045 * t : 0.955 + 0.045 * t,

@@ -516,6 +516,14 @@ class _PlayerPageState extends State<PlayerPage>
           defaultTargetPlatform == TargetPlatform.macOS ||
           defaultTargetPlatform == TargetPlatform.android);
 
+  /// 安卓端视频输出走 SurfaceView（平台视图），不走 Flutter 纹理。
+  ///
+  /// 纹理模式要把每一帧经 ImageReader 拷进 Flutter 的 GPU 管线，和 UI 合成
+  /// 不同步：帧率被 UI 渲染拖低，画面还会撕裂。SurfaceView 有独立显示层，
+  /// 由 SurfaceFlinger 按屏幕刷新直接合成，帧率与显示同步、不会撕裂。
+  /// fvp 与官方 ExoPlayer 实现都支持这个 viewType。
+  bool get _useSurfaceView => _isAndroid;
+
   /// 安卓端在用户开启 FFmpeg 内核时显式注册 fvp：fvp 默认只在桌面接管
   /// video_player，移动端需要主动 registerWith 才会走 libmdk/FFmpeg 解码。
   /// 桌面端由启动处统一注册，这里只在安卓补一次；用静态标记避免重复注册。
@@ -604,7 +612,7 @@ class _PlayerPageState extends State<PlayerPage>
     super.initState();
     _chromeFocus.addListener(_syncChromeFocusHolding);
     _progressFocus.addListener(_onProgressFocusChanged);
-    // Windows 全屏切换只压黑暗入，不缩放视频；其他平台保留原缩放过渡。
+    // 全屏过渡动画：Windows 走瞬切（见 [_fsInstant]），这里只为其他平台准备。
     _fsAnim = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 260),
@@ -1183,6 +1191,10 @@ class _PlayerPageState extends State<PlayerPage>
       final controller = VideoPlayerController.networkUrl(
         Uri.parse(source.url),
         httpHeaders: source.headers,
+        // 安卓走 SurfaceView：独立显示层，帧率与屏幕刷新同步、不撕裂。
+        viewType: _useSurfaceView
+            ? VideoViewType.platformView
+            : VideoViewType.textureView,
       );
       _controller = controller;
       controller.addListener(_onPlayerValue);
@@ -2619,11 +2631,11 @@ class _PlayerPageState extends State<PlayerPage>
     _fsToggling = true;
     final next = !_fullscreen;
     try {
-      // 先把过渡动画归零，窗口切换后的第一帧从黑场开始，
-      // 不再出现「先满帧闪一下、再开始动画」的突兀感。
+      // Windows 瞬切：不重置动画，画面不会先黑一帧。其他平台保留压黑淡入，
+      // 先把过渡动画归零，窗口切换后的第一帧从黑场开始。
       setState(() {
         _fullscreen = next;
-        _fsAnim.value = 0;
+        if (!_fsInstant) _fsAnim.value = 0;
       });
       if (_isMobile) {
         await SystemChrome.setEnabledSystemUIMode(
@@ -2637,7 +2649,7 @@ class _PlayerPageState extends State<PlayerPage>
       if (mounted) _toast('全屏切换未完成，请重试');
     } finally {
       // 原生窗口调用失败也不能把淡入动画停在黑场；成功与失败都统一归位。
-      if (mounted) {
+      if (mounted && !_fsInstant) {
         await WidgetsBinding.instance.endOfFrame;
         if (mounted) _fsAnim.forward();
       }
@@ -2651,6 +2663,13 @@ class _PlayerPageState extends State<PlayerPage>
           defaultTargetPlatform == TargetPlatform.iOS);
 
   bool get _isDesktop => !kIsWeb && !_isMobile;
+
+  /// Windows 全屏切换是**瞬时**的：窗口一次切到位，画面全程可见。
+  ///
+  /// 旧实现用「整屏压黑 + 260ms 淡入」去遮窗口尺寸跳变，但全屏窗口铺满屏幕时
+  /// 那一帧纯黑就是「屏幕黑一下」，比尺寸跳变本身更突兀。主流播放器
+  /// （PotPlayer / VLC / mpv）全屏都是瞬切、不压黑，这里对齐它们。
+  bool get _fsInstant => defaultTargetPlatform == TargetPlatform.windows;
 
   Future<void> _toggleAlwaysOnTop() async {
     if (!_isDesktop) return;
@@ -3481,11 +3500,14 @@ class _PlayerPageState extends State<PlayerPage>
           // 只做合成层过渡，不对整页做 Opacity/saveLayer，
           // 4K 视频全屏时也不会掉帧。
           final t = Curves.easeOutCubic.transform(_fsAnim.value);
-          final dim = 1 - t;
-          // Windows 无边框窗口只压黑暗入，不缩放视频：原生切换成功、失败或
-          // 动画尚未完成时，视频都始终与 Flutter 客户区保持 1:1。其他平台
-          // 保留原有的缩放过渡。
-          final content = defaultTargetPlatform == TargetPlatform.windows
+          // Windows：瞬切，不压黑也不缩放 —— 画面全程可见，与 PotPlayer / VLC
+          // 等主流播放器一致。全屏窗口铺满屏幕时，一帧纯黑就是「屏幕黑一下」，
+          // 比窗口尺寸跳变本身更突兀，所以这里不再盖黑场。
+          final dim = _fsInstant ? 0.0 : 1 - t;
+          // 过渡动画静止时 scale 恒为 1.0，不必再包一层 Transform：省掉视频上
+          // 的变换层（安卓 SurfaceView 平台视图被套变换会多一层 mutator）。
+          final animating = _fsAnim.value < 1;
+          final content = _fsInstant || !animating
               ? (child ?? const SizedBox.expand())
               : Transform.scale(
                   scale: _fullscreen ? 1.045 - 0.045 * t : 0.955 + 0.045 * t,
