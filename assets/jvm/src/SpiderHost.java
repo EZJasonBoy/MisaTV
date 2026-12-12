@@ -5,8 +5,10 @@ import java.io.PrintStream;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -171,6 +173,15 @@ public class SpiderHost {
       Env env = setupEnv(jars);
       bindHostProxyLoader(env.cl);
       String[] invocation = args.length > 3 ? Arrays.copyOfRange(args, 3, args.length) : new String[0];
+      if (Boolean.getBoolean("misatv.spider.utf8Args")) {
+        for (int i = 0; i < invocation.length; i++) {
+          String encoded = System.getenv("MISATV_SPIDER_UTF8_ARG_" + i);
+          if (encoded != null) {
+            byte[] bytes = Base64.getDecoder().decode(encoded);
+            invocation[i] = new String(bytes, StandardCharsets.UTF_8);
+          }
+        }
+      }
       boolean interactivePlayback = hold
           && "playerContent".equals(args[2])
           && Boolean.getBoolean("misatv.spider.playbackScanDialogs");
