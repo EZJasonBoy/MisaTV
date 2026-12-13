@@ -5,13 +5,13 @@ import '../../core/utils/text_utils.dart';
 import '../../models/site_config.dart';
 import '../../models/user_data.dart';
 import '../../models/vod.dart';
-import '../../services/discover/cover_images.dart';
 import '../../services/player/history_playlist.dart';
 import '../../state/app_state.dart';
 import '../open_player.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/glass.dart';
 import '../widgets/hover_marquee_text.dart';
+import '../widgets/poster_image.dart';
 import '../widgets/secondary_long_press.dart';
 import 'player_page.dart';
 
@@ -569,22 +569,15 @@ class _HistoryTile extends StatelessWidget {
                 child: SizedBox(
                   width: 68,
                   height: 96,
-                  child: item.pic.isEmpty
-                      ? Container(
-                          color: theme.colorScheme.primary.withValues(
-                            alpha: 0.14,
-                          ),
-                        )
-                      : Image.network(
-                          doubanImageDisplayUrl(item.pic),
-                          fit: BoxFit.cover,
-                          cacheWidth: 200,
-                          errorBuilder: (_, _, _) => Container(
-                            color: theme.colorScheme.primary.withValues(
-                              alpha: 0.14,
-                            ),
-                          ),
-                        ),
+                  child: PosterImage(
+                    name: item.name,
+                    year: '',
+                    sources: [(item.pic, const {})],
+                    cacheWidth: 200,
+                    placeholder: ColoredBox(
+                      color: theme.colorScheme.primary.withValues(alpha: 0.14),
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
