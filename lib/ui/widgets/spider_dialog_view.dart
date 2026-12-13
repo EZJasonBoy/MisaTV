@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../models/spider_dialog.dart';
@@ -10,16 +11,45 @@ import '../../models/spider_dialog.dart';
 /// aowu / wex 的配置中心是原生 Android 弹窗，桌面端由 stub 捕获视图树后经事件推过来；
 /// 这里把 LinearLayout / TextView / EditText / Button 映射成对应组件，用户操作经
 /// [SpiderDialogHost] 回传宿主，宿主的 `performClick()` / `setText()` 继续跑蜘蛛逻辑。
-Future<void> showSpiderDialog(
+Future<bool> showSpiderDialog(
   BuildContext context,
   SpiderDialogEvent event,
   SpiderDialogHost host,
-) {
-  return showDialog<void>(
-    context: context,
-    barrierDismissible: event.cancelable,
-    builder: (ctx) => _SpiderDialogView(event: event, host: host),
+  Future<void> dismissed, {
+  ValueListenable<Map<String, String>>? nodeTexts,
+}) async {
+  var closed = false;
+  final navigator = Navigator.of(context, rootNavigator: true);
+  Widget buildDialog(Map<String, String> text) => buildSpiderDialogView(
+    event,
+    host,
+    onClose: () => host.cancel(event.id),
+    showCloseButton: event.cancelable,
+    nodeTexts: text,
   );
+
+  final route = DialogRoute<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => nodeTexts == null
+        ? buildDialog(const {})
+        : ValueListenableBuilder(
+            valueListenable: nodeTexts,
+            builder: (_, text, _) => buildDialog(text),
+          ),
+  );
+  unawaited(
+    dismissed.then((_) {
+      closed = true;
+      if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+    }),
+  );
+  // Skip dialogs that the spider dismissed before they reached the front of the queue.
+  await Future<void>.value();
+  if (closed || !context.mounted || !navigator.mounted) return false;
+  await navigator.push(route);
+  if (!closed) await host.cancel(event.id);
+  return true;
 }
 
 /// Builds the shared dialog body for a presenter that owns route dismissal itself.
@@ -27,21 +57,37 @@ Widget buildSpiderDialogView(
   SpiderDialogEvent event,
   SpiderDialogHost host, {
   Future<void> Function()? onClose,
-}) => _SpiderDialogView(event: event, host: host, onClose: onClose);
+  bool showCloseButton = true,
+  Map<String, String> nodeTexts = const {},
+}) => _SpiderDialogView(
+  event: event,
+  host: host,
+  onClose: onClose,
+  showCloseButton: showCloseButton,
+  nodeTexts: nodeTexts,
+);
 
 class _SpiderDialogView extends StatelessWidget {
   const _SpiderDialogView({
     required this.event,
     required this.host,
     this.onClose,
+    required this.showCloseButton,
+    required this.nodeTexts,
   });
 
   final SpiderDialogEvent event;
   final SpiderDialogHost host;
   final Future<void> Function()? onClose;
+  final bool showCloseButton;
+  final Map<String, String> nodeTexts;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final background =
+        DialogTheme.of(context).backgroundColor ??
+        theme.colorScheme.surfaceContainerHigh;
     final content = event.image.isNotEmpty
         ? Column(
             mainAxisSize: MainAxisSize.min,
@@ -65,7 +111,7 @@ class _SpiderDialogView extends StatelessWidget {
             ],
           )
         : (event.tree != null
-              ? _buildNode(context, event.tree!)
+              ? _buildNode(context, event.tree!, background)
               : (event.message.isEmpty
                     ? const SizedBox.shrink()
                     : Text(event.message)));
@@ -75,15 +121,18 @@ class _SpiderDialogView extends StatelessWidget {
     return PopScope<Object?>(
       canPop: onClose == null,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && onClose != null) unawaited(onClose!());
+        if (!didPop && onClose != null && showCloseButton) {
+          unawaited(onClose!());
+        }
       },
       child: AlertDialog(
-        title: title.isEmpty && onClose == null
+        backgroundColor: background,
+        title: title.isEmpty && (onClose == null || !showCloseButton)
             ? null
             : Row(
                 children: [
                   if (title.isNotEmpty) Expanded(child: Text(title)),
-                  if (onClose != null)
+                  if (onClose != null && showCloseButton)
                     IconButton(
                       tooltip: '关闭',
                       onPressed: () => unawaited(onClose!()),
@@ -109,7 +158,12 @@ class _SpiderDialogView extends StatelessWidget {
     );
   }
 
-  Widget _buildNode(BuildContext context, SpiderDialogNode node) {
+  Widget _buildNode(
+    BuildContext context,
+    SpiderDialogNode node,
+    Color background,
+  ) {
+    final text = nodeTexts[node.id] ?? node.text;
     if (node.type == 'EditText') {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
@@ -133,7 +187,7 @@ class _SpiderDialogView extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (node.text.isNotEmpty) Flexible(child: Text(node.text)),
+            if (text.isNotEmpty) Flexible(child: Text(text)),
             const SizedBox(width: 8),
             Switch(
               value: node.checked,
@@ -147,11 +201,16 @@ class _SpiderDialogView extends StatelessWidget {
     Widget child;
     if (node.isText) {
       child = Text(
-        node.text.isEmpty ? node.hint : node.text,
-        style: TextStyle(fontSize: node.size, color: Color(node.color)),
+        text.isEmpty ? node.hint : text,
+        style: TextStyle(
+          fontSize: node.size,
+          color: _readableTextColor(context, Color(node.color), background),
+        ),
       );
     } else {
-      final children = [for (final c in node.children) _buildNode(context, c)];
+      final children = [
+        for (final c in node.children) _buildNode(context, c, background),
+      ];
       child = node.orientation == 0
           ? Row(mainAxisSize: MainAxisSize.min, children: children)
           : Column(
@@ -169,5 +228,18 @@ class _SpiderDialogView extends StatelessWidget {
         child: child,
       ),
     );
+  }
+
+  Color _readableTextColor(
+    BuildContext context,
+    Color color,
+    Color background,
+  ) {
+    final foreground = Color.alphaBlend(color, background).computeLuminance();
+    final surface = background.computeLuminance();
+    final contrast = foreground > surface
+        ? (foreground + 0.05) / (surface + 0.05)
+        : (surface + 0.05) / (foreground + 0.05);
+    return contrast >= 4.5 ? color : Theme.of(context).colorScheme.onSurface;
   }
 }

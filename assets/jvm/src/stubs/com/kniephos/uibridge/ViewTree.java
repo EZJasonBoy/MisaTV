@@ -49,6 +49,16 @@ public final class ViewTree {
         return id == null ? null : NODES.get(id);
     }
 
+    /** Updates every registered occurrence of a view without replacing its click ID. */
+    public static Map<String, Object> textUpdate(TextView view) {
+        List<String> ids = new ArrayList<>();
+        for (Map.Entry<String, View> entry : NODES.entrySet()) {
+            if (entry.getValue() == view) ids.add(entry.getKey());
+        }
+        if (ids.isEmpty()) return null;
+        return Map.of("ev", "dialogTextChanged", "nodes", ids, "text", str(view.getText()));
+    }
+
     /** 已显示对话框的 id（dismiss 时反查用）。 */
     public static String idOf(Dialog dialog) {
         for (Map.Entry<String, Dialog> e : DIALOGS.entrySet()) {

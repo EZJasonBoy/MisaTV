@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -1693,22 +1694,29 @@ class JarSpiderService {
     SourceBean site,
     String action,
   ) async {
-    final text = await _invokeWithAowuFallback(site, 'action', [
-      action,
-    ], hold: true);
-    _throwIfError(text);
-    AppLog.i(
-      'jar',
-      'action(对话框) key=${site.key} action=$action len=${text.length} '
-          'body=${shorten(text.trim(), 200)}',
-    );
-    final host = _playHost;
-    if (host == null) {
-      throw SourceException('配置中心对话框进程未就绪');
+    JarDialogSession? session;
+    try {
+      final text = await _invokeWithAowuFallback(
+        site,
+        'action',
+        [action],
+        hold: true,
+        onActionHost: (host, result) {
+          session = JarDialogSession(
+            host,
+            result,
+            reloadLoginList: Platform.isWindows && action == 'LoginShow'
+                ? () => actionDialogSession(site, action)
+                : null,
+          )..start();
+        },
+      );
+      _throwIfError(text);
+      return session ?? (throw SourceException('配置中心对话框进程未就绪'));
+    } catch (_) {
+      await session?.close();
+      rethrow;
     }
-    final session = JarDialogSession(host, text);
-    session.start();
-    return session;
   }
 
   /// 播放结束/切集时释放常驻取流进程（应用退出时 stdin 关闭，子进程也会自行退出）。
@@ -3264,6 +3272,8 @@ class JarSpiderService {
         .where((f) => f.path.toLowerCase().endsWith('.jar'))
         .map((f) => f.path)
         .toList();
+    final asm = p.join(jvmDir, 'd2j', 'asm-9.5.jar');
+    final jna = Platform.isWindows ? await _alistJna() : null;
     return [
       // 纯 Java GoProxy 影子类：让壳的 Go 代理 /health 通过（ARM Go .so 桌面不加载）。
       p.join(shims, 'go-proxy-shim.jar'),
@@ -3272,10 +3282,8 @@ class JarSpiderService {
       p.join(shims, 'stubs.jar'),
       p.join(shims, 'okhttp4-compat.jar'),
       ...libs,
-      if (Platform.isWindows)
-        ...(await ArmBridgeRuntime.instance.jarPaths()).where(
-          (file) => p.basename(file).startsWith('jna-'),
-        ),
+      if (File(asm).existsSync()) asm,
+      ?jna,
     ];
   }
 
@@ -4205,6 +4213,7 @@ class JarSpiderService {
     bool allowPayloadRetry = true,
     void Function(JarServeHost host, String key)? serveHostListener,
     String? servePoolSuffix,
+    void Function(JarSpiderHost host, String text)? onActionHost,
     bool forceAowu = false,
     Future<Map<String, String>?> Function(String)? alistPrompt,
     _PlaybackScanAttempt? scanAttempt,
@@ -4300,10 +4309,11 @@ class JarSpiderService {
             timeout: Duration(seconds: site.timeout + 120),
             jvmDir: jvmDir,
             extraProps: [...alistProps, ...await _proxyProps(jar)],
+            onActionHost: onActionHost,
             scanAttempt: scanAttempt,
           );
         } on SourceException catch (e) {
-          await _releasePlayHostForAttempt(scanAttempt);
+          if (onActionHost == null) await _releasePlayHostForAttempt(scanAttempt);
           if (scanAttempt?.cancelled ?? false) rethrow;
           // 拿不到常驻 host 时仍退回一次性进程：远程直链的源不受影响。
           AppLog.w(
@@ -4381,10 +4391,11 @@ class JarSpiderService {
             timeout: Duration(seconds: site.timeout + 120),
             jvmDir: jvmDir,
             extraProps: [...baseProps, ...await _proxyProps(jar)],
+            onActionHost: onActionHost,
             scanAttempt: scanAttempt,
           );
         } on SourceException catch (e) {
-          await _releasePlayHostForAttempt(scanAttempt);
+          if (onActionHost == null) await _releasePlayHostForAttempt(scanAttempt);
           if (scanAttempt?.cancelled ?? false) rethrow;
           // 内置实现与当前壳版本不匹配 → 继续走下面的 payload / 原生路径
           if (!_shimMiss(e.message)) rethrow;
@@ -4493,6 +4504,7 @@ class JarSpiderService {
               jvmDir: jvmDir,
               extraProps: [...baseProps, ...await _proxyProps(jar)],
               scanAttempt: scanAttempt,
+              onActionHost: onActionHost,
             );
             if (text.trim().isNotEmpty) {
               final used = ownSet.contains(payload)
@@ -4650,21 +4662,24 @@ class JarSpiderService {
     final unlock = Completer<void>();
     _nativeGate = unlock.future;
     await previousGate;
-    _checkSearchRound();
     try {
-      if ((await _payloadCandidates(
-        key,
-        className: className,
-        preferAssets: true,
-      )).isNotEmpty) {
+      _checkSearchRound();
+      if (allowPayloadRetry &&
+          (await _payloadCandidates(
+            key,
+            className: className,
+            preferAssets: true,
+          )).isNotEmpty) {
+        unlock.complete();
         return await _invoke(
           site,
           method,
           args,
           hold: hold,
-          allowPayloadRetry: allowPayloadRetry,
+          allowPayloadRetry: false,
           serveHostListener: serveHostListener,
           servePoolSuffix: servePoolSuffix,
+          onActionHost: onActionHost,
           forceAowu: forceAowu,
           scanAttempt: scanAttempt,
         );
@@ -4718,13 +4733,14 @@ class JarSpiderService {
             jvmDir: jvmDir,
             extraProps: nativeProps,
             scanAttempt: scanAttempt,
+            onActionHost: onActionHost,
           );
           await _cachePayload(key, startedAt, className: className);
-          if (text.trim().isNotEmpty) return text;
+          if (onActionHost != null || text.trim().isNotEmpty) return text;
         } on SourceException catch (e) {
           if (scanAttempt?.cancelled ?? false) rethrow;
           nativeError = e.message;
-          await _releasePlayHostForAttempt(scanAttempt);
+          if (onActionHost == null) await _releasePlayHostForAttempt(scanAttempt);
         }
         // 原生常驻失败（模拟器兼容层/壳看门狗）时仍要跑一次**一次性**原生：
         // 它的结果地址不可用于播放，但这次调用会让壳把 payload 解出来并落进
@@ -4758,6 +4774,7 @@ class JarSpiderService {
               className: className,
               preferAssets: true,
             )).isNotEmpty) {
+          unlock.complete();
           return await _invoke(
             site,
             method,
@@ -4766,6 +4783,7 @@ class JarSpiderService {
             allowPayloadRetry: false,
             serveHostListener: serveHostListener,
             servePoolSuffix: servePoolSuffix,
+            onActionHost: onActionHost,
             forceAowu: forceAowu,
             scanAttempt: scanAttempt,
           );
@@ -4809,6 +4827,7 @@ class JarSpiderService {
               className: className,
               preferAssets: true,
             )).isNotEmpty) {
+          unlock.complete();
           return await _invoke(
             site,
             method,
@@ -4817,6 +4836,7 @@ class JarSpiderService {
             allowPayloadRetry: false,
             serveHostListener: serveHostListener,
             servePoolSuffix: servePoolSuffix,
+            onActionHost: onActionHost,
             forceAowu: forceAowu,
             scanAttempt: scanAttempt,
           );
@@ -4824,7 +4844,7 @@ class JarSpiderService {
         rethrow;
       }
     } finally {
-      unlock.complete();
+      if (!unlock.isCompleted) unlock.complete();
     }
   }
 
@@ -4842,6 +4862,7 @@ class JarSpiderService {
     void Function(JarServeHost host, String key)? serveHostListener,
     String? servePoolSuffix,
     _PlaybackScanAttempt? scanAttempt,
+    void Function(JarSpiderHost host, String text)? onActionHost,
   }) async {
     if (scanAttempt?.cancelled ?? false) {
       throw SourceException('播放已取消');
@@ -4857,6 +4878,7 @@ class JarSpiderService {
         serveHostListener: serveHostListener,
         servePoolSuffix: servePoolSuffix,
         scanAttempt: scanAttempt,
+        onActionHost: onActionHost,
       );
     } on SourceException catch (e) {
       if (scanAttempt?.cancelled ?? false) rethrow;
@@ -4894,6 +4916,7 @@ class JarSpiderService {
         allowPayloadRetry: false,
         serveHostListener: serveHostListener,
         servePoolSuffix: servePoolSuffix,
+        onActionHost: onActionHost,
         forceAowu: true,
         scanAttempt: scanAttempt,
       );
@@ -4914,6 +4937,7 @@ class JarSpiderService {
     required String jvmDir,
     List<String> extraProps = const [],
     _PlaybackScanAttempt? scanAttempt,
+    void Function(JarSpiderHost host, String text)? onActionHost,
   }) async {
     final playbackScanDialogs =
         scanAttempt != null &&
@@ -4921,7 +4945,7 @@ class JarSpiderService {
         args.isNotEmpty &&
         _usesWindowsNativePlaybackScan(args.first);
     final persistSpiderPreferences =
-        playbackScanDialogs && _persistSpiderPreferences(classpath);
+        _persistSpiderPreferences(classpath);
     final argv = <String>[
       '-noverify',
       '-Xms16m',
@@ -4969,6 +4993,7 @@ class JarSpiderService {
         java: java,
         argv: argv,
         timeout: timeout,
+        allowEmptyResult: onActionHost != null,
       );
       if (scanAttempt?.cancelled ?? false) {
         await host.close();
@@ -5028,7 +5053,7 @@ class JarSpiderService {
               : friendly,
         );
       }
-      if (text.isEmpty) {
+      if (text.isEmpty && onActionHost == null) {
         final tail = host.errorTail;
         await host.close();
         if (identical(_pendingPlayHost, host)) _pendingPlayHost = null;
@@ -5049,7 +5074,11 @@ class JarSpiderService {
         '--hold 就绪 class=$className method=$method pid=${host.pid} '
             'proxy=${host.proxyPort}',
       );
-      _playHost = host;
+      if (onActionHost != null) {
+        onActionHost(host, text);
+      } else {
+        _playHost = host;
+      }
       if (identical(_pendingPlayHost, host)) _pendingPlayHost = null;
       return text;
     } on ProcessException catch (e) {
@@ -5200,6 +5229,8 @@ class JarSpiderService {
           '-Dfile.encoding=UTF-8',
           '-Dsun.stdout.encoding=UTF-8',
           '-Dsun.stderr.encoding=UTF-8',
+          if (_persistSpiderPreferences(classpath))
+            '-Dmisatv.spider.persistPreferences=true',
           '--add-opens=java.base/java.lang=ALL-UNNAMED',
           '--add-opens=java.base/java.lang.reflect=ALL-UNNAMED',
           '--add-opens=java.base/java.lang.invoke=ALL-UNNAMED',
@@ -5416,6 +5447,8 @@ class JarSpiderService {
       '-Dfile.encoding=UTF-8',
       '-Dsun.stdout.encoding=UTF-8',
       '-Dsun.stderr.encoding=UTF-8',
+      if (_persistSpiderPreferences(classpath))
+        '-Dmisatv.spider.persistPreferences=true',
       '--add-opens=java.base/java.lang=ALL-UNNAMED',
       '--add-opens=java.base/java.lang.reflect=ALL-UNNAMED',
       '--add-opens=java.base/java.lang.invoke=ALL-UNNAMED',
@@ -5898,7 +5931,7 @@ class _JarPlaybackDialogBridge {
             if (_closed || !_host.alive || dismissed.isCompleted) return;
             await presenter(
               dialog,
-              _JarPlaybackDialogHost(_host, dialog.id),
+              _JarDialogHost(_host, dialog.id),
               dismissed.future,
             );
           })
@@ -5926,11 +5959,12 @@ class _JarPlaybackDialogBridge {
   }
 }
 
-class _JarPlaybackDialogHost implements SpiderDialogHost {
-  _JarPlaybackDialogHost(this._host, this._dialogId);
+class _JarDialogHost implements SpiderDialogHost {
+  _JarDialogHost(this._host, this._dialogId, {this.dismissAfterButton = false});
 
   final JarSpiderHost _host;
   final String _dialogId;
+  final bool dismissAfterButton;
   bool _cancelSent = false;
 
   @override
@@ -5945,8 +5979,11 @@ class _JarPlaybackDialogHost implements SpiderDialogHost {
       _send({'cmd': 'check', 'node': nodeId, 'checked': checked});
 
   @override
-  Future<void> button(int which) =>
-      _send({'cmd': 'button', 'dlg': _dialogId, 'which': which});
+  Future<void> button(int which) async {
+    await _send({'cmd': 'button', 'dlg': _dialogId, 'which': which});
+    // Android's AlertDialog buttons dismiss after invoking their listeners.
+    if (dismissAfterButton) await dismiss(_dialogId);
+  }
 
   @override
   Future<void> dismiss(String dialogId) =>
@@ -5956,7 +5993,7 @@ class _JarPlaybackDialogHost implements SpiderDialogHost {
   Future<void> cancel(String dialogId) {
     if (dialogId != _dialogId || _cancelSent) return Future<void>.value();
     _cancelSent = true;
-    _host.onPlaybackUserCancel?.call();
+
     return _send({'cmd': 'cancel', 'dlg': _dialogId});
   }
 
@@ -5968,94 +6005,147 @@ class _JarPlaybackDialogHost implements SpiderDialogHost {
 ///
 /// action 本身很快返回，对话框之后才异步弹出；本会话在「没有活动对话框且静默一小段」
 /// 后自动收尾（[dialogs] 流关闭），调用方 `await for` 渲染完即可 [close]。
-class JarDialogSession implements SpiderDialogHost {
-  JarDialogSession(this._host, this.resultText);
+typedef JarConfigurationDialog = ({
+  SpiderDialogEvent event,
+  SpiderDialogHost host,
+  Future<void> dismissed,
+});
+
+class JarDialogSession {
+  JarDialogSession(this._host, this.resultText, {this.reloadLoginList});
+
+  final Future<JarDialogSession> Function()? reloadLoginList;
+  SpiderDialogEvent? _loginList;
+  final _scanIds = <String>{};
+  int _revision = 0;
+
+  // LoginShow builds its account rows once. Read them again from a fresh
+  // spider after the QR closes, keeping the original route and click IDs.
+  Future<void> _refreshLoginList(SpiderDialogEvent list, int revision) async {
+    bool current() =>
+        !_closed && revision == _revision && _dismissals.containsKey(list.id);
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    if (!current()) return;
+    JarDialogSession? fresh;
+    try {
+      fresh = await reloadLoginList!();
+      if (!current()) return;
+      final next = await fresh.dialogs.first.timeout(
+        const Duration(seconds: 6),
+      );
+      if (!current()) return;
+      final updates = <String, String>{};
+      bool collect(SpiderDialogNode old, SpiderDialogNode latest) {
+        if (old.type != latest.type ||
+            old.children.length != latest.children.length) {
+          return false;
+        }
+        if (old.isText && old.type != 'EditText') {
+          updates[old.id] = fresh!.nodeTexts.value[latest.id] ?? latest.text;
+        }
+        for (var i = 0; i < old.children.length; i++) {
+          if (!collect(old.children[i], latest.children[i])) return false;
+        }
+        return true;
+      }
+
+      final tree = next.event.tree;
+      if (tree != null && collect(list.tree!, tree)) {
+        _nodeTexts.value = {..._nodeTexts.value, ...updates};
+        AppLog.i('spider-action', '已重新读取 LoginShow 账号列表');
+      }
+    } catch (error) {
+      AppLog.w('spider-action', '刷新 LoginShow 失败：${error.runtimeType}');
+    } finally {
+      await fresh?.close();
+    }
+  }
 
   final JarSpiderHost _host;
   final String resultText;
+  final _dialogs = StreamController<JarConfigurationDialog>();
+  final _dismissals = <String, Completer<void>>{};
+  final _nodeTexts = ValueNotifier<Map<String, String>>(const {});
 
-  final StreamController<SpiderDialogEvent> _dialogs =
-      StreamController<SpiderDialogEvent>();
+  ValueListenable<Map<String, String>> get nodeTexts => _nodeTexts;
   Timer? _idleTimer;
-  int _active = 0;
-  String _currentDialogId = '';
-  bool _started = false;
-  bool _closed = false;
+  Future<void>? _closing;
 
-  /// 静默多久且没有活动对话框就认为交互结束（等链式弹窗 / 异步登录结果）。
-  static const Duration _idleGrace = Duration(milliseconds: 1200);
+  bool get _closed => _closing != null;
 
-  Stream<SpiderDialogEvent> get dialogs => _dialogs.stream;
+  Stream<JarConfigurationDialog> get dialogs => _dialogs.stream;
 
-  /// 宿主 JVM 的 stderr 尾部：对话框在后台线程构建，缺方法 / 抛异常会落在这里。
   String get errorTail => _host.errorTail;
 
   void start() {
-    if (_started) return;
-    _started = true;
     _host.onEvent = _onEvent;
-    // action 已返回：先按「可能没有对话框」排一次收尾，弹窗来了会取消它。
+    _host.onClosed = () => unawaited(close());
     _scheduleIdleClose();
   }
 
   void _onEvent(Map<String, dynamic> event) {
     if (_closed) return;
-    final type = (event['ev'] ?? '').toString();
+    final type = event['ev'];
     if (type == 'dialog') {
-      _idleTimer?.cancel();
-      _active++;
       final dialog = SpiderDialogEvent.fromJson(event);
-      _currentDialogId = dialog.id;
-      if (!_dialogs.isClosed) _dialogs.add(dialog);
+      if (dialog.id.isEmpty || _dismissals.containsKey(dialog.id)) return;
+      _idleTimer?.cancel();
+      if (reloadLoginList != null) {
+        _revision++;
+        if (dialog.image.isNotEmpty) {
+          _scanIds.add(dialog.id);
+        } else if (dialog.tree != null) {
+          _loginList ??= dialog;
+        }
+      }
+      final dismissed = Completer<void>();
+      _dismissals[dialog.id] = dismissed;
+      _dialogs.add((
+        event: dialog,
+        host: _JarDialogHost(_host, dialog.id, dismissAfterButton: true),
+        dismissed: dismissed.future,
+      ));
+    } else if (type == 'dialogTextChanged') {
+      final nodes = event['nodes'];
+      final text = event['text'];
+      if (nodes is! List || text is! String) return;
+      final changes = {
+        for (final id in nodes.whereType<String>())
+          if (_nodeTexts.value[id] != text) id: text,
+      };
+      if (changes.isNotEmpty) {
+        _nodeTexts.value = {..._nodeTexts.value, ...changes};
+      }
     } else if (type == 'dialogDismissed') {
-      if (_active > 0) _active--;
+      final id = event['id'];
+      _dismissals.remove(id)?.complete();
+      if (id == _loginList?.id) _loginList = null;
+      final list = _loginList;
+      if (_scanIds.remove(id) && list != null && _scanIds.isEmpty) {
+        unawaited(_refreshLoginList(list, ++_revision));
+      }
       _scheduleIdleClose();
     }
   }
 
   void _scheduleIdleClose() {
     _idleTimer?.cancel();
-    if (_active > 0 || _closed) return;
-    _idleTimer = Timer(_idleGrace, () {
-      if (_active > 0 || _closed) return;
-      if (!_dialogs.isClosed) _dialogs.close();
-    });
+    if (_closed || _dismissals.isNotEmpty) return;
+    _idleTimer = Timer(const Duration(seconds: 5), () => unawaited(close()));
   }
 
-  @override
-  Future<void> click(String nodeId) =>
-      _host.sendUiCommand({'cmd': 'click', 'node': nodeId});
+  Future<void> close() => _closing ??= Future<void>.microtask(_close);
 
-  @override
-  Future<void> input(String nodeId, String text) =>
-      _host.sendUiCommand({'cmd': 'input', 'node': nodeId, 'text': text});
-
-  @override
-  Future<void> button(int which) => _host.sendUiCommand({
-    'cmd': 'button',
-    'dlg': _currentDialogId,
-    'which': which,
-  });
-
-  @override
-  Future<void> check(String nodeId, bool checked) =>
-      _host.sendUiCommand({'cmd': 'check', 'node': nodeId, 'checked': checked});
-
-  @override
-  Future<void> dismiss(String dialogId) =>
-      _host.sendUiCommand({'cmd': 'dismiss', 'dlg': dialogId});
-
-  @override
-  Future<void> cancel(String dialogId) =>
-      _host.sendUiCommand({'cmd': 'cancel', 'dlg': dialogId});
-
-  /// 结束会话：关闭事件流并让常驻进程退出。
-  Future<void> close() async {
-    if (_closed) return;
-    _closed = true;
+  Future<void> _close() async {
     _idleTimer?.cancel();
     _host.onEvent = null;
-    if (!_dialogs.isClosed) await _dialogs.close();
+    _host.onClosed = null;
+    for (final dismissed in _dismissals.values) {
+      dismissed.complete();
+    }
+    _dismissals.clear();
+    _nodeTexts.dispose();
+    unawaited(_dialogs.close());
     await _host.close();
   }
 }
