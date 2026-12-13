@@ -3273,7 +3273,14 @@ class JarSpiderService {
         .map((f) => f.path)
         .toList();
     final asm = p.join(jvmDir, 'd2j', 'asm-9.5.jar');
-    final jna = Platform.isWindows ? await _alistJna() : null;
+    String? jna;
+    if (Platform.isWindows) {
+      try {
+        jna = await _alistJna();
+      } on FileSystemException {
+        AppLog.w('jar', '无法读取 JNA，继续使用内存配置');
+      }
+    }
     return [
       // 纯 Java GoProxy 影子类：让壳的 Go 代理 /health 通过（ARM Go .so 桌面不加载）。
       p.join(shims, 'go-proxy-shim.jar'),
@@ -4270,6 +4277,7 @@ class JarSpiderService {
     final spiderDir = p.join((await _cacheDir()).path, 'spider');
 
     if (!hasSo) {
+      final baseShims = await _baseShims(jvmDir);
       String? jna;
       final asm = p.join(jvmDir, 'd2j', 'asm-9.5.jar');
       if (supportsAListLogin(site) && alistLoginOrigin(site.ext) != null) {
@@ -4281,8 +4289,8 @@ class JarSpiderService {
       }
       if (interactiveLogin && jna == null) return 'skipped';
       final classpath = [
-        ...await _baseShims(jvmDir),
-        if (jna != null) ...[asm, jna],
+        ...baseShims,
+        if (jna != null && !baseShims.contains(jna)) jna,
       ];
       final alistProps = <String>[];
       if (jna != null) {
@@ -5990,11 +5998,13 @@ class _JarDialogHost implements SpiderDialogHost {
       _send({'cmd': 'dismiss', 'dlg': dialogId});
 
   @override
-  Future<void> cancel(String dialogId) {
-    if (dialogId != _dialogId || _cancelSent) return Future<void>.value();
+  Future<void> cancel(String dialogId) async {
+    if (dialogId != _dialogId || _cancelSent) return;
     _cancelSent = true;
 
-    return _send({'cmd': 'cancel', 'dlg': _dialogId});
+    await _send({'cmd': 'cancel', 'dlg': _dialogId});
+    // Older hosts only support dismiss. New hosts already removed the ID.
+    await dismiss(_dialogId);
   }
 
   Future<void> _send(Map<String, dynamic> command) =>
@@ -6091,8 +6101,9 @@ class JarDialogSession {
       if (dialog.id.isEmpty || _dismissals.containsKey(dialog.id)) return;
       _idleTimer?.cancel();
       if (reloadLoginList != null) {
-        _revision++;
         if (dialog.image.isNotEmpty) {
+          // A plain success message must not invalidate a pending refresh.
+          _revision++;
           _scanIds.add(dialog.id);
         } else if (dialog.tree != null) {
           _loginList ??= dialog;

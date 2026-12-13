@@ -67,6 +67,8 @@ Start-Sleep -Seconds 3
         if (!refreshed) ...[
           r"""[Console]::WriteLine('{"ev":"dialog","id":"qr","image":"png"}')""",
           r"""[Console]::WriteLine('{"ev":"dialogDismissed","id":"qr"}')""",
+          r"""[Console]::WriteLine('{"ev":"dialog","id":"success","title":"Done"}')""",
+          r"""[Console]::WriteLine('{"ev":"dialogDismissed","id":"success"}')""",
         ],
         '[void][Console]::ReadLine()',
       ].join('\n');
@@ -94,6 +96,38 @@ Start-Sleep -Seconds 3
     session.nodeTexts.addListener(() => updated.complete());
     await updated.future.timeout(const Duration(seconds: 10));
     expect(session.nodeTexts.value, {'old': 'Signed in'});
+  }, skip: !Platform.isWindows);
+
+  test('cancel also closes dialogs on a dismiss-only host', () async {
+    const script = r'''
+[Console]::WriteLine('{"ev":"dialog","id":"settings"}')
+[Console]::WriteLine('')
+while (($line = [Console]::ReadLine()) -ne 'quit') {
+  if (($line | ConvertFrom-Json).cmd -eq 'dismiss') {
+    [Console]::WriteLine('{"ev":"dialogDismissed","id":"settings"}')
+  }
+}
+''';
+    final host = await JarSpiderHost.start(
+      java: 'powershell.exe',
+      argv: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-EncodedCommand',
+        base64Encode([
+          for (final code in script.codeUnits) ...[code, 0],
+        ]),
+      ],
+      timeout: const Duration(seconds: 10),
+      allowEmptyResult: true,
+    );
+    addTearDown(host.close);
+    final result = await host.firstResult(const Duration(seconds: 10));
+    final session = JarDialogSession(host, result)..start();
+    addTearDown(session.close);
+    final dialog = await session.dialogs.first;
+    await dialog.host.cancel(dialog.event.id);
+    await dialog.dismissed.timeout(const Duration(seconds: 3));
   }, skip: !Platform.isWindows);
 
   testWidgets('child scan can close while its settings dialog stays open', (
