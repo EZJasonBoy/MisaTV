@@ -456,10 +456,28 @@ class AppState extends ChangeNotifier {
   /// 跳过片头片尾记录（键 `资源|集`；本集无记录时沿用资源最近一次设置）。
   Map<String, SkipRecord> skipSegments = {};
 
-  /// 上次选过的在线字幕（键 `资源|集` → `{p: providerId, i: id, n: 包内名}`）。
-  ///
-  /// 同一部片子再播时，命中就自动载入上次那条字幕，不用重搜、不用重下。
+  /// 按选择时间排列的字幕记忆。旧版无 mode 的记录为在线字幕 p/i/n。
   Map<String, Map<String, String>> subtitleChoices = {};
+
+  Map<String, String>? playerSubtitleChoiceFor(
+    String resource,
+    String episode,
+  ) {
+    final exact = subtitleChoices['$resource|$episode'];
+    if (exact != null && exact.isNotEmpty) return exact;
+    // 文件和在线字幕只适用于原集。资源 ID 本身可能含有分隔符。
+    for (final key in subtitleChoices.keys.toList().reversed) {
+      if (key.lastIndexOf('|') != resource.length ||
+          !key.startsWith(resource)) {
+        continue;
+      }
+      final choice = subtitleChoices[key]!;
+      if (const {'embedded', 'off', 'auto'}.contains(choice['mode'])) {
+        return choice;
+      }
+    }
+    return null;
+  }
 
   /// 取本集记录的上次选择（无则 null）。
   Map<String, String>? subtitleChoiceFor(String resource, String episode) {
@@ -479,13 +497,21 @@ class AppState extends ChangeNotifier {
     required String providerId,
     required String id,
     required String name,
-  }) async {
-    subtitleChoices['$resource|$episode'] = {
-      'p': providerId,
-      'i': id,
-      'n': name,
-    };
-    // 每资源最多留 40 集，避免无限增长。
+  }) => savePlayerSubtitleChoice(resource, episode, {
+    'p': providerId,
+    'i': id,
+    'n': name,
+  });
+
+  Future<void> savePlayerSubtitleChoice(
+    String resource,
+    String episode,
+    Map<String, String> choice,
+  ) async {
+    final key = '$resource|$episode';
+    subtitleChoices.remove(key);
+    subtitleChoices[key] = Map.of(choice);
+    // 总共保留最近的 200 条选择。
     if (subtitleChoices.length > 200) {
       final keys = subtitleChoices.keys.take(subtitleChoices.length - 200);
       for (final k in keys.toList()) {
