@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -10,28 +9,29 @@ import 'package:kniephos/services/jar_spider/spider_host.dart';
 import 'package:kniephos/models/spider_dialog.dart';
 import 'package:kniephos/ui/widgets/spider_dialog_view.dart';
 
+Future<JarSpiderHost> _startHost(String scenario) async {
+  // flutter test runs in flutter_tester. Use the Dart SDK of this Flutter checkout.
+  final root = Platform.environment['FLUTTER_ROOT'];
+  final dart = root == null
+      ? File(Platform.resolvedExecutable).uri
+            .resolve('../../../dart-sdk/bin/dart.exe')
+            .toFilePath()
+      : '$root/bin/cache/dart-sdk/bin/dart.exe';
+  final host = await JarSpiderHost.start(
+    java: dart,
+    argv: ['test/fixtures/jar_dialog_host.dart', scenario],
+    timeout: const Duration(seconds: 10),
+    allowEmptyResult: true,
+  );
+  addTearDown(host.close);
+  return host;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('configuration dialog survives a blank action result', () async {
-    const script = r'''
-[Console]::WriteLine('{"ev":"dialog","id":"qr","title":"Scan"}')
-[Console]::WriteLine('')
-Start-Sleep -Seconds 1
-[Console]::WriteLine('{"ev":"dialogTextChanged","nodes":["status"],"text":"Signed in"}')
-[Console]::WriteLine('{"ev":"dialogDismissed","id":"qr"}')
-Start-Sleep -Seconds 3
-''';
-    final encoded = base64Encode([
-      for (final code in script.codeUnits) ...[code, 0],
-    ]);
-    final host = await JarSpiderHost.start(
-      java: 'powershell.exe',
-      argv: ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-      timeout: const Duration(seconds: 10),
-      allowEmptyResult: true,
-    );
-    addTearDown(host.close);
+    final host = await _startHost('scan');
     final result = await host.firstResult(const Duration(seconds: 10));
     expect(result, isEmpty);
 
@@ -42,6 +42,7 @@ Start-Sleep -Seconds 3
       onTimeout: () => throw StateError('No dialog event: '),
     );
     expect(dialog.event.title, 'Scan');
+    await dialog.host.click('confirm');
     await dialog.dismissed.timeout(
       const Duration(seconds: 5),
       onTimeout: () => throw StateError('No dismissal: '),
@@ -52,36 +53,7 @@ Start-Sleep -Seconds 3
 
   test('QR dismissal reloads LoginShow without a text notification', () async {
     Future<JarDialogSession> openList({required bool refreshed}) async {
-      final row = jsonEncode({
-        'ev': 'dialog',
-        'id': 'settings',
-        'tree': {
-          'type': 'Button',
-          'id': refreshed ? 'new' : 'old',
-          'text': refreshed ? 'Signed in' : 'Signed out',
-        },
-      });
-      final script = [
-        "[Console]::WriteLine('$row')",
-        "[Console]::WriteLine('')",
-        if (!refreshed) ...[
-          r"""[Console]::WriteLine('{"ev":"dialog","id":"qr","image":"png"}')""",
-          r"""[Console]::WriteLine('{"ev":"dialogDismissed","id":"qr"}')""",
-          r"""[Console]::WriteLine('{"ev":"dialog","id":"success","title":"Done"}')""",
-          r"""[Console]::WriteLine('{"ev":"dialogDismissed","id":"success"}')""",
-        ],
-        '[void][Console]::ReadLine()',
-      ].join('\n');
-      final encoded = base64Encode([
-        for (final code in script.codeUnits) ...[code, 0],
-      ]);
-      final host = await JarSpiderHost.start(
-        java: 'powershell.exe',
-        argv: ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-        timeout: const Duration(seconds: 10),
-        allowEmptyResult: true,
-      );
-      addTearDown(host.close);
+      final host = await _startHost(refreshed ? 'refreshed' : 'list');
       final result = await host.firstResult(const Duration(seconds: 10));
       return JarDialogSession(
         host,
@@ -99,35 +71,14 @@ Start-Sleep -Seconds 3
   }, skip: !Platform.isWindows);
 
   test('cancel also closes dialogs on a dismiss-only host', () async {
-    const script = r'''
-[Console]::WriteLine('{"ev":"dialog","id":"settings"}')
-[Console]::WriteLine('')
-while (($line = [Console]::ReadLine()) -ne 'quit') {
-  if (($line | ConvertFrom-Json).cmd -eq 'dismiss') {
-    [Console]::WriteLine('{"ev":"dialogDismissed","id":"settings"}')
-  }
-}
-''';
-    final host = await JarSpiderHost.start(
-      java: 'powershell.exe',
-      argv: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-EncodedCommand',
-        base64Encode([
-          for (final code in script.codeUnits) ...[code, 0],
-        ]),
-      ],
-      timeout: const Duration(seconds: 10),
-      allowEmptyResult: true,
-    );
-    addTearDown(host.close);
+    final host = await _startHost('legacy');
     final result = await host.firstResult(const Duration(seconds: 10));
     final session = JarDialogSession(host, result)..start();
     addTearDown(session.close);
     final dialog = await session.dialogs.first;
     await dialog.host.cancel(dialog.event.id);
     await dialog.dismissed.timeout(const Duration(seconds: 3));
+    expect(host.alive, isTrue);
   }, skip: !Platform.isWindows);
 
   testWidgets('child scan can close while its settings dialog stays open', (
