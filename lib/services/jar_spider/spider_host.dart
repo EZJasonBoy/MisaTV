@@ -362,11 +362,10 @@ class JarSpiderHost {
         _playbackResults[id] = waiter;
         _activePlaybackRequest = id;
         _armPlaybackResultTimeout(id, timeout);
-        final write = Future<void>.sync(() {
-          _stdin.writeln(
-            jsonEncode({'cmd': 'playAgain', 'id': id, 'args': args}),
-          );
-          return _stdin.flush().timeout(const Duration(seconds: 2));
+        final write = _writeCommand({
+          'cmd': 'playAgain',
+          'id': id,
+          'args': args,
         });
         try {
           final values = await Future.wait<Object?>([

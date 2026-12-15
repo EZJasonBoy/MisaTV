@@ -30,6 +30,16 @@ Future<JarSpiderHost> _startHost(String scenario) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('dialog commands preserve subsequent playback results', () async {
+    final host = await _startHost('playback');
+    const timeout = Duration(seconds: 10);
+    await host.firstResult(timeout);
+    final next = host.playAgain(['episode-2'], timeout: timeout);
+    await host.sendUiCommand({'cmd': 'dismiss', 'dlg': 'settings'});
+    expect(await next, 'episode-2');
+    expect(await host.playAgain(['episode-3'], timeout: timeout), 'episode-3');
+  });
+
   test('configuration dialog survives a blank action result', () async {
     final host = await _startHost('scan');
     final result = await host.firstResult(const Duration(seconds: 10));

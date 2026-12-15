@@ -103,8 +103,6 @@ public class SpiderHost {
     }
   }
 
-  private static final Object DIALOG_EVENT_LOCK = new Object();
-
   public static void main(String[] args) {
     if (Boolean.getBoolean("misatv.spider.playbackScanDialogs")) {
       // Initialize the desktop stub's main-loop identity before playerContent runs on a worker.

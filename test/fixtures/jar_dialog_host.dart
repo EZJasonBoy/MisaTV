@@ -32,6 +32,16 @@ Future<void> main(List<String> args) async {
       in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
     if (line == 'quit') return;
     final command = jsonDecode(line) as Map<String, dynamic>;
+    if (scenario == 'playback' && command['cmd'] == 'playAgain') {
+      stdout.writeln(
+        jsonEncode({
+          'ev': 'playResult',
+          'id': command['id'],
+          'ok': true,
+          'data': command['args'].first,
+        }),
+      );
+    }
     if (scan && command['cmd'] == 'click' && command['node'] == 'confirm') {
       stdout.writeln(
         '{"ev":"dialogTextChanged","nodes":["status"],"text":"Signed in"}',

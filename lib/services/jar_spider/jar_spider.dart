@@ -4321,7 +4321,9 @@ class JarSpiderService {
             scanAttempt: scanAttempt,
           );
         } on SourceException catch (e) {
-          if (onActionHost == null) await _releasePlayHostForAttempt(scanAttempt);
+          if (onActionHost == null) {
+            await _releasePlayHostForAttempt(scanAttempt);
+          }
           if (scanAttempt?.cancelled ?? false) rethrow;
           // 拿不到常驻 host 时仍退回一次性进程：远程直链的源不受影响。
           AppLog.w(
@@ -4403,7 +4405,9 @@ class JarSpiderService {
             scanAttempt: scanAttempt,
           );
         } on SourceException catch (e) {
-          if (onActionHost == null) await _releasePlayHostForAttempt(scanAttempt);
+          if (onActionHost == null) {
+            await _releasePlayHostForAttempt(scanAttempt);
+          }
           if (scanAttempt?.cancelled ?? false) rethrow;
           // 内置实现与当前壳版本不匹配 → 继续走下面的 payload / 原生路径
           if (!_shimMiss(e.message)) rethrow;
@@ -4748,7 +4752,9 @@ class JarSpiderService {
         } on SourceException catch (e) {
           if (scanAttempt?.cancelled ?? false) rethrow;
           nativeError = e.message;
-          if (onActionHost == null) await _releasePlayHostForAttempt(scanAttempt);
+          if (onActionHost == null) {
+            await _releasePlayHostForAttempt(scanAttempt);
+          }
         }
         // 原生常驻失败（模拟器兼容层/壳看门狗）时仍要跑一次**一次性**原生：
         // 它的结果地址不可用于播放，但这次调用会让壳把 payload 解出来并落进
@@ -4952,8 +4958,7 @@ class JarSpiderService {
         method == 'playerContent' &&
         args.isNotEmpty &&
         _usesWindowsNativePlaybackScan(args.first);
-    final persistSpiderPreferences =
-        _persistSpiderPreferences(classpath);
+    final persistSpiderPreferences = _persistSpiderPreferences(classpath);
     final argv = <String>[
       '-noverify',
       '-Xms16m',
@@ -6001,6 +6006,7 @@ class _JarDialogHost implements SpiderDialogHost {
   Future<void> cancel(String dialogId) async {
     if (dialogId != _dialogId || _cancelSent) return;
     _cancelSent = true;
+    _host.onPlaybackUserCancel?.call();
 
     await _send({'cmd': 'cancel', 'dlg': _dialogId});
     // Older hosts only support dismiss. New hosts already removed the ID.
