@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_selector/file_selector.dart' show XTypeGroup;
 import 'package:fvp/fvp.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -16,6 +17,7 @@ import '../parse_play.dart';
 import 'player/chrome_auto_hide.dart';
 import 'player/player_key_map.dart';
 import 'player/player_sheet.dart';
+import 'player/subtitle_menu.dart';
 import '../immersive/immersive_tokens.dart';
 import '../immersive/tv_keys.dart';
 import '../../core/logging/app_log.dart';
@@ -49,6 +51,7 @@ import '../../services/player/network_speed_smoother.dart';
 import '../../services/player/external_players.dart';
 import '../../services/player/skip_segments.dart';
 import '../../services/player/sleep_timer.dart';
+import '../../services/player/track_language.dart';
 import '../../services/party/party_media.dart';
 import '../../services/relay/local_relay.dart';
 import '../../services/relay/play_seek_probe.dart';
@@ -62,6 +65,9 @@ import '../../services/danmaku/danmaku_query.dart';
 import '../../services/danmaku/danmaku_service.dart';
 import '../../services/danmaku/danmaku_settings.dart';
 import '../../services/subtitle/subtitle_models.dart';
+import '../../services/subtitle/embedded_subtitle.dart';
+import '../../services/subtitle/pick_entry.dart' show epOf;
+import '../../services/file_dialog_service.dart';
 import '../../services/lan/flow_client.dart';
 import '../../services/lan/flow_payload.dart';
 import '../../services/lan/lan_discovery.dart';
@@ -76,6 +82,7 @@ part 'player/download_part.dart';
 part 'player/flow_part.dart';
 part 'player/party_part.dart';
 part 'player/playback_part.dart';
+part 'player/subtitle_part.dart';
 
 /// 该播放地址是否是 DASH(MPD) 清单。
 ///
@@ -132,6 +139,13 @@ class PlayerSession {
 
   /// 原线路下标，独立于快速起播单集列表中的下标。
   final int? historyEpisodeIndex;
+
+  bool isHistoryPlaceholder(List<Episode> playlist) =>
+      loadFullDetail != null && identical(playlist, episodes);
+
+  /// 历史和字幕记忆共享完整选集下标，补齐选集或切换线路后直接用当前下标。
+  int persistentEpisodeIndex(List<Episode> playlist, int index) =>
+      isHistoryPlaceholder(playlist) ? historyEpisodeIndex ?? index : index;
 }
 
 class PlayerPage extends StatefulWidget {
@@ -220,6 +234,10 @@ class _PlayerPageState extends State<PlayerPage>
   List<DanmakuLine> _allDanmaku = const [];
   int _danmakuSeq = 0;
   String _subtitleStatus = '';
+  List<EmbeddedSubtitle> _subtitleTracks = const [];
+  int? _activeSubtitle;
+  String _subtitleMode = 'auto';
+  int _subtitleSeq = 0;
   PlayerFit _fit = PlayerFit.contain;
   int _skipIntro = 0;
   int _skipOutro = 0;
@@ -1095,7 +1113,7 @@ class _PlayerPageState extends State<PlayerPage>
       _completedHandled = false;
       _position = Duration.zero;
       _duration = Duration.zero;
-      _subtitleStatus = '';
+      _resetSubtitles();
       _danmaku = const [];
       _allDanmaku = const [];
       _danmakuSeq++;
@@ -1279,6 +1297,7 @@ class _PlayerPageState extends State<PlayerPage>
       });
       _syncSleepInhibitor();
       _syncAudioTracks(controller);
+      if (!live) unawaited(_autoRestoreSubtitle(controller));
       if (!bypassRelay && PlayPageUnwrap.isRangeThrottledDriveCdn(target.url)) {
         _watchDriveThroughput(
           index: index,
@@ -1289,17 +1308,15 @@ class _PlayerPageState extends State<PlayerPage>
       _applyVideoAspect(controller);
       if (!_ephemeral) {
         final session = widget.session;
-        final temporaryHistoryPlaylist =
-            session.loadFullDetail != null &&
-            identical(_episodes, session.episodes);
+        final temporaryHistoryPlaylist = session.isHistoryPlaceholder(
+          _episodes,
+        );
         await app.recordHistory(
           detail: _detail,
           site: _site,
           flag: _flag,
           episodeName: _episodeName,
-          episodeIndex: temporaryHistoryPlaylist
-              ? session.historyEpisodeIndex ?? _index
-              : _index,
+          episodeIndex: session.persistentEpisodeIndex(_episodes, _index),
           url: target.url,
           rawUrl: temporaryHistoryPlaylist && session.initialPlay != null
               ? ''
@@ -1310,11 +1327,6 @@ class _PlayerPageState extends State<PlayerPage>
       }
       _startSaveTimer();
       _showControls();
-      // ★ 上次这集用过哪条在线字幕，就自动挂上（"记忆"）。
-      //
-      //   只在本地缓存命中时生效 —— 不联网、不阻塞起播。用户想换一条
-      //   仍可点字幕按钮手动选（面板里会显示「已缓存 N 条」）。
-      if (!live) unawaited(_autoRestoreSubtitle());
       if (_danmakuEnabled && !live) unawaited(_loadDanmaku());
       return true;
     } catch (e) {
@@ -1979,7 +1991,7 @@ class _PlayerPageState extends State<PlayerPage>
       _autoErrorHandled = false;
       _position = Duration.zero;
       _duration = Duration.zero;
-      _subtitleStatus = '';
+      _resetSubtitles();
       _danmaku = const [];
       _allDanmaku = const [];
       _danmakuSeq++;
@@ -4561,7 +4573,11 @@ class _PlayerPageState extends State<PlayerPage>
         PlayerMenuEntry(
           icon: Icons.subtitles_outlined,
           title: '字幕',
-          subtitle: _subtitleStatus.isEmpty ? '未载入' : _subtitleStatus,
+          subtitle: _subtitleMode == 'off'
+              ? '已关闭'
+              : _subtitleStatus.isEmpty
+              ? '未载入'
+              : _subtitleStatus,
           onTap: _showSubtitlePanel,
         ),
         PlayerMenuEntry(
