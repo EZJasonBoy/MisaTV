@@ -26,6 +26,7 @@ import '../widgets/hover_marquee_text.dart';
 import '../widgets/hyms_captcha_dialog.dart';
 import '../widgets/mouse_drag_scroll.dart';
 import '../widgets/poster_card.dart';
+import '../widgets/poster_image.dart';
 import '../immersive/designed_title.dart';
 import '../immersive/hero_title_style.dart';
 import '../immersive/immersive_category_page.dart';
@@ -304,8 +305,7 @@ class _DetailPageState extends State<DetailPage> {
     Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
-  void _openCover(String url, Map<String, String> headers) {
-    if (url.isEmpty) return;
+  void _openCover(ImageProvider image) {
     showDialog<void>(
       context: context,
       builder: (ctx) => Dialog(
@@ -317,9 +317,8 @@ class _DetailPageState extends State<DetailPage> {
             maxScale: 4,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(16),
-              child: Image.network(
-                url,
-                headers: headers.isEmpty ? null : headers,
+              child: Image(
+                image: image,
                 fit: BoxFit.contain,
                 errorBuilder: (_, _, _) => const SizedBox.shrink(),
               ),
@@ -1979,23 +1978,7 @@ class _DetailPageState extends State<DetailPage> {
                                       introText,
                                       fromDouban: detail.des.trim().isEmpty,
                                     ),
-                                    onOpenCover: () {
-                                      final raw = detail.cleanPic.isNotEmpty
-                                          ? detail.cleanPic
-                                          : (douban?.coverUrl ??
-                                                widget.item.cleanPic);
-                                      final isDouban = isDoubanImageUrl(raw);
-                                      _openCover(
-                                        isDouban
-                                            ? doubanImageDisplayUrl(raw)
-                                            : raw,
-                                        isDouban
-                                            ? const <String, String>{}
-                                            : (detail.cleanPic.isNotEmpty
-                                                  ? detail.picHeaders
-                                                  : widget.item.picHeaders),
-                                      );
-                                    },
+                                    onOpenCover: _openCover,
                                     onPlay: () {
                                       final index =
                                           history != null &&
@@ -2447,7 +2430,7 @@ class _DetailHeader extends StatelessWidget {
   final String introText;
   final bool introFromDouban;
   final VoidCallback onExpandIntro;
-  final VoidCallback onOpenCover;
+  final ValueChanged<ImageProvider> onOpenCover;
   final VoidCallback onPlay;
   final String playLabel;
   final double progress;
@@ -2470,18 +2453,6 @@ class _DetailHeader extends StatelessWidget {
     final title = override.isNotEmpty
         ? override
         : (detail.name.trim().isNotEmpty ? detail.name : fallbackTitle);
-    final detailCover = detail.cleanPic.isNotEmpty
-        ? detail.cleanPic
-        : (douban?.coverUrl ?? '');
-    final coverUrl = detailCover.isNotEmpty ? detailCover : fallbackCover;
-    // 兜底海报可能来自资源站，需要带上该站的防盗链请求头。
-    final coverHeaders = coverUrl.isEmpty
-        ? const <String, String>{}
-        : coverUrl == detail.cleanPic
-        ? detail.picHeaders
-        : coverUrl == fallbackCover
-        ? fallbackCoverHeaders
-        : const <String, String>{};
     // 手机上收窄海报，给右侧标题 / 评分 / 主演留出可读宽度。
     final screenWidth = MediaQuery.sizeOf(context).width;
     final mobileLayout =
@@ -2490,45 +2461,35 @@ class _DetailHeader extends StatelessWidget {
         ? (screenWidth * 0.30).clamp(96.0, 132.0).toDouble()
         : (narrow ? 170.0 : 210.0);
     final posterHeight = posterWidth * 1.5;
-    final poster = MouseRegion(
-      cursor: coverUrl.isEmpty
-          ? SystemMouseCursors.basic
-          : SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: coverUrl.isEmpty ? null : onOpenCover,
-        child: Container(
-          width: posterWidth,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.2),
-                blurRadius: 30,
-                offset: const Offset(0, 16),
-              ),
-            ],
+    final poster = Container(
+      width: posterWidth,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.2),
+            blurRadius: 30,
+            offset: const Offset(0, 16),
           ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(20),
-            child: AspectRatio(
-              aspectRatio: 2 / 3,
-              child: coverUrl.isEmpty
-                  ? Container(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.18),
-                    )
-                  : Image.network(
-                      doubanImageDisplayUrl(coverUrl),
-                      fit: BoxFit.cover,
-                      headers: coverHeaders.isEmpty ? null : coverHeaders,
-                      // 详情海报物理宽度 ~260px，按原图尺寸解码会浪费内存
-                      cacheWidth: 360,
-                      errorBuilder: (_, _, _) => Container(
-                        color: theme.colorScheme.primary.withValues(
-                          alpha: 0.18,
-                        ),
-                        child: const Icon(Icons.movie_outlined, size: 40),
-                      ),
-                    ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(20),
+        child: AspectRatio(
+          aspectRatio: 2 / 3,
+          child: PosterImage(
+            name: title,
+            year: detail.year,
+            sources: [
+              (detail.cleanPic, detail.picHeaders),
+              (douban?.coverUrl ?? '', const <String, String>{}),
+              (fallbackCover, fallbackCoverHeaders),
+            ],
+            cacheWidth: 360,
+            onPreview: onOpenCover,
+            placeholder: Container(
+              color: theme.colorScheme.primary.withValues(alpha: 0.18),
+              child: const Icon(Icons.movie_outlined, size: 40),
             ),
           ),
         ),

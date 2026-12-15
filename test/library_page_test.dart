@@ -17,9 +17,13 @@ import 'package:kniephos/services/py_spider_service.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
+import 'package:kniephos/ui/immersive/immersive_history_page.dart';
 import 'package:kniephos/ui/immersive/immersive_library_page.dart';
+import 'package:kniephos/ui/immersive/immersive_widgets.dart';
+import 'package:kniephos/ui/pages/history_page.dart';
 import 'package:kniephos/ui/pages/player_page.dart';
 import 'package:kniephos/ui/widgets/library_tabs.dart';
+import 'package:kniephos/ui/widgets/poster_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 // The video_player implementation boundary is needed for deterministic retries.
 // ignore: depend_on_referenced_packages
@@ -206,6 +210,44 @@ Widget _wrap(AppState app, Widget home) => AppScope(
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('历史页共用片名补图，不把播放请求头发给海报站点', (tester) async {
+    final app = await _app();
+    const item = HistoryItem(
+      key: 'movie',
+      name: '测试影片',
+      updatedAt: 1,
+      pic: 'https://example.invalid/poster.jpg',
+      headers: {'Referer': 'https://player.invalid/'},
+    );
+    app.history = [item];
+    for (final page in [const HistoryPage(), const ImmersiveHistoryPage()]) {
+      await tester.pumpWidget(_wrap(app, Scaffold(body: page)));
+      final poster = tester.widget<PosterImage>(find.byType(PosterImage));
+      expect(poster.name, item.name);
+      expect(poster.sources.single.$1, item.pic);
+      expect(poster.sources.single.$2, isEmpty);
+      expect(poster.cacheWidth, page is HistoryPage ? 200 : 420);
+    }
+  });
+
+  testWidgets('继续观看横卡补图，普通横卡保持原有加载方式', (tester) async {
+    for (final history in [true, false]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ImmersiveWideCard(
+              title: '测试影片',
+              fallback: 'https://example.invalid/wide.jpg',
+              historyPoster: history,
+              onTap: () {},
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(PosterImage), history ? findsOneWidget : findsNothing);
+    }
+  });
 
   test('新历史保留成功请求详情的目录 ID，并继续用响应 ID 标识影片', () async {
     final app = await _app(directorySource: true);

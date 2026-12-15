@@ -132,6 +132,7 @@ class ImmersiveHistoryPage extends StatelessWidget {
                         subtitle: item.episodeName.isEmpty
                             ? item.sourceName
                             : '${item.episodeName} · ${item.sourceName}',
+                        historyPoster: true,
                         fallback: item.pic,
                         badge: item.episodeName,
                         progress: item.progress,
