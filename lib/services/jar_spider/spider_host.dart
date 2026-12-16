@@ -240,10 +240,11 @@ class JarSpiderHost {
   static Future<JarSpiderHost> start({
     required String java,
     required List<String> argv,
+    Map<String, String>? environment,
     required Duration timeout,
     bool allowEmptyResult = false,
   }) async {
-    final process = await Process.start(java, argv);
+    final process = await Process.start(java, argv, environment: environment);
     final host = JarSpiderHost._(
       process,
       process.stdin,
