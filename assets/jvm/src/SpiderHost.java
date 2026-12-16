@@ -23,6 +23,7 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.TextView;
 
 import com.kniephos.uibridge.UiBridge;
 import com.kniephos.uibridge.ViewTree;
@@ -129,6 +130,12 @@ public class SpiderHost {
           } catch (Throwable t) {
             System.err.println("[SpiderHost] 对话框序列化失败: " + t);
           }
+        }
+      }
+      @Override public void onTextChanged(TextView view) {
+        synchronized (DIALOG_EVENT_LOCK) {
+          Map<String, Object> change = ViewTree.textUpdate(view);
+          if (change != null) emitEvent(realOut, mainGson, change);
         }
       }
       @Override public void onDialogDismissed(Dialog dialog) {

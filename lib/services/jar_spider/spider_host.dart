@@ -116,7 +116,15 @@ class JvmStderrFilter {
 /// 与浏览路径（`SpiderRunner` 一次性调用）的关系：浏览走一次性（快、无状态），
 /// 只有真正要播的时候才拉起常驻进程，避免长期占用内存。
 class JarSpiderHost {
-  JarSpiderHost._(this._process, this._stdin, this._stdout, this._stderr);
+  JarSpiderHost._(
+    this._process,
+    this._stdin,
+    this._stdout,
+    this._stderr,
+    this._allowEmptyResult,
+  );
+
+  final bool _allowEmptyResult;
 
   final Process _process;
   final IOSink _stdin;
@@ -146,6 +154,7 @@ class JarSpiderHost {
 
   /// Updated by the current playback attempt before it sends `playAgain`.
   void Function()? onPlaybackUserCancel;
+  final AsyncSerialQueue _commandWrites = AsyncSerialQueue();
 
   /// 首个非事件行（`SpiderHost --hold` 打完结果后 println 的那一行）。
   final Completer<String> _result = Completer<String>();
@@ -232,6 +241,7 @@ class JarSpiderHost {
     required String java,
     required List<String> argv,
     required Duration timeout,
+    bool allowEmptyResult = false,
   }) async {
     final process = await Process.start(java, argv);
     final host = JarSpiderHost._(
@@ -239,6 +249,7 @@ class JarSpiderHost {
       process.stdin,
       process.stdout.transform(utf8.decoder).transform(const LineSplitter()),
       process.stderr.transform(utf8.decoder).transform(const LineSplitter()),
+      allowEmptyResult,
     );
     host._errSub = host._stderr.listen((line) {
       final actual = hostProxyPortOf(line);
@@ -271,7 +282,7 @@ class JarSpiderHost {
 
   void _onLine(String line) {
     final text = line.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty && !_allowEmptyResult) return;
     dynamic decoded;
     try {
       decoded = jsonDecode(text);
@@ -351,11 +362,10 @@ class JarSpiderHost {
         _playbackResults[id] = waiter;
         _activePlaybackRequest = id;
         _armPlaybackResultTimeout(id, timeout);
-        final write = Future<void>.sync(() {
-          _stdin.writeln(
-            jsonEncode({'cmd': 'playAgain', 'id': id, 'args': args}),
-          );
-          return _stdin.flush().timeout(const Duration(seconds: 2));
+        final write = _writeCommand({
+          'cmd': 'playAgain',
+          'id': id,
+          'args': args,
         });
         try {
           final values = await Future.wait<Object?>([
@@ -411,14 +421,19 @@ class JarSpiderHost {
 
   /// 向宿主发一条 UI 命令（点击节点 / 输入文本 / 点对话框按钮 / 关闭对话框）。
   Future<void> sendUiCommand(Map<String, dynamic> command) async {
-    if (!alive) return;
     try {
-      _stdin.writeln(jsonEncode(command));
-      await _stdin.flush();
+      await _writeCommand(command);
     } catch (_) {
-      // 进程已退出：命令丢弃，调用方从 dialogDismissed / 超时感知。
+      // The process may have exited between the liveness check and the write.
     }
   }
+
+  Future<void> _writeCommand(Map<String, dynamic> command) =>
+      _commandWrites.run(() async {
+        if (!alive) throw StateError('常驻取流进程已关闭');
+        _stdin.writeln(jsonEncode(command));
+        await _stdin.flush().timeout(const Duration(seconds: 2));
+      });
 
   /// 播放结束：让 JVM 自行退出（写 quit → 主线程收到后 `System.exit`）。
   Future<void> close() async {
