@@ -1,6 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_localizations/flutter_localizations.dart'
+    show GlobalWidgetsLocalizations;
 
 import 'core/app_variant.dart';
 import 'core/platform/window_service.dart';
@@ -120,6 +122,9 @@ class KniephosApp extends StatelessWidget {
             localizationsDelegates: const [
               GlobalMaterialLocalizations.delegate,
               GlobalWidgetsLocalizations.delegate,
+              // 必须用 cupertino_ui 的实现：该包定义了独立的 CupertinoLocalizations
+              // 类型，flutter_localizations 的同名类与之不兼容，替换后 macOS/iOS 的
+              // Cupertino 菜单会静默回落成英文默认值（见 ADR 002）。
               GlobalCupertinoLocalizations.delegate,
             ],
             // 自绘标题栏放在 Navigator 之上：页面与弹窗都不会盖住窗口按钮。

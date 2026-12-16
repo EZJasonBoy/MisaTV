@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_localizations/flutter_localizations.dart'
+    show GlobalWidgetsLocalizations;
+import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -257,6 +259,9 @@ class _StandalonePlayerAppState extends State<_StandalonePlayerApp>
         localizationsDelegates: const [
           GlobalMaterialLocalizations.delegate,
           GlobalWidgetsLocalizations.delegate,
+          // 必须用 cupertino_ui 的实现：该包定义了独立的 CupertinoLocalizations
+          // 类型，flutter_localizations 的同名类与之不兼容，替换后 macOS/iOS 的
+          // Cupertino 菜单会静默回落成英文默认值（见 ADR 002）。
           GlobalCupertinoLocalizations.delegate,
         ],
         // 无边框子窗口没有系统边缘，缩放交给 `windowFrame` 的 Flutter 边缘层。
