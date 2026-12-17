@@ -8,6 +8,7 @@ import '../relay/local_relay.dart';
 class NextEpisodePreload {
   HttpClient? _client;
   bool _attempted = false;
+  bool get attempted => _attempted;
 
   static bool due(Duration position, Duration duration) =>
       duration > Duration.zero &&

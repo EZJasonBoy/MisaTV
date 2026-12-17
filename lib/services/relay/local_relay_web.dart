@@ -4,6 +4,7 @@ class LocalRelay {
   static final LocalRelay instance = LocalRelay._();
 
   bool get running => false;
+  bool isRelayUrl(String url) => false;
   int get port => 0;
   String get baseUrl => '';
 

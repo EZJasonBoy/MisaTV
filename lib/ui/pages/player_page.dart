@@ -850,6 +850,7 @@ class _PlayerPageState extends State<PlayerPage>
     if (!kIsWeb &&
         defaultTargetPlatform == TargetPlatform.windows &&
         _app.playerSettings.preloadNext &&
+        !_preload.attempted &&
         _app.playerSettings.streamCache &&
         _app.playerSettings.autoPlayNext &&
         !_ephemeral &&
