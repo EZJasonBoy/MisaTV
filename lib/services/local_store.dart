@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ui' show Size;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -9,6 +10,7 @@ import '../core/platform/portable_app_data.dart';
 import '../models/dav.dart';
 import '../models/drive_account.dart';
 import '../models/media_server.dart';
+import '../models/live.dart';
 import '../models/site_config.dart';
 import '../models/sync_settings.dart';
 import '../models/user_data.dart';
@@ -332,6 +334,42 @@ class LocalStore {
       _prefs.setInt(kLiveLayoutMode, value);
 
   /// 收藏的直播频道（`直播源|分组|频道名`）。
+  // 直播地址可能含临时凭据，只保存摘要。按 URL 匹配，不依赖线路顺序。
+  String _lineHash(String url) => sha256.convert(utf8.encode(url)).toString();
+
+  String _lineKey(LiveBean bean, LiveChannel channel) {
+    final id = jsonEncode([
+      bean.name,
+      bean.api,
+      bean.url,
+      channel.tvgId,
+      channel.name,
+    ]);
+    return 'kniephos.liveLine.${_lineHash(id)}';
+  }
+
+  LiveLine preferredLine(
+    LiveBean bean,
+    LiveChannel channel,
+    LiveLine fallback,
+  ) {
+    final hash = _prefs.getString(_lineKey(bean, channel));
+    if (hash == null) return fallback;
+    return channelLines(
+      channel,
+    ).firstWhere((line) => _lineHash(line.url) == hash, orElse: () => fallback);
+  }
+
+  Future<void> rememberLine(
+    LiveBean bean,
+    LiveChannel channel,
+    LiveLine line,
+  ) async {
+    final key = _lineKey(bean, channel);
+    final hash = _lineHash(line.url);
+    if (_prefs.getString(key) != hash) await _prefs.setString(key, hash);
+  }
+
   List<String> loadLiveFavorites() =>
       _prefs.getStringList(kLiveFavorites) ?? const [];
   Future<void> saveLiveFavorites(List<String> keys) =>

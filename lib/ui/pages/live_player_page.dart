@@ -108,7 +108,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   int _openSeq = 0;
   Timer? _hideTimer;
 
-  /// 打开失败时是否已经自动换过线路：每次进入页面最多自动切一次，避免循环重切。
+  /// 打开失败时是否已经自动换过线路：每次换台最多自动切一次，避免循环重切。
   bool _autoSwitchTried = false;
 
   /// 「详情」悬浮层开关与每秒刷新时钟 / 码率 / EPG 进度的计时器。
@@ -185,6 +185,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     if (_opened) return;
     _opened = true;
     final app = AppScope.of(context);
+    _line = app.store.preferredLine(widget.bean, _channel, widget.initialLine);
     _immersiveMode = app.playerSettings.immersiveMode;
     // 移动端播放时自动横屏：进入直播播放器即请求横屏并隐藏系统栏（沉浸模式），
     // 避免白色状态栏/导航条盖住播放器按键；退出时（dispose）恢复。
@@ -213,10 +214,23 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     WidgetsBinding.instance.addPostFrameCallback((_) => _open(_line));
   }
 
+  bool _lineRecorded = false;
+
   void _onPlayerValue() {
     final controller = _controller;
     if (controller == null || !mounted) return;
     final value = controller.value;
+    if (!_lineRecorded &&
+        !value.hasError &&
+        value.isPlaying &&
+        !value.isBuffering &&
+        value.position > Duration.zero &&
+        _lines.length > 1) {
+      _lineRecorded = true;
+      unawaited(
+        AppScope.of(context).store.rememberLine(widget.bean, _channel, _line),
+      );
+    }
     setState(() {
       _playing = value.isPlaying;
       _buffering = value.isBuffering;
@@ -340,12 +354,12 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     return '打开直播失败：$raw';
   }
 
-  /// 当前线路打不开时自动换下一条（每次进入页面最多一次，避免循环重切）。
+  /// 当前线路打不开时自动换下一条（每次换台最多一次，避免循环重切）。
   bool _scheduleNextLine(int seq) {
     if (_autoSwitchTried || _lines.length < 2) return false;
     final idx = _lines.indexWhere((l) => l.url == _line.url);
-    if (idx < 0 || idx + 1 >= _lines.length) return false;
-    final next = _lines[idx + 1];
+    if (idx < 0) return false;
+    final next = _lines[(idx + 1) % _lines.length];
     _autoSwitchTried = true;
     AppLog.i('live', '线路失败自动切换 ${_channel.name} -> ${redactUrl(next.url)}');
     Future<void>.delayed(const Duration(milliseconds: 700), () {
@@ -383,6 +397,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
           'ua=${headers['User-Agent'] ?? ''} ref=${headers['Referer'] ?? ''} '
           'url=${redactUrl(cleanUrl)}',
     );
+    _lineRecorded = false;
     final seq = ++_openSeq;
     setState(() {
       _line = line;
@@ -1688,7 +1703,9 @@ class _LivePlayerPageState extends State<LivePlayerPage>
       _error = '';
       _controls = true;
     });
-    unawaited(_open(lines.first));
+    _autoSwitchTried = false;
+    final store = AppScope.of(context).store;
+    unawaited(_open(store.preferredLine(widget.bean, channel, lines.first)));
   }
 
   Future<void> _showLines() async {
