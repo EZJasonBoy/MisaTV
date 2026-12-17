@@ -286,6 +286,9 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pump();
     expect(find.text('再按一次返回键退出应用'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.binding.handlePopRoute();
+    await tester.pump();
     expect(exits, 0);
     await tester.binding.handlePopRoute();
     await tester.pump();

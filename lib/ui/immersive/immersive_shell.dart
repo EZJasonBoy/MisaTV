@@ -30,7 +30,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   int _handledSearchSeq = 0;
   Timer? _clock;
   String _time = '';
-  DateTime? _lastRootBackAt;
+  Timer? _backConfirmation;
 
   /// 导航显隐：顶部栏模式下是「滑出 / 滑入」，左侧栏模式下是「收起 / 展开」。
   /// 鼠标 / 焦点进入导航时出现，静止 4 秒后收起。
@@ -122,6 +122,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     immersiveBackRequests.removeListener(_onBackRequest);
     HardwareKeyboard.instance.removeHandler(_onAnyKey);
     _chromeTimer?.cancel();
+    _backConfirmation?.cancel();
     _chromeFocus.dispose();
     for (final node in _tabNodes) {
       node.dispose();
@@ -147,20 +148,20 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   void _onBackRequest() {
     if (!mounted) return;
     if (_index != 0) {
-      _lastRootBackAt = null;
+      _backConfirmation?.cancel();
       setState(() => _index = 0);
       _tabNodes[0].requestFocus();
       _showChrome();
       return;
     }
-    final now = DateTime.now();
-    final last = _lastRootBackAt;
-    if (last != null && now.difference(last) < const Duration(seconds: 2)) {
-      _lastRootBackAt = null;
+    if (_backConfirmation?.isActive ?? false) {
+      _backConfirmation?.cancel();
       unawaited(kMisaTv ? SystemNavigator.pop() : _exitImmersive());
       return;
     }
-    _lastRootBackAt = now;
+    _backConfirmation = Timer(const Duration(seconds: 2), () {
+      _backConfirmation = null;
+    });
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
@@ -266,7 +267,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   void _select(int index) {
     if (index == _index) return;
     setState(() {
-      _lastRootBackAt = null;
+      _backConfirmation?.cancel();
       _builtTabs.add(index);
       _index = index;
     });
