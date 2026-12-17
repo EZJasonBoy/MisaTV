@@ -407,6 +407,7 @@ class PlayerSettings {
     this.popOutPlayer = false,
     this.chromeOnMouseMove = true,
     this.doubleTapPlayback = false,
+    this.preloadNext = false,
     this.tmdbApiKey = '',
     this.tmdbReadToken = '',
     this.bossKey = kUnsetBossKey,
@@ -463,6 +464,7 @@ class PlayerSettings {
   /// 只有顶栏能拖动窗口，单击才能看到顶栏等于「想移动窗口得先点一下」。
   final bool chromeOnMouseMove;
   final bool doubleTapPlayback;
+  final bool preloadNext;
 
   /// 小窗模式下允许**按住画面**直接拖动窗口（默认关）。
   ///
@@ -525,6 +527,7 @@ class PlayerSettings {
     bool? popOutPlayer,
     bool? chromeOnMouseMove,
     bool? doubleTapPlayback,
+    bool? preloadNext,
     bool? miniWindowDragAnywhere,
     String? tmdbApiKey,
     String? tmdbReadToken,
@@ -564,6 +567,7 @@ class PlayerSettings {
     popOutPlayer: popOutPlayer ?? this.popOutPlayer,
     chromeOnMouseMove: chromeOnMouseMove ?? this.chromeOnMouseMove,
     doubleTapPlayback: doubleTapPlayback ?? this.doubleTapPlayback,
+    preloadNext: preloadNext ?? this.preloadNext,
     miniWindowDragAnywhere:
         miniWindowDragAnywhere ?? this.miniWindowDragAnywhere,
     tmdbApiKey: tmdbApiKey ?? this.tmdbApiKey,
@@ -656,6 +660,7 @@ class PlayerSettings {
     'popOutPlayer': popOutPlayer,
     'chromeOnMouseMove': chromeOnMouseMove,
     'doubleTapPlayback': doubleTapPlayback,
+    'preloadNext': preloadNext,
     'miniWindowDragAnywhere': miniWindowDragAnywhere,
     'tmdbApiKey': tmdbApiKey,
     'tmdbReadToken': tmdbReadToken,
@@ -727,6 +732,7 @@ class PlayerSettings {
       // 旧配置没有这一项：按新默认（移动鼠标即唤出）处理。
       chromeOnMouseMove: (j['chromeOnMouseMove'] as bool?) ?? true,
       doubleTapPlayback: (j['doubleTapPlayback'] as bool?) ?? false,
+      preloadNext: (j['preloadNext'] as bool?) ?? false,
       // 默认关：保持「只有顶栏能拖窗口」的现状，避免误触。
       miniWindowDragAnywhere: (j['miniWindowDragAnywhere'] as bool?) ?? false,
       tmdbApiKey: (j['tmdbApiKey'] ?? '').toString().trim(),

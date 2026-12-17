@@ -13,6 +13,7 @@ import 'package:video_player/video_player.dart';
 
 import '../../app.dart';
 import '../../core/app_variant.dart';
+import '../../services/player/next_episode_preload.dart';
 import '../parse_play.dart';
 import 'player/chrome_auto_hide.dart';
 import 'player/player_key_map.dart';
@@ -453,6 +454,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// 静音前的音量，取消静音时恢复。
   double _lastVolume = 1.0;
   int _openSeq = 0;
+  final _preload = NextEpisodePreload();
 
   /// 光标自动隐藏的计时器（只负责光标）。
   ///
@@ -845,6 +847,24 @@ class _PlayerPageState extends State<PlayerPage>
         _buffering = false;
       }
     });
+    if (!kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.windows &&
+        _app.playerSettings.preloadNext &&
+        _app.playerSettings.streamCache &&
+        _app.playerSettings.autoPlayNext &&
+        !_ephemeral &&
+        !_live &&
+        !_resolving &&
+        _playing &&
+        !_buffering &&
+        !value.hasError &&
+        _site.isCms &&
+        _site.playUrl.isEmpty &&
+        _index + 1 < _episodes.length &&
+        NextEpisodePreload.due(_position, _duration) &&
+        !(_app.config?.flags.contains(_flag) ?? false)) {
+      unawaited(_preload.start(_episodes[_index + 1].url.trim()));
+    }
     _syncBufferingHint(_buffering);
     if (value.hasError && !_errorLogged) {
       _errorLogged = true;
@@ -938,6 +958,7 @@ class _PlayerPageState extends State<PlayerPage>
     // 同一集正在取链时重复点击直接忽略：否则会并发拉多个常驻取流进程、
     // 同时初始化多个 controller，最后真的会同时播放好几份。
     if (play == null && _loadingIndex == index) return false;
+    _preload.reset();
     final seq = retryOf ?? ++_openSeq;
     if (play == null) {
       _loadingIndex = index;
@@ -2750,6 +2771,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   void dispose() {
+    _preload.reset();
     _episodeSheetRevision.dispose();
     // 离开播放器：清掉「正在播放」标志，流转进来时就不会再弹打断确认。
     _app.isPlayingSomething = false;
