@@ -689,7 +689,7 @@ class _NavTab extends StatelessWidget {
           child: Container(
             margin: EdgeInsets.symmetric(horizontal: compact ? 1 : 4),
             padding: compact
-                ? const EdgeInsets.symmetric(horizontal: 2, vertical: 7)
+                ? EdgeInsets.symmetric(horizontal: 2, vertical: tvMode ? 4 : 7)
                 : EdgeInsets.symmetric(
                     horizontal: tvMode ? 18 : 14,
                     vertical: tvMode ? 11 : 8,
