@@ -1655,7 +1655,7 @@ class AppState extends ChangeNotifier {
     final raw = res.body;
     _ensureTextResponse(raw, res.contentType);
     // 有的订阅把 JSON 包成 base64 / CBC 密文，先解一层再判断形态。
-    final body = ConfigParser.decodePayload(raw);
+    final body = ConfigParser.decodeUrlSubscription(raw, trimmed);
     if (_looksLikeLiveList(body)) {
       // 直播列表不是 TVBox 配置：包成只含 live 的配置，直播页即可直接使用。
       final label = custom
@@ -2039,7 +2039,7 @@ class AppState extends ChangeNotifier {
       final res = await _fetchSubscription(url);
       final raw = res.body;
       _ensureTextResponse(raw, res.contentType);
-      final body = ConfigParser.decodePayload(raw);
+      final body = ConfigParser.decodeUrlSubscription(raw, url);
       if (_looksLikeLiveList(body)) {
         final liveJson = jsonEncode({
           'lives': [

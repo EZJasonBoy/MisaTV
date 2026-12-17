@@ -70,6 +70,7 @@ Linux 目前没有 Flutter runner 或发布包；更新器只会选择明确标�
 - [X] 订阅导入：TVBox JSON（URL / 粘贴 / 本地 `.json` / 本地 `.py` 蜘蛛 / 本地包目录与 ZIP），多仓自动识别合并
 - [X] 订阅维护：启动后台静默回源、手动刷新、墓碑（删掉的源不复活）、本地新增源保留、批量删除、体检后一键删失败源、站点字段编辑
 - [X] 本地包改写：`clan://localhost`、`assets://`、`pkg://`、相对 `./` 与 `ext` 内文件
+- [X] 订阅地址支持直接粘贴苹果 CMS 的 JSON 采集接口（如 `/api.php/provide/vod` 或 `/api.php/provide/vod/?ac=list`）
 - [X] 点播：CMS type 0（XML）/ type 1、4（JSON），分类、筛选、详情、线路与选集、分页
 - [X] 蜘蛛运行时：`.js`（QuickJS，内置 ESM→CJS、`pdfh` / cheerio / CryptoJS）、`.py`（Windows 随包 Python 3.11；macOS 加载与准备脚本已接入，发布 CI 未启用；Android 随 APK 内置 CPython 3.12）、`jar` / DEX（Windows 随包 JRE 17 + dex2jar；macOS 发布 CI 未启用；Android 走 ART / DexClassLoader）、Node CatVod（Windows 随包 Node.js 22；macOS 发布 CI 未启用；普通 Android 版使用 APK 内置 arm64 运行时，TV 版不包含）
 - [X] 加固壳源（Guard / DexNative）：首次用 unidbg ARM 桥解包并缓存，之后走纯 Java shell-shim 快路径
