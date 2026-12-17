@@ -2209,9 +2209,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 单击画面：控制栏在「显示」与「收缩」之间切换。
   ///
-  /// 与双击全屏不冲突：两者挂在同一个 GestureDetector 上，Flutter 的手势
-  /// 仲裁会等双击判定窗口过去再决定是否派发 onTap —— 快速双击只会进入全屏，
-  /// 不会顺带把控制栏切一下。
+  /// 和双击共用手势识别器，避免双击顺带切换控制栏。
   void _toggleControls() {
     if (!mounted) return;
     if (_controls) {
@@ -3556,14 +3554,16 @@ class _PlayerPageState extends State<PlayerPage>
               // 鼠标移动只维持光标可见，不唤出控制栏（单击才唤出）。
               onHover: (_) => _onPointerMove(),
               child: GestureDetector(
-                // 单击切换控制栏；双击全屏。二者由 Flutter 手势仲裁区分：
+                // 单击切换控制栏；双击执行设定动作。二者由 Flutter 手势仲裁区分：
                 // 双击判定窗口内的第二次点击会取消 onTap，因此快速双击不会
                 // 顺带把控制栏切一下。
                 // opaque：加载中/无控制栏时子级（进度圈、弹幕层）不吸收点击，
                 // 默认的 deferToChild 会导致单击落空、无法唤出控制栏返回。
                 behavior: HitTestBehavior.opaque,
                 onTap: _toggleControls,
-                onDoubleTap: () => unawaited(_toggleFullscreen()),
+                onDoubleTap: !_live && _app.playerSettings.doubleTapPlayback
+                    ? _togglePlay
+                    : () => unawaited(_toggleFullscreen()),
                 // 手机：画面任意位置左右滑动 = 拖动进度（松手后 seek）。
                 onHorizontalDragStart: _isMobile ? _onSeekDragStart : null,
                 onHorizontalDragUpdate: _isMobile ? _onSeekDragUpdate : null,
@@ -3578,7 +3578,7 @@ class _PlayerPageState extends State<PlayerPage>
                 onLongPressCancel: _endHoldRate,
                 // 小窗 + 「允许拖动小窗」开关打开：按住画面直接拖窗口。
                 // 桌面端拖动进度 / 音量是移动端专属（这里为 null），不冲突；
-                // 单击唤出控制栏、双击全屏、长按倍速仍照常。
+                // 单击唤出控制栏、双击执行设定动作、长按倍速仍照常。
                 onPanStart: _mini && _app.playerSettings.miniWindowDragAnywhere
                     ? (_) => startWindowDrag()
                     : null,

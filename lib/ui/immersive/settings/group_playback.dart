@@ -131,6 +131,15 @@ TvGroup playbackGroup(AppState app) => TvGroup(
       ],
     ),
     TvSwitchItem(
+      icon: Icons.pause_circle_outline_rounded,
+      title: '双击画面暂停或继续',
+      hint: '适用于内置点播播放器，关闭时双击切换全屏',
+      read: () => app.playerSettings.doubleTapPlayback,
+      write: (v) => app.setPlayerSettings(
+        app.playerSettings.copyWith(doubleTapPlayback: v),
+      ),
+    ),
+    TvSwitchItem(
       icon: Icons.mouse_outlined,
       title: '鼠标移动唤出控制栏',
       hint: '移动鼠标就显示顶栏 / 底栏，静止几秒后自动收起；关闭后需要单击画面才唤出',
