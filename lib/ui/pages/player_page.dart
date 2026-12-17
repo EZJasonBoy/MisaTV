@@ -16,6 +16,7 @@ import '../../core/app_variant.dart';
 import '../parse_play.dart';
 import 'player/chrome_auto_hide.dart';
 import 'player/player_key_map.dart';
+import 'player/chrome_visibility.dart';
 import 'player/player_sheet.dart';
 import 'player/subtitle_menu.dart';
 import '../immersive/immersive_tokens.dart';
@@ -3674,69 +3675,63 @@ class _PlayerPageState extends State<PlayerPage>
                           ),
                         ),
                       ),
-                    AnimatedOpacity(
-                      opacity: _controls ? 1 : 0,
-                      duration: const Duration(milliseconds: 220),
-                      child: IgnorePointer(
-                        ignoring: !_controls,
-                        // 哨兵：只用来判断焦点是否落在控制栏子树里（方向键据此
-                        // 交回焦点遍历），自己不参与焦点遍历。
-                        child: Focus(
-                          focusNode: _chromeFocus,
-                          canRequestFocus: false,
-                          skipTraversal: true,
-                          child: Stack(
-                            children: [
-                              _topBar(context),
-                              if (!_mini)
-                                Center(
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (!_live)
-                                        _roundButton(
-                                          icon: _isMobile
-                                              ? Icons.skip_previous_rounded
-                                              : Icons.replay_10_rounded,
-                                          onTap: _isMobile
-                                              ? (_index > 0
-                                                    ? () =>
-                                                          _switchTo(_index - 1)
-                                                    : null)
-                                              : () => _seekBy(
-                                                  const Duration(seconds: -10),
-                                                ),
-                                        ),
-                                      if (!_live) const SizedBox(width: 22),
+                    PlayerChromeVisibility(
+                      visible: _controls,
+                      // 哨兵：只用来判断焦点是否落在控制栏子树里（方向键据此
+                      // 交回焦点遍历），自己不参与焦点遍历。
+                      child: Focus(
+                        focusNode: _chromeFocus,
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        child: Stack(
+                          children: [
+                            _topBar(context),
+                            if (!_mini)
+                              Center(
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (!_live)
                                       _roundButton(
-                                        icon: _playing
-                                            ? Icons.pause_rounded
-                                            : Icons.play_arrow_rounded,
-                                        size: 72,
-                                        focusNode: _chromeEntry,
-                                        onTap: _togglePlay,
+                                        icon: _isMobile
+                                            ? Icons.skip_previous_rounded
+                                            : Icons.replay_10_rounded,
+                                        onTap: _isMobile
+                                            ? (_index > 0
+                                                  ? () => _switchTo(_index - 1)
+                                                  : null)
+                                            : () => _seekBy(
+                                                const Duration(seconds: -10),
+                                              ),
                                       ),
-                                      if (!_live) const SizedBox(width: 22),
-                                      if (!_live)
-                                        _roundButton(
-                                          icon: _isMobile
-                                              ? Icons.skip_next_rounded
-                                              : Icons.forward_10_rounded,
-                                          onTap: _isMobile
-                                              ? (_index + 1 < _episodes.length
-                                                    ? () =>
-                                                          _switchTo(_index + 1)
-                                                    : null)
-                                              : () => _seekBy(
-                                                  const Duration(seconds: 10),
-                                                ),
-                                        ),
-                                    ],
-                                  ),
+                                    if (!_live) const SizedBox(width: 22),
+                                    _roundButton(
+                                      icon: _playing
+                                          ? Icons.pause_rounded
+                                          : Icons.play_arrow_rounded,
+                                      size: 72,
+                                      focusNode: _chromeEntry,
+                                      onTap: _togglePlay,
+                                    ),
+                                    if (!_live) const SizedBox(width: 22),
+                                    if (!_live)
+                                      _roundButton(
+                                        icon: _isMobile
+                                            ? Icons.skip_next_rounded
+                                            : Icons.forward_10_rounded,
+                                        onTap: _isMobile
+                                            ? (_index + 1 < _episodes.length
+                                                  ? () => _switchTo(_index + 1)
+                                                  : null)
+                                            : () => _seekBy(
+                                                const Duration(seconds: 10),
+                                              ),
+                                      ),
+                                  ],
                                 ),
-                              _bottomBar(context),
-                            ],
-                          ),
+                              ),
+                            _bottomBar(context),
+                          ],
                         ),
                       ),
                     ),
