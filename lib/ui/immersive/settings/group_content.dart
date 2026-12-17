@@ -5,6 +5,7 @@ import '../../../models/site_config.dart';
 import '../../../services/kazumi/kazumi_rule.dart';
 import '../../../state/app_state.dart';
 import '../../widgets/repo_picker.dart';
+import '../../widgets/import_sheet.dart';
 import '../immersive_settings_widgets.dart';
 import '../immersive_widgets.dart';
 
@@ -13,6 +14,14 @@ TvGroup subscriptionGroup(AppState app) => TvGroup(
   title: '订阅配置',
   icon: Icons.playlist_add_check_rounded,
   items: [
+    TvActionItem(
+      icon: Icons.add_rounded,
+      title: '导入订阅',
+      hint: '输入订阅地址、粘贴 JSON 或导入本地配置',
+      run: (context) async {
+        await showImportConfigSheet(context);
+      },
+    ),
     TvInfoItem(
       icon: Icons.bookmark_outline_rounded,
       title: '当前订阅',

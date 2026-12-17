@@ -19,6 +19,8 @@ import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/immersive/immersive_shell.dart';
+import 'package:kniephos/ui/immersive/settings/group_content.dart';
+import 'package:kniephos/ui/immersive/immersive_settings_widgets.dart';
 import 'package:kniephos/ui/immersive/immersive_widgets.dart';
 import 'package:kniephos/ui/tv_detail_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -207,6 +209,29 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(taps, 1);
+  });
+
+  testWidgets('没有订阅时 TV 设置可用确定键打开导入面板', (tester) async {
+    final app = await _app();
+    await _surface(tester, const Size(1280, 720));
+    final node = FocusNode();
+    addTearDown(node.dispose);
+    final item = subscriptionGroup(app).items
+        .firstWhere((i) => i.title == '导入订阅');
+    await tester.pumpWidget(
+      _wrap(
+        app,
+        Scaffold(
+          body: TvItemRow(item: item, focusNode: node),
+        ),
+      ),
+    );
+    node.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('订阅地址'), findsOneWidget);
+    expect(find.text('开始导入'), findsOneWidget);
   });
 
   testWidgets('TV 从搜索返回首页后需再按两次才退出', (tester) async {
