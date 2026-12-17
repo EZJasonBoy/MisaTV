@@ -90,9 +90,9 @@ class FeaturesPage extends StatelessWidget {
                         alpha: 0.72,
                       ),
                     ),
-                    title: const Text('推送网盘分享链接'),
+                    title: const Text('推送播放'),
                     subtitle: const Text(
-                      '粘贴夸克 / UC / 百度网盘的分享链接，用本机已绑定的账号解链后直接播放；'
+                      '支持 HTTP(S) 视频直链、夸克 / UC / 百度网盘分享；'
                       '只读分享，不转存、不写入网盘',
                     ),
                     onTap: () => showDriveSharePushDialog(context, app),

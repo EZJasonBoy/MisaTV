@@ -13,6 +13,7 @@ import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/features_page.dart';
 import 'package:kniephos/ui/widgets/glass.dart';
+import 'package:kniephos/ui/widgets/drive_share_push.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Future<AppState> _app() async {
@@ -44,6 +45,22 @@ Widget _wrap(AppState app, Widget home) => AppScope(
 );
 
 void main() {
+  test('推送区分签名直链、网盘分享、网页和无效输入', () {
+    const signed = 'https://cdn.example.org/stream?token=a%2Bb&part=2';
+    expect(directPushUrl('  $signed '), signed);
+    expect(directPushUrl('http://example.org/电影.m3u8'), isNotNull);
+    for (final value in [
+      'file:///tmp/a.mp4',
+      'https://',
+      'https://a:b@example.org/v',
+      'https://pan.quark.cn/s/abcdef',
+      'https://v.qq.com/x/cover/id.html',
+      '随便一段文字',
+    ]) {
+      expect(directPushUrl(value), isNull, reason: value);
+    }
+  });
+
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   /// 点开某张卡片的标题栏（功能区默认折叠）。
@@ -102,11 +119,12 @@ void main() {
     expect(find.text('未绑定账号'), findsOneWidget);
 
     await expandCard(tester, '推送');
-    expect(find.text('推送网盘分享链接'), findsOneWidget);
+    expect(find.text('推送播放'), findsOneWidget);
 
-    await tester.tap(find.text('推送网盘分享链接'));
+    await tester.tap(find.text('推送播放'));
     await tester.pumpAndSettle();
-    expect(find.text('分享链接'), findsOneWidget);
+    expect(find.text('视频直链或网盘分享链接'), findsOneWidget);
+    expect(find.text('粘贴并播放'), findsOneWidget);
     // 弹窗里逐家标出绑定状态，并说明绑定入口。
     expect(find.text('夸克 未绑定'), findsOneWidget);
     expect(find.text('UC 未绑定'), findsOneWidget);
@@ -124,7 +142,7 @@ void main() {
     expect(find.text('已绑定 夸克'), findsOneWidget);
 
     await expandCard(tester, '推送');
-    await tester.tap(find.text('推送网盘分享链接'));
+    await tester.tap(find.text('推送播放'));
     await tester.pumpAndSettle();
     expect(find.text('夸克 已绑定'), findsOneWidget);
     expect(find.text('UC 未绑定'), findsOneWidget);

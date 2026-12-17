@@ -32,9 +32,9 @@ List<TvGroup> featuresGroups(AppState app) => [
     items: [
       TvActionItem(
         icon: Icons.send_rounded,
-        title: '推送网盘分享链接',
+        title: '推送播放',
         hint:
-            '粘贴夸克 / UC / 百度网盘的分享链接，用本机已绑定的账号解链后直接播放；'
+            '支持 HTTP(S) 视频直链、夸克 / UC / 百度网盘分享；'
             '只读分享，不转存、不写入网盘（${driveSharePushStatus(app)}）',
         run: (context) => showDriveSharePushDialog(context, app),
       ),
