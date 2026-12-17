@@ -157,12 +157,18 @@ class KniephosApp extends StatelessWidget {
                 // TV 版整包只有沉浸界面，必须同样拿到全局返回键。
                 frame = CallbackShortcuts(
                   bindings: <ShortcutActivator, VoidCallback>{
-                    const SingleActivator(LogicalKeyboardKey.escape):
-                        _handleImmersiveBack,
-                    const SingleActivator(LogicalKeyboardKey.browserBack):
-                        _handleImmersiveBack,
-                    const SingleActivator(LogicalKeyboardKey.gameButtonB):
-                        _handleImmersiveBack,
+                    const SingleActivator(
+                      LogicalKeyboardKey.escape,
+                      includeRepeats: false,
+                    ): _handleImmersiveBack,
+                    const SingleActivator(
+                      LogicalKeyboardKey.browserBack,
+                      includeRepeats: false,
+                    ): _handleImmersiveBack,
+                    const SingleActivator(
+                      LogicalKeyboardKey.gameButtonB,
+                      includeRepeats: false,
+                    ): _handleImmersiveBack,
                   },
                   child: frame,
                 );
