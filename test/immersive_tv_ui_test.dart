@@ -234,6 +234,36 @@ void main() {
     expect(find.text('开始导入'), findsOneWidget);
   });
 
+  testWidgets('TV 侧栏上下不越界，向右进入内容，上下不跳回侧栏', (tester) async {
+    await _surface(tester, const Size(1920, 1080));
+    await tester.pumpWidget(_wrap(await _app(), const ImmersiveShell()));
+    await tester.pump();
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    await press(LogicalKeyboardKey.arrowUp);
+    expect(primaryFocus?.debugLabel, 'immersive-tab-0');
+    for (var i = 0; i < 6; i++) {
+      await press(LogicalKeyboardKey.arrowDown);
+    }
+    expect(primaryFocus?.debugLabel, 'immersive-tab-5');
+    await press(LogicalKeyboardKey.enter);
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(
+      primaryFocus?.ancestors.any((n) => n.debugLabel == 'immersive-chrome'),
+      isFalse,
+    );
+    await press(LogicalKeyboardKey.arrowUp);
+    expect(
+      primaryFocus?.ancestors.any((n) => n.debugLabel == 'immersive-chrome'),
+      isFalse,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, skip: !kMisaTv);
+
   testWidgets('TV 从搜索返回首页后需再按两次才退出', (tester) async {
     final app = await _app();
     await _surface(tester, const Size(1920, 1080));

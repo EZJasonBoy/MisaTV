@@ -231,6 +231,38 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     setState(() => _chromeVisible = false);
   }
 
+  // TV 侧栏与内容叠放，几何遍历会把上下键送到另一侧的卡片。
+  KeyEventResult _railKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.arrowUp &&
+        key != LogicalKeyboardKey.arrowDown) {
+      return KeyEventResult.ignored;
+    }
+    final current = _tabNodes.indexWhere((n) => n.hasPrimaryFocus);
+    if (current < 0) return KeyEventResult.ignored;
+    final next = current + (key == LogicalKeyboardKey.arrowDown ? 1 : -1);
+    if (next >= 0 && next < _tabNodes.length) _tabNodes[next].requestFocus();
+    return KeyEventResult.handled;
+  }
+
+  // 先在内容区向左移动。只有到达左边界才回到当前栏目。
+  KeyEventResult _contentKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent ||
+        event.logicalKey != LogicalKeyboardKey.arrowLeft) {
+      return KeyEventResult.ignored;
+    }
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus == null ||
+        focus.context?.findAncestorWidgetOfExactType<EditableText>() != null) {
+      return KeyEventResult.ignored;
+    }
+    if (!focus.focusInDirection(TraversalDirection.left)) {
+      _tabNodes[_index].requestFocus();
+    }
+    return KeyEventResult.handled;
+  }
+
   void _select(int index) {
     if (index == _index) return;
     setState(() {
@@ -294,12 +326,13 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
             child: Focus(
               // 焦点进入导航栏就展开，离开后收起成图标栏。
               focusNode: _chromeFocus,
+              onKeyEvent: kMisaTv ? _railKey : null,
               skipTraversal: true,
               onFocusChange: (focused) {
                 if (focused) {
                   _showChrome();
                 } else {
-                  _hideChrome();
+                  _hideChrome(force: kMisaTv);
                 }
               },
               child: MouseRegion(
@@ -444,7 +477,15 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
                       ),
                     ),
                   ),
-                  Positioned.fill(child: pages),
+                  Positioned.fill(
+                    child: kMisaTv && metrics.useRail
+                        ? FocusScope(
+                            skipTraversal: true,
+                            onKeyEvent: _contentKey,
+                            child: pages,
+                          )
+                        : pages,
+                  ),
                   chrome,
                 ],
               ),
