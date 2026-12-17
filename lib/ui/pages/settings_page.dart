@@ -1551,18 +1551,6 @@ class SettingsPageState extends State<SettingsPage> {
                           ),
                           contentPadding: EdgeInsets.zero,
                         ),
-                        if (isWindows)
-                          SwitchListTile.adaptive(
-                            value: app.playerSettings.preloadNext,
-                            onChanged: (v) => app.setPlayerSettings(
-                              app.playerSettings.copyWith(preloadNext: v),
-                            ),
-                            title: const Text('预加载下一集'),
-                            subtitle: const Text(
-                              '需开启自动连播和边播边缓存。播放到 80% 后预取下一集首个分片，仅支持 CMS 点播 HLS 直链。',
-                            ),
-                            contentPadding: EdgeInsets.zero,
-                          ),
                         _ActionRow(
                           icon: Icons.sd_storage_outlined,
                           title: '缓存容量上限',

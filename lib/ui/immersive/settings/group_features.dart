@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/app_variant.dart';
@@ -40,6 +41,22 @@ List<TvGroup> featuresGroups(AppState app) => [
       ),
     ],
   ),
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows)
+    TvGroup(
+      title: '预加载下一集',
+      icon: Icons.skip_next_rounded,
+      items: [
+        TvSwitchItem(
+          icon: Icons.skip_next_rounded,
+          title: '提前缓存下一集首个分片',
+          hint: '需开启自动连播和边播边缓存。播放到 80% 后开始预取，仅支持 CMS 单码率 HLS 点播直链。',
+          read: () => app.playerSettings.preloadNext,
+          write: (v) => app.setPlayerSettings(
+            app.playerSettings.copyWith(preloadNext: v),
+          ),
+        ),
+      ],
+    ),
   TvGroup(
     title: '接收设备流转',
     icon: Icons.cast_connected_rounded,

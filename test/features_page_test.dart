@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
@@ -195,6 +196,21 @@ void main() {
     await app.setFlowReceiveEnabled(false);
     expect(app.flowReceiveEnabled, isFalse);
   });
+
+  testWidgets('Windows 功能页可开关预加载下一集', (tester) async {
+    final app = await _app();
+    await tester.pumpWidget(_wrap(app, const FeaturesPage()));
+    final tile = await switchInCard(tester, '预加载下一集');
+    expect(tile.value, isFalse);
+    final label = find.text('提前缓存下一集首个分片');
+    await tester.ensureVisible(label);
+    await tester.pumpAndSettle();
+    for (final enabled in [true, false]) {
+      await tester.tap(label);
+      await tester.pumpAndSettle();
+      expect(app.playerSettings.preloadNext, enabled);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('网盘免登录直链：默认关闭，开启后开关同步', (tester) async {
     final app = await _app();

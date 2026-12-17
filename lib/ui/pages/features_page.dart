@@ -99,6 +99,29 @@ class FeaturesPage extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 16),
+                if (!kIsWeb &&
+                    defaultTargetPlatform == TargetPlatform.windows) ...[
+                  _FeatureCard(
+                    title: '预加载下一集',
+                    icon: Icons.skip_next_rounded,
+                    trailing: Text(
+                      app.playerSettings.preloadNext ? '已开启' : '已关闭',
+                      style: theme.textTheme.labelSmall,
+                    ),
+                    child: SwitchListTile.adaptive(
+                      value: app.playerSettings.preloadNext,
+                      onChanged: (v) => app.setPlayerSettings(
+                        app.playerSettings.copyWith(preloadNext: v),
+                      ),
+                      title: const Text('提前缓存下一集首个分片'),
+                      subtitle: const Text(
+                        '需开启自动连播和边播边缓存。播放到 80% 后开始预取，仅支持 CMS 单码率 HLS 点播直链。',
+                      ),
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 _FeatureCard(
                   title: '网盘免登录直链',
                   icon: Icons.cloud_off_rounded,
