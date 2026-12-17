@@ -177,8 +177,9 @@ class _SyncPageState extends State<SyncPage> {
         }
         if (!mounted) return;
         _toast('已导入 $imported 条订阅');
-        if (failed.isNotEmpty)
+        if (failed.isNotEmpty) {
           setState(() => _error = '导入失败：${failed.join('、')}');
+        }
       }
     } catch (error) {
       if (mounted) setState(() => _error = _describe(error));

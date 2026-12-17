@@ -264,7 +264,8 @@ void main() {
     ];
     await tester.ensureVisible(find.text('上传订阅链接'));
     await tester.tap(find.text('上传订阅链接'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('测试订阅'), findsOneWidget);
     expect(
       tester
@@ -273,7 +274,8 @@ void main() {
       isNull,
     );
     await tester.tap(find.text('测试订阅'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     expect(
       tester
           .widget<FilledButton>(find.widgetWithText(FilledButton, '上传'))
