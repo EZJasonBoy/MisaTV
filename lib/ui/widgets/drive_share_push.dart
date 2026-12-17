@@ -173,8 +173,9 @@ String? directPushUrl(String input) {
       uri.host.isEmpty ||
       uri.userInfo.isNotEmpty ||
       _providerOf(text) != null ||
-      isLikelyVideoPage(text))
+      isLikelyVideoPage(text)) {
     return null;
+  }
   return text;
 }
 
