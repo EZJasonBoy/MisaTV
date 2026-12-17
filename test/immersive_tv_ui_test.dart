@@ -331,11 +331,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.getSize(rail).width, closeTo(232, 0.5));
 
-    // 矮屏 / 窄屏回落到顶部紧凑栏，不能出现布局溢出。
+    // 960×540 可能是高密度电视，TV 版保留侧栏，普通安卓手机回落到顶栏。
     await _surface(tester, const Size(960, 540));
     await tester.pump();
     expect(tester.takeException(), isNull);
-    expect(find.byKey(const Key('immersive-rail')), findsNothing);
+    expect(rail, kMisaTv ? findsOneWidget : findsNothing);
     await _surface(tester, const Size(390, 844));
     await tester.pump();
     expect(tester.takeException(), isNull);
