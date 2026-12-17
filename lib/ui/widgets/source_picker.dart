@@ -77,8 +77,9 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                   icon: const Icon(Icons.favorite_rounded),
                   onPressed: () async {
                     final selected = await showSiteFavorites(context);
-                    if (selected && context.mounted)
+                    if (selected && context.mounted) {
                       Navigator.of(context).pop();
+                    }
                   },
                 ),
                 const Spacer(),

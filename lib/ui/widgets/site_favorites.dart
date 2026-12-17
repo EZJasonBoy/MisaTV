@@ -60,14 +60,16 @@ Future<bool> showSiteFavorites(BuildContext context) async {
                     onTap: !app.isSiteUsable(site)
                         ? null
                         : () async {
-                            if (id != app.activeProfileId)
+                            if (id != app.activeProfileId) {
                               await app.activateProfile(id);
+                            }
                             if (app.activeProfileId != id ||
                                 !(app.config?.sites.any(
                                       (s) => s.key == site.key,
                                     ) ??
-                                    false))
+                                    false)) {
                               return;
+                            }
                             await app.setActiveSite(site.key);
                             if (ctx.mounted) Navigator.pop(ctx, true);
                           },
