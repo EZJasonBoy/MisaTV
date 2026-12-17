@@ -636,11 +636,7 @@ void main() {
       expect(stype.stringResult, '3');
       final extText = js.evaluate('String(globalThis.__catvodInit.ext)');
       expect(extText.isError, isFalse, reason: extText.stringResult);
-      expect(
-        extText.stringResult,
-        '{"k":7}',
-        reason: 'arg.ext 应是解码后的原文，不能带转义',
-      );
+      expect(extText.stringResult, '{"k":7}', reason: 'arg.ext 应是解码后的原文，不能带转义');
       final extType = js.evaluate('typeof globalThis.__catvodInit.ext');
       expect(extType.isError, isFalse, reason: extType.stringResult);
       expect(extType.stringResult, 'string', reason: 'arg.ext 应是原文字符串而非解析后的对象');
@@ -678,9 +674,7 @@ void main() {
       expect(out['ok'], isTrue, reason: '${out['error']}');
       expect(out['style'], 'hiker');
       expect('${out['initError']}', contains('boom'));
-      final err = js.evaluate(
-        'String(globalThis.__kniephosInitError || "")',
-      );
+      final err = js.evaluate('String(globalThis.__kniephosInitError || "")');
       expect(err.isError, isFalse, reason: err.stringResult);
       expect(err.stringResult, contains('boom'));
 
@@ -703,7 +697,9 @@ void main() {
       );
       expect(out['ok'], isTrue, reason: '${out['error']}');
       expect('${out['initError']}', contains('boom'));
-      final pending = js.evaluate('globalThis.__kniephosInvoke("home", [true])');
+      final pending = js.evaluate(
+        'globalThis.__kniephosInvoke("home", [true])',
+      );
       final resolved = await js.handlePromise(
         pending,
         timeout: const Duration(seconds: 10),
@@ -804,14 +800,24 @@ void main() {
       expect(del.isError, isFalse, reason: del.stringResult);
       final legacy = js.evaluate('String(typeof req === "function")');
       expect(legacy.isError, isFalse, reason: legacy.stringResult);
-      expect(legacy.stringResult, 'false', reason: '去 req 后应走 class（非 legacy）路径');
+      expect(
+        legacy.stringResult,
+        'false',
+        reason: '去 req 后应走 class（非 legacy）路径',
+      );
 
       final out = init(js, _fetchHomeModule, 'https://example.com/js/five9.js');
       expect(out['ok'], isTrue, reason: '${out['error']}');
-      expect(out['style'], 'hiker', reason: 'class 分支的 App 有 homeContent，判为 hiker');
+      expect(
+        out['style'],
+        'hiker',
+        reason: 'class 分支的 App 有 homeContent，判为 hiker',
+      );
 
       // class 分支下源 home 端到端跑通：logic.homeContent 经 net.fetch 取数。
-      final pending = js.evaluate('globalThis.__kniephosInvoke("home", [true])');
+      final pending = js.evaluate(
+        'globalThis.__kniephosInvoke("home", [true])',
+      );
       final resolved = await js.handlePromise(
         pending,
         timeout: const Duration(seconds: 10),
@@ -821,7 +827,10 @@ void main() {
 
       // net.fetch 的 Response 形状经 class 分支可用。
       expect(js.evaluate('String(globalThis.__respOk)').stringResult, 'true');
-      expect(js.evaluate('String(globalThis.__respStatus)').stringResult, '200');
+      expect(
+        js.evaluate('String(globalThis.__respStatus)').stringResult,
+        '200',
+      );
       expect(
         js.evaluate('String(globalThis.__respTextType)').stringResult,
         'function',
@@ -1138,9 +1147,11 @@ void main() {
       expect(out['blobSize'], 3);
     });
 
-    test('T5b net.fetch buffer:2：content 为 base64、arrayBuffer 还原字节、text 拒绝', () async {
-      final js = newRuntime();
-      final out = await evalJson(js, r'''
+    test(
+      'T5b net.fetch buffer:2：content 为 base64、arrayBuffer 还原字节、text 拒绝',
+      () async {
+        final js = newRuntime();
+        final out = await evalJson(js, r'''
 (function () {
   var net = require("catvod").net;
   return net.fetch("https://example.com/bytes", { buffer: 2 }).then(function (r) {
@@ -1164,11 +1175,12 @@ void main() {
   });
 })()
 ''');
-      expect(out['textRejected'], isTrue);
-      expect('${out['msg']}', contains('arrayBuffer'));
-      expect(out['content'], 'AQID');
-      expect(out['bytes'], [1, 2, 3]);
-    });
+        expect(out['textRejected'], isTrue);
+        expect('${out['msg']}', contains('arrayBuffer'));
+        expect(out['content'], 'AQID');
+        expect(out['bytes'], [1, 2, 3]);
+      },
+    );
 
     test('arrayBuffer 对孤立代理项输出 U+FFFD，与 TextEncoder 一致', () async {
       final js = newRuntime();
@@ -1300,13 +1312,13 @@ void main() {
     test('T9 import 各形态与 export 尾置赋值', () {
       final cjs = transformToCjs(
         'import * as BUILTIN from "catvod";\n'
-        'import def, { A, B as C } from "./x.js";\n'
-        'import D from "./y.js";\n'
-        'import "./z.js";\n'
-        'export default dual(logic);\n'
-        'export function foo() { return 1; }\n'
-        'export const bar = 2;\n'
-        'export { A, C };\n',
+            'import def, { A, B as C } from "./x.js";\n'
+            'import D from "./y.js";\n'
+            'import "./z.js";\n'
+            'export default dual(logic);\n'
+            'export function foo() { return 1; }\n'
+            'export const bar = 2;\n'
+            'export { A, C };\n',
         'test.js',
       );
       expect(cjs, contains('const BUILTIN = require("catvod");'));
@@ -1336,7 +1348,7 @@ void main() {
         modules: {
           'https://example.com/lib/dep.js': transformToCjs(
             'export const answer = 42;\n'
-            'export function ping() { return "pong"; }\n',
+                'export function ping() { return "pong"; }\n',
             'dep.js',
           ),
         },
