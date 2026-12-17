@@ -1579,22 +1579,7 @@ class AppState extends ChangeNotifier {
   ///   且它的 md5 与摘要文件完全一致。
   ///
   /// 除了 `.js.md5`，也兼容 `.js.md5?x=1` 这种带查询串的写法。
-  static String? _catJsMd5Target(String url) {
-    final trimmed = url.trim();
-    final lower = trimmed.toLowerCase();
-    // 必须是 http(s)，且路径以 .js.md5 结尾（查询串 / 片段允许存在）。
-    if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
-      return null;
-    }
-    final uri = Uri.tryParse(trimmed);
-    if (uri == null) return null;
-    final path = uri.path.toLowerCase();
-    if (!path.endsWith('.js.md5')) return null;
-    // 去掉末尾的 `.md5`，保留原始大小写与查询串。
-    final cut = trimmed.toLowerCase().lastIndexOf('.md5');
-    if (cut < 0) return null;
-    return trimmed.substring(0, cut) + trimmed.substring(cut + 4);
-  }
+  static String? _catJsMd5Target(String url) => catVodScriptUrl(url);
 
   Future<
     ({String text, String url, String baseUrl, String name, bool nameIsCustom})
