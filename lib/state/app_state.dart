@@ -1478,6 +1478,43 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  bool isFavoriteSite(String key) =>
+      activeProfileId != null &&
+      store.siteFavorites(activeProfileId!).contains(key);
+
+  Future<void> toggleFavoriteSite(String profileId, String key) async {
+    final keys = store.siteFavorites(profileId).toSet();
+    if (!keys.remove(key)) keys.add(key);
+    await store.saveSiteFavorites(profileId, keys.toList());
+    notifyListeners();
+  }
+
+  // 只在打开收藏夹时解析有收藏的订阅，不请求尚未加载的子仓。
+  Iterable<({ConfigProfile profile, SourceBean site})> favoriteSites() sync* {
+    for (final profile in vodProfiles) {
+      final keys = store.siteFavorites(profile.id).toSet();
+      if (keys.isEmpty || profile.isLazy) continue;
+      SiteConfig? source;
+      try {
+        source = profile.id == activeProfileId
+            ? config
+            : ConfigParser.parse(
+                profile.rawJson,
+                baseUrl: profile.resolveBaseUrl,
+                jarReady: jarReady,
+              ).config;
+      } catch (_) {
+        continue;
+      }
+      for (final site in source?.sites ?? const <SourceBean>[]) {
+        if (keys.contains(site.key) &&
+            !profile.deletedSiteKeys.contains(site.key)) {
+          yield (profile: profile, site: site);
+        }
+      }
+    }
+  }
+
   Future<void> setActiveSite(String key) async {
     activeSiteKey = key;
     await store.setActiveSiteKey(key);

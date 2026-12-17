@@ -47,6 +47,7 @@ import '../widgets/glass.dart';
 import '../widgets/import_sheet.dart';
 import '../widgets/name_input_dialog.dart';
 import '../widgets/repo_picker.dart';
+import '../widgets/site_favorites.dart';
 import '../widgets/special_thanks.dart';
 import '../widgets/uc_tv_login_dialog.dart';
 import '../widgets/update_dialog.dart';
@@ -374,6 +375,11 @@ class SettingsPageState extends State<SettingsPage> {
                                 spacing: 4,
                                 runSpacing: 4,
                                 children: [
+                                  TextButton.icon(
+                                    onPressed: () => showSiteFavorites(context),
+                                    icon: const Icon(Icons.favorite_rounded),
+                                    label: const Text('站点收藏夹'),
+                                  ),
                                   if (!kIsWeb) ...[
                                     TextButton.icon(
                                       onPressed: () =>

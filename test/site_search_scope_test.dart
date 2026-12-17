@@ -120,6 +120,20 @@ void main() {
     await supportDir.delete(recursive: true);
   });
 
+  test('跨订阅收藏同 key 站点互不影响，已删除站点不显示', () async {
+    final app = (await _newApp()).app;
+    final other = app.profiles.first.copyWith(id: 'p2');
+    app.profiles.add(other);
+    await app.toggleFavoriteSite('p1', 'a');
+    await app.toggleFavoriteSite('p2', 'a');
+    expect(app.favoriteSites().map((e) => e.profile.id), ['p1', 'p2']);
+    await app.toggleFavoriteSite('p1', 'a');
+    expect(app.isFavoriteSite('a'), isFalse);
+    expect((await LocalStore.create()).siteFavorites('p2'), ['a']);
+    app.profiles[1] = other.copyWith(deletedSiteKeys: ['a']);
+    expect(app.favoriteSites(), isEmpty);
+  });
+
   testWidgets('带站点 key 的外部搜索只查该站点', (tester) async {
     final (:app, :search) = await _newApp();
     app.requestSearch('测试', siteKey: 'a');

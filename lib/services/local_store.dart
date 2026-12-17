@@ -370,6 +370,12 @@ class LocalStore {
     if (_prefs.getString(key) != hash) await _prefs.setString(key, hash);
   }
 
+  List<String> siteFavorites(String profile) =>
+      _prefs.getStringList('kniephos.siteFavorites.$profile') ?? const [];
+
+  Future<void> saveSiteFavorites(String profile, List<String> keys) =>
+      _prefs.setStringList('kniephos.siteFavorites.$profile', keys);
+
   List<String> loadLiveFavorites() =>
       _prefs.getStringList(kLiveFavorites) ?? const [];
   Future<void> saveLiveFavorites(List<String> keys) =>
