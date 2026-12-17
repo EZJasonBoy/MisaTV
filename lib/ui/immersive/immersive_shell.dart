@@ -153,18 +153,11 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
       _showChrome();
       return;
     }
-    if (kMisaTv) {
-      _lastRootBackAt = null;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(const SnackBar(content: Text('已经在 TV 首页')));
-      return;
-    }
     final now = DateTime.now();
     final last = _lastRootBackAt;
     if (last != null && now.difference(last) < const Duration(seconds: 2)) {
       _lastRootBackAt = null;
-      unawaited(_exitImmersive());
+      unawaited(kMisaTv ? SystemNavigator.pop() : _exitImmersive());
       return;
     }
     _lastRootBackAt = now;
@@ -172,7 +165,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
       ..hideCurrentSnackBar()
       ..showSnackBar(
         const SnackBar(
-          content: Text('再按一次返回键退出沉浸观影'),
+          content: Text(kMisaTv ? '再按一次返回键退出应用' : '再按一次返回键退出沉浸观影'),
           duration: Duration(seconds: 2),
         ),
       );
@@ -241,6 +234,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   void _select(int index) {
     if (index == _index) return;
     setState(() {
+      _lastRootBackAt = null;
       _builtTabs.add(index);
       _index = index;
     });
@@ -394,7 +388,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
         data: immersiveTheme(context),
         child: PopScope(
           // 沉浸模式是根页面：系统返回（Android TV / 遥控器）先回首页 Tab，
-          // 不直接退出应用；窗口关闭仍走正常的窗口按钮。
+          // 首页二次返回时由 _onBackRequest 区分 TV 和普通版。
           canPop: false,
           onPopInvokedWithResult: (didPop, _) {
             if (didPop) return;

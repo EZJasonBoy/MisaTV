@@ -209,6 +209,35 @@ void main() {
     expect(taps, 1);
   });
 
+  testWidgets('TV 从搜索返回首页后需再按两次才退出', (tester) async {
+    final app = await _app();
+    await _surface(tester, const Size(1920, 1080));
+    var exits = 0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'SystemNavigator.pop') exits++;
+        return null;
+      },
+    );
+    await tester.pumpWidget(_wrap(app, const ImmersiveShell()));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.text('再按一次返回键退出应用'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.text('再按一次返回键退出应用'), findsOneWidget);
+    expect(exits, 0);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(exits, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, skip: !kMisaTv);
+
   testWidgets('沉浸导航支持方向键和确定键，左侧栏按焦点展开、空闲收起', (tester) async {
     final app = await _app();
     await _surface(tester, const Size(1920, 1080));
