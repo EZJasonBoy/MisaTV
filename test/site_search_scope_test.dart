@@ -18,6 +18,7 @@ import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/search_page.dart';
+import 'package:kniephos/ui/widgets/site_favorites.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 记录每次搜索实际下发的站点范围，不真的打源站。
@@ -132,6 +133,35 @@ void main() {
     expect((await LocalStore.create()).siteFavorites('p2'), ['a']);
     app.profiles[1] = other.copyWith(deletedSiteKeys: ['a']);
     expect(app.favoriteSites(), isEmpty);
+  });
+
+  testWidgets('收藏夹选站同时激活所属订阅和站点', (tester) async {
+    final app = (await _newApp()).app;
+    app.profiles.add(app.profiles.first.copyWith(id: 'p2', name: '第二份订阅'));
+    await app.toggleFavoriteSite('p2', 'b');
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showSiteFavorites(context),
+                child: const Text('打开'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(find.text('第二份订阅'), findsOneWidget);
+    await tester.tap(find.text('B 站'));
+    await tester.pumpAndSettle();
+    expect(app.activeProfileId, 'p2');
+    expect(app.activeSiteKey, 'b');
+    expect(find.text('站点收藏夹'), findsNothing);
   });
 
   testWidgets('带站点 key 的外部搜索只查该站点', (tester) async {
