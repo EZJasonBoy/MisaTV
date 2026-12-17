@@ -17,6 +17,7 @@ import '../parse_play.dart';
 import 'player/chrome_auto_hide.dart';
 import 'player/player_key_map.dart';
 import 'player/chrome_visibility.dart';
+import 'player/seek_gesture.dart';
 import 'player/player_sheet.dart';
 import 'player/subtitle_menu.dart';
 import '../immersive/immersive_tokens.dart';
@@ -258,6 +259,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// 手机全屏横向滑动进度：拖动起点与拖动中的目标位置（null = 未在拖动）。
   Duration? _seekDragTarget;
   Duration _seekDragBase = Duration.zero;
+  double _seekScreens = 0;
 
   /// 进度条右键单击 / 双击判定：双击清除记录，单击取点。
   /// 单击要等过双击窗口才执行，否则第二次按下时第一次的设置已经落盘，撤不回来。
@@ -2234,7 +2236,6 @@ class _PlayerPageState extends State<PlayerPage>
     final boost = _rate < 1.5 ? 1.5 : _rate;
     setState(() => _rate = boost);
     await _controller?.setPlaybackSpeed(boost);
-    if (boost != _rateBeforeHold) _toast('长按 1.5x 快进中');
   }
 
   Future<void> _endHoldRate() async {
@@ -2318,22 +2319,19 @@ class _PlayerPageState extends State<PlayerPage>
   void _onSeekDragStart(DragStartDetails details) {
     if (!_isMobile || _live) return;
     if (_duration <= Duration.zero) return;
+    _seekScreens = 0;
     _seekDragBase = _position;
     setState(() => _seekDragTarget = _position);
   }
 
   void _onSeekDragUpdate(DragUpdateDetails details) {
-    final target = _seekDragTarget;
-    if (target == null) return;
-    final totalMs = _duration.inMilliseconds;
-    if (totalMs <= 0) return;
+    if (_seekDragTarget == null || _duration <= Duration.zero) return;
     final width = MediaQuery.sizeOf(context).width;
     if (width <= 0) return;
-    final deltaMs = (details.primaryDelta ?? 0) / width * totalMs;
-    var next = target + Duration(milliseconds: deltaMs.round());
-    if (next < Duration.zero) next = Duration.zero;
-    if (next > _duration) next = _duration;
-    setState(() => _seekDragTarget = next);
+    _seekScreens += (details.primaryDelta ?? 0) / width;
+    setState(() {
+      _seekDragTarget = swipeSeekTarget(_seekDragBase, _duration, _seekScreens);
+    });
   }
 
   void _onSeekDragEnd(DragEndDetails details) {
@@ -3746,6 +3744,39 @@ class _PlayerPageState extends State<PlayerPage>
                         ),
                       ),
                     ),
+                    if (_holdingRate && _rateBeforeHold != _rate)
+                      Positioned(
+                        top:
+                            MediaQuery.paddingOf(context).top +
+                            (_controls ? 68 : 12),
+                        left: 0,
+                        right: 0,
+                        child: const IgnorePointer(
+                          child: Center(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Colors.black54,
+                                borderRadius: BorderRadius.all(
+                                  Radius.circular(14),
+                                ),
+                              ),
+                              child: Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
+                                ),
+                                child: Text(
+                                  '▶▶ 1.5×',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     _seekDragHud(),
                     _androidBrightnessHud(),
                     if (_detailsVisible && !_mini) _detailsOverlay(context),
