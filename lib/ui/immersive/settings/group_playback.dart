@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/platform/window_service.dart';
 import '../../../models/user_data.dart';
+import '../../../services/player/audio_loudness_processor.dart';
 import '../../../services/relay/local_relay.dart';
 import '../../../state/app_state.dart';
 import '../immersive_settings_widgets.dart';
@@ -153,6 +154,20 @@ TvGroup playbackGroup(AppState app) => TvGroup(
           (label: holdToSpeedRateLabel(rate), value: rate),
       ],
     ),
+    // 只有 Windows fvp/libmdk 能通过 audio.avfilter 做真实响度归一与限幅；
+    // 其它平台不展示开关，避免无效设置。
+    if (AudioLoudnessProcessor.supported)
+      TvSwitchItem(
+        icon: Icons.graphic_eq_rounded,
+        title: '音量标准化与峰值保护',
+        hint:
+            '仅内置播放器：统一到 ${AudioLoudnessProcessor.targetLabel}，默认关闭；'
+            '关闭后立即恢复原始输出，不影响手调音量与静音',
+        read: () => app.playerSettings.audioNormalize,
+        write: (v) => app.setPlayerSettings(
+          app.playerSettings.copyWith(audioNormalize: v),
+        ),
+      ),
     TvSwitchItem(
       icon: Icons.mouse_outlined,
       title: '鼠标移动唤出控制栏',

@@ -186,6 +186,7 @@ MediaServerPlaybackOutcome? resolveMediaServerPlaybackOutcome({
   required Set<String> itemIds,
   required int startedAtMs,
   Map<String, String> episodeLabels = const {},
+  String? currentItemId,
 }) {
   if (itemIds.isEmpty) return null;
   final prefix = 'media:$serverId|';
@@ -194,6 +195,13 @@ MediaServerPlaybackOutcome? resolveMediaServerPlaybackOutcome({
     if (!item.key.startsWith(prefix)) continue;
     final itemId = item.key.substring(prefix.length);
     if (!itemIds.contains(itemId)) continue;
+    // 播放器已切到明确的当前集时，只回写这一集；避免快速 16→17→18 时
+    // 旧集刚写入的历史被当成当前观看结果。
+    if (currentItemId != null &&
+        currentItemId.isNotEmpty &&
+        itemId != currentItemId) {
+      continue;
+    }
     if (item.updatedAt <= startedAtMs) continue;
     if (item.durationMs <= 0) continue;
     // 播放器切集后若历史键仍是旧条目，本集名称会与条目不符；宁可不回写，

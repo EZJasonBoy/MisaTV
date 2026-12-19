@@ -52,7 +52,7 @@ void main() {
 
       final badProto = await client.action(
         a.token,
-        actionBody('u-3', 'pause', sessionId: sid, protocolVersion: '2'),
+        actionBody('u-3', 'pause', sessionId: sid, protocolVersion: '1'),
       );
       expect(badProto.map['reason'], 'unsupported');
       expect(badProto.map['message'], '协议版本不受支持');
@@ -69,7 +69,7 @@ void main() {
         '/assist/action',
         headers: <String, String>{'x-misa-session': a.token},
         jsonBody: <String, dynamic>{
-          'protocolVersion': '1',
+          'protocolVersion': kTvAssistProtocolVersion,
           'requestId': 'u-5',
           'sessionId': sid,
           'action': 'pause',
@@ -460,7 +460,7 @@ void main() {
         TvAssistRequest(
           requestId: 'p-3',
           sessionId: a.sessionId,
-          protocolVersion: '2',
+          protocolVersion: '1',
           action: TvAssistAction.pause,
         ),
       );

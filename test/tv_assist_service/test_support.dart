@@ -167,11 +167,14 @@ TvAssistLimits looseLimits({
   Duration minDirectionRepeatInterval = const Duration(milliseconds: 45),
   Duration maxActionTimeout = const Duration(seconds: 8),
   int maxBodyBytes = 16 * 1024,
+  int maxActionBodyBytes = 544 * 1024,
   int maxDedupeEntries = 200,
   Duration approvedTokenGrace = const Duration(seconds: 30),
   int ipRequestsPerTenSeconds = 100000,
   int ipFailedPairAttempts = 10,
   Duration maxHoldAge = const Duration(seconds: 6),
+  Duration pendingOperationTtl = const Duration(seconds: 90),
+  int maxReceiptEntries = 32,
 }) => TvAssistLimits(
   maxPairAttempts: maxPairAttempts,
   maxPendingRequests: maxPendingRequests,
@@ -181,11 +184,14 @@ TvAssistLimits looseLimits({
   minDirectionRepeatInterval: minDirectionRepeatInterval,
   maxActionTimeout: maxActionTimeout,
   maxBodyBytes: maxBodyBytes,
+  maxActionBodyBytes: maxActionBodyBytes,
   maxDedupeEntries: maxDedupeEntries,
   approvedTokenGrace: approvedTokenGrace,
   ipRequestsPerTenSeconds: ipRequestsPerTenSeconds,
   ipFailedPairAttempts: ipFailedPairAttempts,
   maxHoldAge: maxHoldAge,
+  pendingOperationTtl: pendingOperationTtl,
+  maxReceiptEntries: maxReceiptEntries,
 );
 
 Future<TvAssistService> startAssist({
@@ -195,6 +201,7 @@ Future<TvAssistService> startAssist({
   bool Function(TvAssistAction action)? allowsActionProvider,
   bool Function(TvAssistAction action)? targetAvailableProvider,
   bool Function()? localConfirmRequiredProvider,
+  bool Function()? hasSubscriptionProvider,
   TvAssistLimits? limits,
   String Function(String path)? assetReader,
   String memberId = 'member-1',
@@ -209,6 +216,7 @@ Future<TvAssistService> startAssist({
     allowsActionProvider: allowsActionProvider,
     targetAvailableProvider: targetAvailableProvider,
     localConfirmRequiredProvider: localConfirmRequiredProvider,
+    hasSubscriptionProvider: hasSubscriptionProvider,
     limits: limits ?? looseLimits(),
   );
   await service.start(

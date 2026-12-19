@@ -853,6 +853,9 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                                   ? _PosterPlaceholder(theme: theme)
                                   : Image.network(
                                       image,
+                                      headers: app.mediaServers.imageHeaders(
+                                        server,
+                                      ),
                                       fit: BoxFit.cover,
                                       width: double.infinity,
                                       errorBuilder: (_, _, _) =>

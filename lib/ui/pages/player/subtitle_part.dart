@@ -17,6 +17,7 @@ extension _PlayerSubtitleExt on _PlayerPageState {
     _subtitleSeq++;
     _subtitlePreviewSeq++;
     _clearIncognitoSubtitleFiles();
+    _clearAssistSubtitleFiles();
     _subtitleTracks = const [];
     _activeSubtitle = null;
     _subtitleMode = 'auto';
@@ -317,6 +318,7 @@ extension _PlayerSubtitleExt on _PlayerPageState {
     bool restore = false,
   }) async {
     _subtitleSeq++;
+    _clearAssistSubtitleFiles();
     final current = _subtitleGuard(controller);
     final mode = choice['mode'] ?? 'online';
     final resource = _subtitleResource;
@@ -443,6 +445,7 @@ extension _PlayerSubtitleExt on _PlayerPageState {
     VideoPlayerController controller,
     Map<String, String> choice,
   ) {
+    _clearAssistSubtitleFiles();
     final track = EmbeddedSubtitle.select(_subtitleTracks, choice);
     final off = choice['mode'] == 'off';
     final external = _subtitleMode == 'online' || _subtitleMode == 'local';

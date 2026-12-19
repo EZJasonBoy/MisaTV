@@ -6,8 +6,13 @@
 // 只存在于内存/请求体，不写入日志、证据或本类型的 JSON 摘要。
 library;
 
+import 'dart:convert';
+
 /// 协议版本；请求与响应都必须携带，版本不一致直接拒绝。
-const String kTvAssistProtocolVersion = '1';
+///
+/// 2：新增直播/EPG/字幕/播放推送四类受限操作、双方核对码、订阅状态与
+/// 待确认操作/完成回执字段。旧网页（1）必须提示刷新，不得静默降级。
+const String kTvAssistProtocolVersion = '2';
 
 /// 配对入口有效期（扫码/手输后等待电视确认）。
 const Duration kTvAssistScanTtl = Duration(minutes: 2);
@@ -23,6 +28,21 @@ const int kTvAssistMaxSearchLength = 80;
 
 /// 订阅候选地址最大长度。
 const int kTvAssistMaxImportUrlLength = 2048;
+
+/// 直播源、EPG 地址最大长度。
+const int kTvAssistMaxLiveUrlLength = 2048;
+const int kTvAssistMaxEpgUrlLength = 2048;
+
+/// 播放推送地址与标题最大长度。
+const int kTvAssistMaxPlaybackUrlLength = 2048;
+const int kTvAssistMaxPushTitleLength = 120;
+
+/// 字幕文件最大字节数与文件名长度；只接受文本字幕白名单。
+const int kTvAssistMaxSubtitleBytes = 256 * 1024;
+const int kTvAssistMaxSubtitleNameLength = 128;
+
+/// 双方核对码长度（仅数字）。
+const int kTvAssistVerifyCodeLength = 6;
 
 /// 会话阶段。手机只允许在 [connected] 且 [TvAssistSessionState.canControl]
 /// 为真时执行遥控动作；[waitingConfirm] 阶段只能查看状态。
@@ -58,7 +78,11 @@ enum TvAssistAction {
   volumeUp('volumeUp'),
   volumeDown('volumeDown'),
   previousEpisode('previousEpisode'),
-  nextEpisode('nextEpisode');
+  nextEpisode('nextEpisode'),
+  submitLive('submitLive'),
+  submitEpg('submitEpg'),
+  submitSubtitle('submitSubtitle'),
+  pushPlayback('pushPlayback');
 
   const TvAssistAction(this.wire);
   final String wire;
@@ -133,6 +157,11 @@ class TvAssistSessionState {
     this.canControl = false,
     this.awaitingConfirm = false,
     this.message = '',
+    this.hasSubscription = false,
+    this.verifyCode = '',
+    this.pendingAction = '',
+    this.pendingRequestId = '',
+    this.pendingSinceMs = 0,
   });
 
   final TvAssistPhase phase;
@@ -155,6 +184,17 @@ class TvAssistSessionState {
   final bool awaitingConfirm;
   final String message;
 
+  /// 电视是否已有可用订阅；手机页据此高亮“发送订阅”或搜索。
+  final bool hasSubscription;
+
+  /// 本次申请的双方核对码（电视与申请手机必须一致）。
+  final String verifyCode;
+
+  /// 等待电视本机确认的操作与请求编号；空表示没有待确认项。
+  final String pendingAction;
+  final String pendingRequestId;
+  final int pendingSinceMs;
+
   bool get isActive =>
       phase == TvAssistPhase.waitingScan ||
       phase == TvAssistPhase.waitingConfirm ||
@@ -170,6 +210,10 @@ class TvAssistSessionState {
     'remainingMs': remainingMs,
     'canControl': canControl,
     'awaitingConfirm': awaitingConfirm,
+    'hasSubscription': hasSubscription,
+    if (verifyCode.isNotEmpty) 'verifyCode': verifyCode,
+    if (pendingAction.isNotEmpty) 'pendingAction': pendingAction,
+    if (pendingRequestId.isNotEmpty) 'pendingRequestId': pendingRequestId,
     if (message.isNotEmpty) 'message': message,
   };
 
@@ -181,6 +225,7 @@ class TvAssistSessionState {
     'pairingUrl': pairingUrl,
     'createdAtMs': createdAtMs,
     'expiresAtMs': expiresAtMs,
+    if (pendingSinceMs > 0) 'pendingSinceMs': pendingSinceMs,
   };
 
   static TvAssistSessionState fromJson(Object? raw) {
@@ -202,6 +247,11 @@ class TvAssistSessionState {
       canControl: map['canControl'] == true,
       awaitingConfirm: map['awaitingConfirm'] == true,
       message: (map['message'] ?? '').toString(),
+      hasSubscription: map['hasSubscription'] == true,
+      verifyCode: (map['verifyCode'] ?? '').toString(),
+      pendingAction: (map['pendingAction'] ?? '').toString(),
+      pendingRequestId: (map['pendingRequestId'] ?? '').toString(),
+      pendingSinceMs: (map['pendingSinceMs'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -321,6 +371,39 @@ class TvAssistRequest {
           return TvAssistRejectReason.invalidParams;
         }
         break;
+      case TvAssistAction.submitLive:
+        if (!_isHttpUrl(params['url'], kTvAssistMaxLiveUrlLength)) {
+          return TvAssistRejectReason.invalidParams;
+        }
+        break;
+      case TvAssistAction.submitEpg:
+        if (!_isHttpUrl(params['url'], kTvAssistMaxEpgUrlLength)) {
+          return TvAssistRejectReason.invalidParams;
+        }
+        break;
+      case TvAssistAction.submitSubtitle:
+        final name = (params['name'] ?? '').toString().trim();
+        final content = (params['content'] ?? '').toString();
+        if (name.isEmpty ||
+            name.length > kTvAssistMaxSubtitleNameLength ||
+            name.contains('/') ||
+            name.contains('\\') ||
+            !_isTextSubtitleName(name) ||
+            content.trim().isEmpty ||
+            utf8.encode(content).length > kTvAssistMaxSubtitleBytes) {
+          return TvAssistRejectReason.invalidParams;
+        }
+        break;
+      case TvAssistAction.pushPlayback:
+        final title = (params['title'] ?? '').toString().trim();
+        final position = params['positionMs'];
+        if (!_isHttpUrl(params['url'], kTvAssistMaxPlaybackUrlLength) ||
+            title.isEmpty ||
+            title.length > kTvAssistMaxPushTitleLength ||
+            (position != null && (position is! num || position < 0))) {
+          return TvAssistRejectReason.invalidParams;
+        }
+        break;
       case TvAssistAction.confirm:
       case TvAssistAction.back:
       case TvAssistAction.pause:
@@ -333,6 +416,34 @@ class TvAssistRequest {
     }
     return TvAssistRejectReason.none;
   }
+}
+
+bool _isHttpUrl(Object? raw, int maxLength) {
+  final text = (raw ?? '').toString().trim();
+  if (text.isEmpty || text.length > maxLength) return false;
+  final uri = Uri.tryParse(text);
+  return uri != null &&
+      uri.hasAuthority &&
+      (uri.scheme == 'http' || uri.scheme == 'https');
+}
+
+bool _isTextSubtitleName(String name) {
+  final lower = name.toLowerCase();
+  for (final ext in const ['.srt', '.ass', '.ssa', '.vtt']) {
+    if (lower.endsWith(ext)) return lower.length > ext.length;
+  }
+  return false;
+}
+
+/// 请求结果阶段：收到、等待本机确认、已应用、已拒绝、已过期/失效。
+abstract final class TvAssistResult {
+  static const String accepted = 'accepted';
+  static const String pending = 'pending';
+  static const String applied = 'applied';
+  static const String executed = 'executed';
+  static const String rejected = 'rejected';
+  static const String expired = 'expired';
+  static const String invalidated = 'invalidated';
 }
 
 /// 服务端统一响应。手机只按 requestId 对应结果，不缓存未执行按键。
@@ -361,6 +472,21 @@ class TvAssistResponse {
     ok: true,
     result: result,
     retryable: retryable,
+    message: message,
+    state: state,
+    payload: payload,
+  );
+
+  /// 已收到，但必须等电视本机确认；最终结果以本机处理为准。
+  factory TvAssistResponse.pending({
+    required String requestId,
+    String message = '',
+    TvAssistSessionState? state,
+    Map<String, dynamic> payload = const <String, dynamic>{},
+  }) => TvAssistResponse(
+    requestId: requestId,
+    ok: true,
+    result: TvAssistResult.pending,
     message: message,
     state: state,
     payload: payload,
@@ -415,6 +541,7 @@ class TvAssistPairRequest {
     required this.phoneLabel,
     required this.requestedAtMs,
     this.addressHint = '',
+    this.verifyCode = '',
     this.protocolVersion = kTvAssistProtocolVersion,
   });
 
@@ -422,6 +549,9 @@ class TvAssistPairRequest {
   final String requestId;
   final String sessionId;
   final String phoneLabel;
+
+  /// 手机与电视共同核对的数字码；与配对短码、令牌分开。
+  final String verifyCode;
 
   /// 脱敏来源（如 `192.168.1.*`），不保存完整地址。
   final String addressHint;
@@ -433,6 +563,7 @@ class TvAssistPairRequest {
     'sessionId': sessionId,
     'phoneLabel': phoneLabel,
     'addressHint': addressHint,
+    if (verifyCode.isNotEmpty) 'verifyCode': verifyCode,
     'requestedAtMs': requestedAtMs,
   };
 }
@@ -463,6 +594,110 @@ class TvAssistImportCandidate {
       url: url,
       note: (params['note'] ?? '').toString(),
       requestId: (params['requestId'] ?? '').toString(),
+    );
+  }
+}
+
+/// 直播源候选：只允许 http/https；电视先预览新增/替换/取消，再本机确认。
+class TvAssistLiveCandidate {
+  const TvAssistLiveCandidate({required this.url, this.name = ''});
+
+  final String url;
+  final String name;
+
+  String get displaySource {
+    final uri = Uri.tryParse(url);
+    return uri == null || uri.host.isEmpty ? '未识别的直播地址' : uri.host;
+  }
+
+  static TvAssistLiveCandidate? tryFromParams(Map<String, dynamic> params) {
+    final url = (params['url'] ?? '').toString().trim();
+    if (!_isHttpUrl(url, kTvAssistMaxLiveUrlLength)) return null;
+    return TvAssistLiveCandidate(
+      url: url,
+      name: (params['name'] ?? '').toString().trim(),
+    );
+  }
+}
+
+/// EPG 地址候选；只允许 http/https 的 XMLTV 地址。
+class TvAssistEpgCandidate {
+  const TvAssistEpgCandidate({required this.url, this.name = ''});
+
+  final String url;
+  final String name;
+
+  static TvAssistEpgCandidate? tryFromParams(Map<String, dynamic> params) {
+    final url = (params['url'] ?? '').toString().trim();
+    if (!_isHttpUrl(url, kTvAssistMaxEpgUrlLength)) return null;
+    return TvAssistEpgCandidate(
+      url: url,
+      name: (params['name'] ?? '').toString().trim(),
+    );
+  }
+}
+
+/// 字幕候选：文本内容只在内存中传给当前视频，不落盘、不回显路径。
+class TvAssistSubtitleCandidate {
+  const TvAssistSubtitleCandidate({
+    required this.name,
+    required this.content,
+    this.language = '',
+  });
+
+  final String name;
+  final String content;
+  final String language;
+
+  static TvAssistSubtitleCandidate? tryFromParams(Map<String, dynamic> params) {
+    final name = (params['name'] ?? '').toString().trim();
+    final content = (params['content'] ?? '').toString();
+    if (name.isEmpty ||
+        name.length > kTvAssistMaxSubtitleNameLength ||
+        name.contains('/') ||
+        name.contains('\\') ||
+        !_isTextSubtitleName(name) ||
+        content.trim().isEmpty ||
+        utf8.encode(content).length > kTvAssistMaxSubtitleBytes) {
+      return null;
+    }
+    return TvAssistSubtitleCandidate(
+      name: name,
+      content: content,
+      language: (params['language'] ?? '').toString().trim(),
+    );
+  }
+}
+
+/// 手机发起的播放推送；电视必须本机确认后才允许打断当前播放。
+class TvAssistPlaybackPush {
+  const TvAssistPlaybackPush({
+    required this.url,
+    required this.title,
+    this.episodeName = '',
+    this.positionMs = 0,
+  });
+
+  final String url;
+  final String title;
+  final String episodeName;
+  final int positionMs;
+
+  static TvAssistPlaybackPush? tryFromParams(Map<String, dynamic> params) {
+    final title = (params['title'] ?? '').toString().trim();
+    final url = (params['url'] ?? '').toString().trim();
+    final position = (params['positionMs'] as num?)?.toInt() ?? 0;
+    if (!_isHttpUrl(url, kTvAssistMaxPlaybackUrlLength) ||
+        title.isEmpty ||
+        title.length > kTvAssistMaxPushTitleLength ||
+        position < 0) {
+      return null;
+    }
+    return TvAssistPlaybackPush(
+      url: url,
+      title: title,
+      episodeName: (params['episodeName'] ?? '').toString().trim(),
+      positionMs: position,
     );
   }
 }

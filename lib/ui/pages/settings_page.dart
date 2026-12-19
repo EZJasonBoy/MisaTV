@@ -38,6 +38,7 @@ import '../../services/live/live_ua_policy.dart';
 import '../../services/jvm/jvm_runtime.dart';
 import '../../services/mpv_extension.dart';
 import '../../services/player/external_players.dart';
+import '../../services/player/audio_loudness_processor.dart';
 import '../../services/py_runtime_service.dart';
 import '../../services/relay/local_relay.dart';
 import '../../services/playback/cache_download_identity.dart';
@@ -1377,6 +1378,20 @@ class SettingsPageState extends State<SettingsPage> {
                           subtitle: const Text('退出播放器时保存进度，下次继续'),
                           contentPadding: EdgeInsets.zero,
                         ),
+                        if (AudioLoudnessProcessor.supported)
+                          SwitchListTile.adaptive(
+                            value: app.playerSettings.audioNormalize,
+                            onChanged: (v) => app.setPlayerSettings(
+                              app.playerSettings.copyWith(audioNormalize: v),
+                            ),
+                            title: const Text('音量标准化与峰值保护'),
+                            subtitle: Text(
+                              '仅内置播放器：统一到 '
+                              '${AudioLoudnessProcessor.targetLabel}，默认关闭；'
+                              '关闭后恢复原始输出，不改变用户音量/静音',
+                            ),
+                            contentPadding: EdgeInsets.zero,
+                          ),
                         SwitchListTile.adaptive(
                           value: app.playerSettings.miniWindowDragAnywhere,
                           onChanged: (v) => app.setPlayerSettings(

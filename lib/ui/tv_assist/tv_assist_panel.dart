@@ -17,6 +17,69 @@ import '../../models/tv_assist_contract.dart';
 
 typedef TvAssistQrBuilder = Widget Function(String payload);
 
+/// 电视端展示的一条手机申请；只含脱敏来源与影响范围，不含原始 URL/密钥。
+class TvAssistPendingOperation {
+  const TvAssistPendingOperation({
+    required this.requestId,
+    required this.action,
+    this.source = '',
+    this.impact = '',
+    this.detail = '',
+    this.verified = true,
+    this.receipt = '',
+    this.receiptFailed = false,
+  });
+
+  final String requestId;
+  final String action;
+  final String source;
+  final String impact;
+  final String detail;
+
+  /// 是否已通过核对码/协议校验；false 时只允许拒绝。
+  final bool verified;
+
+  /// 服务端回执摘要（例如“已接收”“已起播”“打开失败”）；空 = 还没回执。
+  final String receipt;
+
+  /// 回执是否表示失败；只影响配色，不改变是否可继续操作。
+  final bool receiptFailed;
+
+  String get label {
+    switch (action) {
+      case 'submitImport':
+        return '订阅导入';
+      case 'submitLive':
+        return '直播源';
+      case 'submitEpg':
+        return '节目单';
+      case 'submitSubtitle':
+        return '字幕';
+      case 'pushPlayback':
+        return '播放推送';
+      default:
+        return action.isEmpty ? '手机操作' : action;
+    }
+  }
+
+  String get defaultImpact {
+    switch (action) {
+      case 'submitImport':
+        return '预览后新增订阅；拒绝不会覆盖旧配置。';
+      case 'submitLive':
+        return '预览新增或替换直播源；拒绝保留旧配置。';
+      case 'submitEpg':
+        return '仅接收 XMLTV 节目单；拒绝保留旧节目单。';
+      case 'submitSubtitle':
+        return '只会应用到接收时确认的当前视频或剧集。';
+      case 'pushPlayback':
+        return '可能打断当前播放，必须本机确认。';
+      default:
+        return '需电视本机确认后才会生效。';
+    }
+  }
+}
+
 class TvAssistPanel extends StatefulWidget {
   const TvAssistPanel({
     super.key,
@@ -24,6 +87,7 @@ class TvAssistPanel extends StatefulWidget {
     this.pairing,
     this.qrPayload = '',
     this.pending = const [],
+    this.pendingOperations = const [],
     this.verifyCode = '',
     this.qrBuilder,
     required this.onRefresh,
@@ -31,6 +95,7 @@ class TvAssistPanel extends StatefulWidget {
     required this.onApprove,
     required this.onReject,
     required this.onEnd,
+    this.onCancelPending,
     this.onBack,
     this.nowMs,
     this.tv = true,
@@ -44,6 +109,9 @@ class TvAssistPanel extends StatefulWidget {
   final String qrPayload;
   final List<TvAssistPairRequest> pending;
 
+  /// 已连接后等待本机确认的四类内容操作。
+  final List<TvAssistPendingOperation> pendingOperations;
+
   /// 手机与电视共同核对的短数字；为空时不展示。
   final String verifyCode;
   final TvAssistQrBuilder? qrBuilder;
@@ -52,6 +120,7 @@ class TvAssistPanel extends StatefulWidget {
   final Future<void> Function(String requestId) onApprove;
   final Future<void> Function(String requestId) onReject;
   final Future<void> Function() onEnd;
+  final Future<void> Function(String requestId)? onCancelPending;
   final Future<void> Function()? onBack;
   final int Function()? nowMs;
   final bool tv;
@@ -80,6 +149,7 @@ class _TvAssistPanelState extends State<TvAssistPanel> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.state.phase != widget.state.phase ||
         oldWidget.pending.length != widget.pending.length ||
+        oldWidget.pendingOperations.length != widget.pendingOperations.length ||
         oldWidget.pairing?.sessionId != widget.pairing?.sessionId) {
       _scheduleFocus();
     }
@@ -126,7 +196,7 @@ class _TvAssistPanelState extends State<TvAssistPanel> {
       case TvAssistPhase.waitingConfirm:
         return widget.pending.isEmpty ? _cancelFocus : _rejectFocus;
       case TvAssistPhase.connected:
-        return _endFocus;
+        return widget.pendingOperations.isEmpty ? _endFocus : _rejectFocus;
       case TvAssistPhase.waitingScan:
         return _refreshFocus;
       case TvAssistPhase.off:
@@ -457,10 +527,13 @@ class _TvAssistPanelState extends State<TvAssistPanel> {
                     '来源 ${request.addressHint}',
                     style: theme.textTheme.labelSmall,
                   ),
-                if (widget.verifyCode.isNotEmpty) ...[
+                if ((request.verifyCode.isNotEmpty
+                        ? request.verifyCode
+                        : widget.verifyCode)
+                    .isNotEmpty) ...[
                   const SizedBox(height: 6),
                   Text(
-                    '手机核对码：${widget.verifyCode}',
+                    '手机核对码：${request.verifyCode.isNotEmpty ? request.verifyCode : widget.verifyCode}',
                     key: const Key('tv-assist-verify-code'),
                     style: theme.textTheme.titleSmall?.copyWith(
                       color: theme.colorScheme.primary,
@@ -537,11 +610,15 @@ class _TvAssistPanelState extends State<TvAssistPanel> {
       const SizedBox(height: 8),
       Text(
         '手机可以搜索、选片、方向、确认、返回、暂停/继续、音量和上下集。'
-        '导入仍需电视本机预览并确认。',
+        '导入、直播、节目单、字幕和播放推送仍需电视本机预览并确认。',
         style: theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.onSurface.withValues(alpha: 0.68),
         ),
       ),
+      if (widget.pendingOperations.isNotEmpty) ...[
+        const SizedBox(height: 14),
+        ..._buildPendingOperations(theme),
+      ],
       const SizedBox(height: 16),
       Wrap(
         spacing: 12,
@@ -564,6 +641,141 @@ class _TvAssistPanelState extends State<TvAssistPanel> {
         ],
       ),
     ];
+  }
+
+  List<Widget> _buildPendingOperations(ThemeData theme) {
+    final op = widget.pendingOperations.first;
+    final maskedSource = _maskSensitive(
+      op.source.isEmpty ? op.detail : op.source,
+    );
+    final detail = _maskSensitive(op.detail);
+    return [
+      Container(
+        key: Key('tv-assist-op-${op.requestId}'),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.tertiary.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: theme.colorScheme.tertiary.withValues(alpha: 0.45),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '手机申请：${op.label}',
+              key: const Key('tv-assist-op-title'),
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              op.impact.isEmpty ? op.defaultImpact : op.impact,
+              key: const Key('tv-assist-op-impact'),
+              style: theme.textTheme.bodySmall,
+            ),
+            if (maskedSource.isNotEmpty)
+              Text(
+                '脱敏来源：$maskedSource',
+                key: const Key('tv-assist-op-source'),
+                style: theme.textTheme.labelSmall,
+              ),
+            if (detail.isNotEmpty)
+              Text(
+                '内容：$detail',
+                key: const Key('tv-assist-op-detail'),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+                ),
+              ),
+            Text(
+              op.verified ? '核对码与协议校验通过。允许后才会提交；拒绝不会改变现有配置。' : '核对未通过，只能拒绝。',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: op.verified
+                    ? theme.colorScheme.onSurface.withValues(alpha: 0.7)
+                    : theme.colorScheme.error,
+              ),
+            ),
+            if (op.receipt.isNotEmpty)
+              Text(
+                '回执：${op.receipt}',
+                key: const Key('tv-assist-op-receipt'),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: op.receiptFailed
+                      ? theme.colorScheme.error
+                      : theme.colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              children: [
+                _primaryButton(
+                  key: Key('tv-assist-op-reject-${op.requestId}'),
+                  focusNode: _rejectFocus,
+                  label: '拒绝',
+                  icon: Icons.block_rounded,
+                  onPressed: () => widget.onReject(op.requestId),
+                  destructive: true,
+                ),
+                _secondaryButton(
+                  key: Key('tv-assist-op-allow-${op.requestId}'),
+                  focusNode: _allowFocus,
+                  label: op.verified ? '允许并应用' : '不可允许',
+                  onPressed: op.verified
+                      ? () => widget.onApprove(op.requestId)
+                      : () async {},
+                ),
+                _secondaryButton(
+                  key: Key('tv-assist-op-cancel-${op.requestId}'),
+                  focusNode: _cancelFocus,
+                  label: '取消申请',
+                  onPressed: () =>
+                      (widget.onCancelPending ?? widget.onReject)(op.requestId),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      if (widget.pendingOperations.length > 1)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            '还有 ${widget.pendingOperations.length - 1} 条申请，请先处理当前一条。',
+            style: theme.textTheme.labelSmall,
+          ),
+        ),
+      const SizedBox(height: 14),
+    ];
+  }
+
+  String _maskSensitive(String text) {
+    if (text.isEmpty) return '';
+    var value = text.replaceAllMapped(
+      RegExp(r'https?://[^\s]+', caseSensitive: false),
+      (match) => _maskUrl(match[0] ?? ''),
+    );
+    value = value.replaceAll(
+      RegExp(
+        r'[?&](token|key|secret|password|auth)=[^\s&]+',
+        caseSensitive: false,
+      ),
+      '…',
+    );
+    if (value.length > 180) value = '${value.substring(0, 180)}…';
+    return value;
+  }
+
+  String _maskUrl(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || uri.host.isEmpty) return '未识别地址';
+    final scheme = uri.scheme.isEmpty ? 'http' : uri.scheme;
+    return '$scheme://${uri.host}/…';
   }
 
   List<Widget> _buildClosed(ThemeData theme) => [

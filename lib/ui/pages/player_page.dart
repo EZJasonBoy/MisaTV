@@ -16,6 +16,8 @@ import 'package:video_player/video_player.dart';
 import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../services/player/local_media_open_path.dart';
+import '../../services/player/media_server_item_identity.dart';
+import '../../services/player/audio_loudness_processor.dart';
 import '../../services/player/episode_target.dart';
 import '../../services/playback/playback_in_use.dart';
 import '../../services/playback/tv_assist_action_router.dart';
@@ -36,6 +38,7 @@ import '../../core/logging/app_log.dart';
 import '../../core/logging/log_redact.dart';
 import '../../core/platform/sleep_inhibitor.dart';
 import '../../core/platform/window_service.dart';
+import '../../models/media_server.dart';
 import '../../models/player_fit.dart';
 import '../../models/site_config.dart';
 import '../../models/user_data.dart';
@@ -73,6 +76,8 @@ import '../../services/player/media_info_compat.dart';
 import '../../services/follow_center/follow_catalog.dart';
 import '../../services/player/player_assistant_prefs.dart';
 import '../../services/player/subtitle_offset_files.dart';
+import '../../services/media/media_server_service.dart';
+import '../../services/timeline_preview/media_server_timeline.dart';
 import 'player/timeline_preview_bridge.dart';
 import '../../services/player/frame_capture.dart';
 import '../../services/player/player_kernel_hooks.dart';
@@ -130,6 +135,15 @@ bool _looksLikeDashUrl(String url) {
       lower.contains('dash%2bxml');
 }
 
+/// 播放器对“手机推送”等外部会话的可观察状态；只表达真实播放器结果，
+/// 不能用路由返回“已打开页面”代替起播成功。
+enum PlayerPlaybackSignal { received, started, failed, cancelled }
+
+typedef PlayerPlaybackSignalCallback = void Function(
+  PlayerPlaybackSignal signal,
+  String message,
+);
+
 class PlayerSession {
   const PlayerSession({
     required this.detail,
@@ -142,6 +156,7 @@ class PlayerSession {
     this.ephemeral = false,
     this.loadFullDetail,
     this.onClosedProgress,
+    this.onPlaybackState,
     this.historyEpisodeIndex,
     this.viewerId,
     this.viewerSessionId,
@@ -180,6 +195,9 @@ class PlayerSession {
   ///
   /// 流转接收端用它把进度回传给推送方：接收端是 [ephemeral]，不写本机历史。
   final void Function(int positionMs, int durationMs)? onClosedProgress;
+
+  /// 手机推送等外部入口：真实起播/失败/取消回调；null = 不观察。
+  final PlayerPlaybackSignalCallback? onPlaybackState;
 
   /// 原线路下标，独立于快速起播单集列表中的下标。
   final int? historyEpisodeIndex;
@@ -229,7 +247,7 @@ class PlayerPage extends StatefulWidget {
 
 class _PlayerPageState extends State<PlayerPage>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver
-    implements TvAssistActionTarget {
+    implements TvAssistActionTarget, TvAssistMediaTarget {
   VideoPlayerController? _controller;
   late final AnimationController _fsAnim;
   late int _index = widget.session.episodeIndex;
@@ -305,6 +323,16 @@ class _PlayerPageState extends State<PlayerPage>
   /// 无痕会话写出的临时字幕副本：切轨/切集/退出时删除，不留在应用支持目录。
   final Set<String> _incognitoSubtitleFiles = <String>{};
 
+  /// 手机协助提交的临时字幕副本：只服务当前视频，切轨/切集/退出即删除。
+  final Set<String> _assistSubtitleFiles = <String>{};
+
+  /// 上一次下发给内核的“音量标准化”开关值。
+  bool _lastAudioNormalize = false;
+  bool _assistSettingsBound = false;
+
+  /// 媒体服务器当前集无法确定条目身份：不写进度/已看，避免串到别的条目。
+  bool _mediaItemIdentityAmbiguous = false;
+
   void _trackIncognitoSubtitle(String path) {
     if (!_ephemeral) return;
     _incognitoSubtitleFiles.add(path);
@@ -327,6 +355,25 @@ class _PlayerPageState extends State<PlayerPage>
   void _clearIncognitoSubtitleFiles() {
     _pruneIncognitoSubtitleFiles();
     _incognitoSubtitleFiles.clear();
+  }
+
+  /// 手机字幕临时文件只保留最新一份；切轨、切集、退出都回收。
+  void _pruneAssistSubtitleFiles({String? keep}) {
+    final stale = _assistSubtitleFiles
+        .where((path) => path != keep)
+        .toList(growable: false);
+    for (final path in stale) {
+      _assistSubtitleFiles.remove(path);
+      try {
+        final file = File(path);
+        if (file.existsSync()) file.deleteSync();
+      } catch (_) {}
+    }
+  }
+
+  void _clearAssistSubtitleFiles() {
+    _pruneAssistSubtitleFiles();
+    _assistSubtitleFiles.clear();
   }
 
   bool _capturingFrame = false;
@@ -374,6 +421,12 @@ class _PlayerPageState extends State<PlayerPage>
   String _timelineSourceSession = '';
   String? _timelineSourceLocalPath = '';
   bool _timelineSourceLowMemory = false;
+
+  /// 媒体服务器时间轴（章节/Trickplay/片头片尾）；随集切换释放。
+  MediaServerTimelinePlan? _mediaTimelinePlan;
+  String _mediaTimelineKey = '';
+  int _mediaTimelineSeq = 0;
+  TimelineCancelToken? _mediaTimelineCancel;
 
   bool get _timelineLowMemory =>
       _tvSemantics || TimelinePreviewHooks.forceLowMemory;
@@ -436,6 +489,12 @@ class _PlayerPageState extends State<PlayerPage>
         add(m.at.inMilliseconds, TimelineMarkKind.chapter);
       }
     }
+    // 媒体服务器章节：服务端数据优先于测试替身，只在当前条目内展示。
+    for (final m in _mediaTimelinePlan?.marks ?? const <TimelineMark>[]) {
+      if (m.kind == TimelineMarkKind.chapter) {
+        add(m.at.inMilliseconds, TimelineMarkKind.chapter);
+      }
+    }
     return marks;
   }
 
@@ -462,14 +521,184 @@ class _PlayerPageState extends State<PlayerPage>
     if (keep && same) return;
     _disposeTimelinePreviewSource();
     if (!keep) return;
-    _timelineSource = TimelinePreviewHooks.createSourceFor(
-      sessionKey: sessionKey,
-      duration: duration,
-      localVideoPath: localVideoPath,
-    );
+    final plan = _mediaTimelinePlan;
+    final serverSource =
+        plan != null && plan.source != null && _mediaTimelineKey == sessionKey
+        ? plan.source
+        : null;
+    _timelineSource =
+        serverSource ??
+        TimelinePreviewHooks.createSourceFor(
+          sessionKey: sessionKey,
+          duration: duration,
+          localVideoPath: localVideoPath,
+        );
     _timelineSourceSession = sessionKey;
     _timelineSourceLocalPath = localVideoPath;
     _timelineSourceLowMemory = lowMemory;
+  }
+
+  /// 释放服务器时间轴；旧异步结果由 [_mediaTimelineSeq] 作废。
+  void _disposeMediaTimeline() {
+    _mediaTimelineSeq++;
+    _mediaTimelineCancel?.cancel();
+    _mediaTimelineCancel = null;
+    final plan = _mediaTimelinePlan;
+    _mediaTimelinePlan = null;
+    _mediaTimelineKey = '';
+    if (plan != null) {
+      if (identical(_timelineSource, plan.source)) {
+        _timelineSource = null;
+        _timelineSourceSession = '';
+        _timelineSourceLocalPath = '';
+      }
+      plan.dispose();
+    }
+  }
+
+  /// 媒体服务器播放：取章节/Trickplay/片头片尾，构建可降级的时间轴计划。
+  void _loadMediaServerTimeline(int index) {
+    final sourceKey = _detail.sourceKey;
+    if (!sourceKey.startsWith('media:')) {
+      _disposeMediaTimeline();
+      return;
+    }
+    final serverId = sourceKey.substring('media:'.length);
+    MediaServer? server;
+    for (final entry in _app.mediaServers.servers) {
+      if (entry.id == serverId) {
+        server = entry;
+        break;
+      }
+    }
+    if (server == null || index < 0 || index >= _episodes.length) {
+      _disposeMediaTimeline();
+      return;
+    }
+    final itemId = mediaServerItemIdFromUrl(_episodes[index].url);
+    if (itemId.isEmpty) {
+      _disposeMediaTimeline();
+      return;
+    }
+    final seq = ++_mediaTimelineSeq;
+    final openSeq = _openSeq;
+    final cancel = TimelineCancelToken();
+    _mediaTimelineCancel?.cancel();
+    _mediaTimelineCancel = cancel;
+    // 目标集的名称/条目身份必须在发起请求前确定：_index 此时仍是旧集，
+    // 不能用 _episodeName，否则旧集迟到的计划会挂到新集键上。
+    final targetName = _episodeKey(index);
+    final key =
+        '${widget.session.viewerSessionId ?? ''}|${_sessionViewerId.value}|'
+        '${_detail.sourceKey}|${_detail.id}|$_flag|$index|'
+        '$targetName|${_episodeVersionId ?? 'unknown'}|$openSeq|$itemId';
+    _mediaTimelineKey = '';
+    _mediaTimelinePlan = null;
+    unawaited(() async {
+      final data = await _app.mediaServers.fetchTimeline(
+        server!,
+        itemId,
+        cancel: cancel,
+      );
+      if (!mounted ||
+          cancel.cancelled ||
+          seq != _mediaTimelineSeq ||
+          openSeq != _openSeq) {
+        return;
+      }
+      final trickplay = data.trickplay;
+      final serverRef = server!;
+      final mediaApi = _app.mediaServers;
+      final imageHeaders = mediaApi.imageHeaders(serverRef);
+      final plan = buildMediaServerTimelinePlan(
+        data: data,
+        localVideoPath: _localVideoPathForTimelinePreview(),
+        maxWidth: 1280,
+        maxHeight: 720,
+        loadSheet: trickplay == null
+            ? null
+            : (sheetIndex, sheetCancel) async {
+                if (sheetCancel.cancelled || cancel.cancelled) return null;
+                final url = mediaApi.trickplaySheetUrl(
+                  serverRef,
+                  itemId,
+                  width: trickplay.tileWidth,
+                  index: sheetIndex,
+                );
+                if (url.isEmpty) return null;
+                final client = HttpClient();
+                try {
+                  final request = await client
+                      .getUrl(Uri.parse(url))
+                      .timeout(MediaServerService.timelineImageTimeout);
+                  imageHeaders.forEach(request.headers.set);
+                  final response = await request.close().timeout(
+                    MediaServerService.timelineImageTimeout,
+                  );
+                  if (response.statusCode != 200) return null;
+                  if (response.contentLength >
+                      MediaServerService.maxTimelineImageBytes) {
+                    return null;
+                  }
+                  final bytes = <int>[];
+                  await for (final chunk in response.timeout(
+                    MediaServerService.timelineImageTimeout,
+                  )) {
+                    bytes.addAll(chunk);
+                    if (bytes.length >
+                        MediaServerService.maxTimelineImageBytes) {
+                      return null;
+                    }
+                    if (sheetCancel.cancelled || cancel.cancelled) return null;
+                  }
+                  return Uint8List.fromList(bytes);
+                } catch (_) {
+                  return null;
+                } finally {
+                  client.close(force: true);
+                }
+              },
+      );
+      if (!mounted ||
+          cancel.cancelled ||
+          seq != _mediaTimelineSeq ||
+          openSeq != _openSeq ||
+          !plan.matchesItem(itemId)) {
+        plan.dispose();
+        return;
+      }
+      _mediaTimelinePlan = plan;
+      _mediaTimelineKey = key;
+      // 本集先前可能已用本地/占位来源显示时间轴；服务端计划到达后允许
+      // 用本集缩略图来源替换占位来源，但旧来源只释放一次。
+      if (_timelineSourceSession == key &&
+          plan.source != null &&
+          !identical(_timelineSource, plan.source)) {
+        final old = _timelineSource;
+        _timelineSource = plan.source;
+        _timelineSourceSession = key;
+        old?.dispose();
+      }
+      // 服务端可靠片头/片尾只补充本地未设置的情况；不自动 seek。
+      MediaServerSkipSegment? intro;
+      MediaServerSkipSegment? outro;
+      for (final segment in plan.skips) {
+        if (!segment.reliable) continue;
+        if (segment.kind == MediaServerSkipKind.intro) {
+          intro ??= segment;
+        } else {
+          outro ??= segment;
+        }
+      }
+      setState(() {
+        if (_skipIntro <= 0 && intro != null) {
+          _skipIntro = (intro.endMs / 1000).round();
+        }
+        if (_skipOutro <= 0 && outro != null && plan.durationMs > 0) {
+          _skipOutro = ((plan.durationMs - outro.startMs) / 1000).round();
+        }
+      });
+    }());
   }
 
   /// 进度条右键单击 / 双击判定：双击清除记录，单击取点。
@@ -809,6 +1038,32 @@ class _PlayerPageState extends State<PlayerPage>
   int _requestedStartMs = 0;
   bool _firstStablePositionLogged = false;
   bool _captureSmokeDone = false;
+  bool _playbackSignalStarted = false;
+  bool _playbackSignalFailed = false;
+
+  void _emitPlaybackSignal(PlayerPlaybackSignal signal, [String message = '']) {
+    if (signal == PlayerPlaybackSignal.started) {
+      _playbackSignalStarted = true;
+      // 手机推送：真实首帧后把 accepted/opening 推进到 applied/started。
+      TvAssistActionRouter.reportPushStarted();
+    } else if (signal == PlayerPlaybackSignal.failed) {
+      if (_playbackSignalStarted) return;
+      _playbackSignalFailed = true;
+      TvAssistActionRouter.reportPushFailed(
+        code: 'playerFailed',
+        message: message,
+      );
+    } else if (signal == PlayerPlaybackSignal.cancelled) {
+      if (_playbackSignalStarted || _playbackSignalFailed) return;
+      TvAssistActionRouter.reportPushFailed(
+        code: 'cancelled',
+        message: message,
+      );
+    }
+    final callback = widget.session.onPlaybackState;
+    if (callback == null) return;
+    callback(signal, message);
+  }
 
   /// 打开播放器时绑定的订阅：本页面内作品键、进度与书签都跟这一订阅归属，
   /// 主窗口中途切换订阅也不会把记录写到另一套作品键下。
@@ -936,6 +1191,7 @@ class _PlayerPageState extends State<PlayerPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     TvAssistActionRouter.register(this);
+    TvAssistActionRouter.registerMedia(this);
     _nextCountdown.onElapsed = _onNextCountdownElapsed;
     _nextCountdown.onTick = () {
       if (mounted) setState(() {});
@@ -1158,6 +1414,11 @@ class _PlayerPageState extends State<PlayerPage>
     }
     _opened = true;
     _app = AppScope.of(context);
+    if (!_assistSettingsBound) {
+      _assistSettingsBound = true;
+      _lastAudioNormalize = _app.playerSettings.audioNormalize;
+      _app.addListener(_onAssistSettingsChanged);
+    }
     _sessionViewerId = widget.session.viewerId ?? _app.activeViewerId;
     _sessionProfileId = _app.activeProfileId ?? '';
     unawaited(_loadDownloadSettings());
@@ -1426,6 +1687,10 @@ class _PlayerPageState extends State<PlayerPage>
         '首个稳定回报 position=${value.position.inMilliseconds}ms '
             'requested=${_requestedStartMs}ms '
             'delta=${value.position.inMilliseconds - _requestedStartMs}ms',
+      );
+      _emitPlaybackSignal(
+        PlayerPlaybackSignal.started,
+        'position=${value.position.inMilliseconds}ms',
       );
     }
     if (const bool.fromEnvironment('MISA_CAPTURE_SMOKE') &&
@@ -1877,6 +2142,9 @@ class _PlayerPageState extends State<PlayerPage>
     // 媒体服务器切集：历史键必须跟着实际播放条目的 itemId 走，
     // 否则本集进度会记到最初选中的那一集上。
     _syncMediaServerItemId(index);
+    // 媒体服务器条目：换条目先释放旧时间轴，再异步取章节/Trickplay。
+    _disposeMediaTimeline();
+    _loadMediaServerTimeline(index);
     final resource = '${_detail.sourceKey}|${_detail.id}';
     final episodeKey = _episodeKey(index);
     final skip = _ephemeral ? null : app.skipFor(resource, episodeKey);
@@ -2057,6 +2325,8 @@ class _PlayerPageState extends State<PlayerPage>
       );
       // 缓冲参数要在起播前设好：fvp 的 bufferRange 只影响后续拉流。
       _applyBufferRange(controller);
+      // 音量标准化只作用于 libmdk 真实输出链；关闭时写空图恢复原输出。
+      _applyAudioNormalize(controller);
       final live = _detectLive(controller);
       _live = live;
       // 02C：自动选源的实际画质校验；低于用户画质偏好时不做静默降级，
@@ -2454,6 +2724,10 @@ class _PlayerPageState extends State<PlayerPage>
           : '播放器打开失败：$e';
       // 走到这里可能已经过若干 async 分支，同样要防止在已销毁的 State 上 setState。
       if (seq != _openSeq || !mounted) return false;
+      // 自动重试/换线期间不回报失败，只在最终一次失败时通知外部。
+      if (!autoAttempt) {
+        _emitPlaybackSignal(PlayerPlaybackSignal.failed, message);
+      }
       setState(() {
         _resolving = false;
         _buffering = false;
@@ -3564,14 +3838,20 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 完播清理走 B 的成员级设置（默认关闭）；只清理同成员、同作品、同集。
   /// 从当前播放地址 `/Videos/<itemId>/stream` 取实际条目 id 并更新详情。
+  ///
+  /// 地址缺失标识、被代理改写或使用非标准路径时标记身份不明：保留当前
+  /// detail.id 但停止写回，绝不把本集进度记到上一集。
   void _syncMediaServerItemId(int index) {
-    if (!_detail.sourceKey.startsWith('media:')) return;
-    if (index < 0 || index >= _episodes.length) return;
-    final uri = Uri.tryParse(_episodes[index].url);
-    final segments = uri?.pathSegments ?? const <String>[];
-    final at = segments.indexOf('Videos');
-    if (at < 0 || at + 1 >= segments.length) return;
-    final itemId = segments[at + 1].trim();
+    if (!_detail.sourceKey.startsWith('media:')) {
+      _mediaItemIdentityAmbiguous = false;
+      return;
+    }
+    if (index < 0 || index >= _episodes.length) {
+      _mediaItemIdentityAmbiguous = true;
+      return;
+    }
+    final itemId = mediaServerItemIdFromUrl(_episodes[index].url);
+    _mediaItemIdentityAmbiguous = itemId.isEmpty;
     if (itemId.isEmpty || itemId == _detail.id) return;
     _detail = _detail.copyWith(id: itemId);
   }
@@ -3886,6 +4166,8 @@ class _PlayerPageState extends State<PlayerPage>
 
   Future<void> _saveProgress() async {
     if (_live || _ephemeral) return;
+    // 媒体服务器条目身份不明：宁可不写，也不能把本集进度记到上一集。
+    if (_mediaItemIdentityAmbiguous) return;
     PlaybackInUseRegistry.touch();
     final app = _app;
     if (!app.playerSettings.rememberProgress) return;
@@ -4067,6 +4349,7 @@ class _PlayerPageState extends State<PlayerPage>
       return;
     }
     if (generation != _holdGeneration || !_holdingRate) return;
+    AppLog.i('player', '长按加速 ${_rateBeforeHold ?? _rate}× → $boost×');
     _showHoldRateChip();
   }
 
@@ -4100,6 +4383,7 @@ class _PlayerPageState extends State<PlayerPage>
       });
     }
     await _controller?.setPlaybackSpeed(back);
+    AppLog.i('player', '长按松开恢复 $back×');
   }
 
   /// 切集/换线/退出前终止长按：旧回调不得改变新视频速度。
@@ -4112,6 +4396,7 @@ class _PlayerPageState extends State<PlayerPage>
     _holdAppliedRate = null;
     _rateBeforeHold = null;
     if (mounted) setState(() => _holdRateChipVisible = false);
+    AppLog.i('player', '长按被取消，恢复普通倍速');
   }
 
   @override
@@ -4124,6 +4409,85 @@ class _PlayerPageState extends State<PlayerPage>
     TvAssistAction.nextEpisode => true,
     _ => false,
   };
+
+  // ---------------------------------------------------------------------------
+  // TvAssistMediaTarget：手机字幕只进入接收时确认的当前视频/剧集
+  // ---------------------------------------------------------------------------
+
+  @override
+  String get assistMediaContextId =>
+      '$_openSeq|${_detail.sourceKey}|${_detail.id}|$_index';
+
+  @override
+  String get assistMediaLabel {
+    final episode = _episodeName.trim();
+    return episode.isEmpty ? _detail.name : '${_detail.name} · $episode';
+  }
+
+  @override
+  bool get assistCanAcceptSubtitle {
+    if (kIsWeb || _live || !_mdkEnabled) return false;
+    if (_isAndroid && !_app.playerSettings.useFfmpeg) return false;
+    final controller = _controller;
+    return mounted && controller != null && controller.value.isInitialized;
+  }
+
+  @override
+  Future<TvAssistActionOutcome> assistApplySubtitle({
+    required String name,
+    required String content,
+  }) async {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized || _live) {
+      return TvAssistActionOutcome.reject(
+        reason: TvAssistRejectReason.targetUnavailable,
+        message: '当前没有可接收字幕的视频',
+      );
+    }
+    if (!assistCanAcceptSubtitle) {
+      return TvAssistActionOutcome.reject(
+        reason: TvAssistRejectReason.unsupported,
+        message: '当前播放内核不支持外挂字幕',
+      );
+    }
+    try {
+      final path = await SubtitleOffsetFiles.writeEphemeral(
+        text: content,
+        offsetMs: 0,
+        originalName: name,
+        seq: ++_subtitleShiftSeq,
+      );
+      if (!mounted || !identical(controller, _controller)) {
+        try {
+          File(path).deleteSync();
+        } catch (_) {}
+        return TvAssistActionOutcome.reject(
+          reason: TvAssistRejectReason.targetUnavailable,
+          message: '播放已切换，字幕未应用',
+        );
+      }
+      _assistSubtitleFiles.add(path);
+      _pruneAssistSubtitleFiles(keep: path);
+      PlayerKernelHooks.setExternalSubtitle(controller, path);
+      PlayerKernelHooks.setSubtitleTracks(controller, const [0]);
+      _setState(() {
+        _subtitleSourceText = content;
+        _subtitleSourcePath = path;
+        _subtitleSourceName = name;
+        _subtitleOffsetAvailable = true;
+        _subtitleOffsetMs = 0;
+        _subtitleMode = 'local';
+        _activeSubtitle = null;
+        _subtitleStatus = name;
+      });
+      return TvAssistActionOutcome.done(message: '已在当前视频显示字幕：$name');
+    } catch (error) {
+      return TvAssistActionOutcome.reject(
+        reason: TvAssistRejectReason.internal,
+        message: '字幕应用失败：$error',
+      );
+    }
+  }
 
   @override
   Future<TvAssistActionOutcome> handle(TvAssistActionCommand command) async {
@@ -4921,6 +5285,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   void dispose() {
+    _emitPlaybackSignal(PlayerPlaybackSignal.cancelled, '播放器在起播前关闭');
     WidgetsBinding.instance.removeObserver(this);
     TvAssistActionRouter.unregister(this);
     _app.removeListener(_onAppPermissionChanged);
@@ -4935,6 +5300,19 @@ class _PlayerPageState extends State<PlayerPage>
     _prefetchTriggered = false;
     PlaybackInUseRegistry.remove(_inUsePath);
     _inUsePath = '';
+    // MISA-06-02 B2：播放退出释放占用后，按当前成员复核重启前遗留的
+    // 完播清理登记；无法确认的文件保留。
+    unawaited(() async {
+      try {
+        await _app.videoDownloads.resumePendingWatchedCleanupsOnRestart(
+          memberId: _sessionViewerId.value,
+          isChild: _app.activeViewerMember?.kind == ViewerKind.child,
+          actingMemberId: _app.activeViewerId.value,
+        );
+      } catch (error) {
+        AppLog.w('download', '播放退出后复核完播清理失败：$error');
+      }
+    }());
     _clearIncognitoSubtitleFiles();
     _episodeSheetRevision.dispose();
     // 离开播放器：清掉「正在播放」标志，流转进来时就不会再弹打断确认。
@@ -4949,6 +5327,10 @@ class _PlayerPageState extends State<PlayerPage>
       );
     }
     BossKeyService.instance.unbindPlayer(this);
+    TvAssistActionRouter.unregister(this);
+    TvAssistActionRouter.unregisterMedia(this);
+    _app.removeListener(_onAssistSettingsChanged);
+    _clearAssistSubtitleFiles();
     // 一起看：只解绑监听，**不散场**。
     //
     // 房间的生命周期归「功能 → 一起看」管：房主关掉播放器只是暂时没在播，
@@ -4977,6 +5359,7 @@ class _PlayerPageState extends State<PlayerPage>
     _progressFocus.dispose();
     _sliderFocus.dispose();
     _disposeTimelinePreviewSource();
+    _disposeMediaTimeline();
     for (final node in _chromeActionFocus.values) {
       node.dispose();
     }
@@ -5726,6 +6109,56 @@ class _PlayerPageState extends State<PlayerPage>
     } catch (_) {
       // 内核未接管时扩展会抛 StateError，退化为内核默认缓冲
     }
+  }
+
+  /// 音量标准化：只在支持音频滤镜图的内核下发，开关变化立即作用于当前集。
+  void _applyAudioNormalize(VideoPlayerController controller) {
+    if (!_mdkEnabled || !AudioLoudnessProcessor.supported) return;
+    final enabled = _app.playerSettings.audioNormalize;
+    final ok = AudioLoudnessProcessor.apply(controller, enabled: enabled);
+    AppLog.i(
+      'player',
+      '音量标准化${enabled ? '启用' : '关闭'}${ok ? '' : '（内核未接受）'} '
+          'graph=${enabled ? AudioLoudnessProcessor.filterGraph : 'off'}',
+    );
+    if (enabled && !ok) {
+      _toast('当前内核未接受音量标准化，输出保持原样');
+    }
+  }
+
+  void _onAssistSettingsChanged() {
+    if (!mounted) return;
+    final value = _app.playerSettings.audioNormalize;
+    if (value == _lastAudioNormalize) return;
+    _lastAudioNormalize = value;
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    if (!AudioLoudnessProcessor.supported) return;
+    final ok = AudioLoudnessProcessor.apply(controller, enabled: value);
+    AppLog.i(
+      'player',
+      '音量标准化${value ? '启用' : '关闭'}（设置变更）${ok ? '' : '（内核未接受）'} '
+          'graph=${value ? AudioLoudnessProcessor.filterGraph : 'off'}',
+    );
+    if (!ok) {
+      if (value) {
+        _lastAudioNormalize = false;
+        unawaited(
+          _app.setPlayerSettings(
+            _app.playerSettings.copyWith(audioNormalize: false),
+          ),
+        );
+        _toast('当前内核未接受音量标准化，已保持关闭');
+      } else {
+        _toast('关闭音量标准化失败，输出保持原样');
+      }
+      return;
+    }
+    _toast(
+      value
+          ? '音量标准化已下发：${AudioLoudnessProcessor.targetLabel}'
+          : '音量标准化已关闭，输出恢复原音量',
+    );
   }
 
   /// 读 fvp 的 MediaInfo：分辨率、帧率、编码、容器与实时码率（当作网速）。

@@ -444,6 +444,12 @@ class _VideoDownloadsPageState extends State<VideoDownloadsPage> {
       return;
     }
     final now = DateTime.now().millisecondsSinceEpoch;
+    // 按成员、作品、集数与版本找回保存的续播位置（只读；身份不完整时从头，
+    // 不借用其他作品/集的进度）。播放入口仍会按自身规则复核。
+    final start = manager.resolveOfflinePlaybackStart(
+      record,
+      memberId: _memberId,
+    );
     final request = OfflinePlaybackRequest(
       requestId: 'offline-${record.id}-$now',
       memberId: _memberId,
@@ -454,8 +460,8 @@ class _VideoDownloadsPageState extends State<VideoDownloadsPage> {
       episodeToken: record.episodeToken,
       versionId: record.versionId,
       resourceRef: record.id,
-      startPositionMs: 0,
-      resumeMode: 'resume',
+      startPositionMs: start.startPositionMs,
+      resumeMode: start.resumeMode,
       allowRecord: true,
       allowReport: true,
       launchedAtMs: now,

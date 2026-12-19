@@ -33,6 +33,7 @@ extension _AssistantPart on _PlayerPageState {
 
   Future<void> _recordEpisodeWatched() async {
     if (_ephemeral || _live || _duration.inMilliseconds <= 0) return;
+    if (_mediaItemIdentityAmbiguous) return;
     // 完成事件来自可信内核回调：开始时固定成员、身份与时长再落盘。
     final id = _currentEpisodeWatchIdentity();
     final viewerId = _sessionViewerId;

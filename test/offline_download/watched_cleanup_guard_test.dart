@@ -559,7 +559,7 @@ void main() {
     expect(fx.manager.byId('ep17'), isNotNull);
   });
 
-  test('重启后不自动执行旧待复核：记录与文件保持，重新完播/重试才清理', () async {
+  test('重启后不自动删除旧待复核：登记持久化保留，文件不变，显式复核才清理', () async {
     final fx = await _fx((files, dir) {
       return [
         _rec(
@@ -586,7 +586,7 @@ void main() {
     expect(held.heldCount, 1);
     final digestBefore = fx.files['file_0.mp4']!.readAsBytesSync();
 
-    // 模拟进程重启：新管理器从同一存储加载，待复核登记不持久化、不自动删。
+    // 模拟进程重启：新管理器从同一存储加载持久化登记，不自动删文件。
     final restarted = VideoDownloadManager(
       fx.store,
       settingsStore: fx.settingsStore,
@@ -595,22 +595,20 @@ void main() {
       allowsDownloadOperationProvider: (_) => true,
     )..loadIfNeeded();
     addTearDown(restarted.dispose);
-    await Future<void>.delayed(const Duration(milliseconds: 30));
-    expect(restarted.pendingWatchedCleanups(), isEmpty);
+    await restarted.ensureWatchedCleanupsLoaded();
+    expect(restarted.pendingWatchedCleanups(), hasLength(1));
     expect(restarted.byId('ep17'), isNotNull);
     expect(fx.files['file_0.mp4']!.existsSync(), isTrue);
     expect(fx.files['file_0.mp4']!.readAsBytesSync(), digestBefore);
 
-    // 重启后重新完播（文件已释放）：按当前状态清理一份。
-    final reClean = await restarted.cleanWatchedForMember(
+    // 重启后显式恢复复核（文件已释放）：按当前状态清理一份。
+    final reClean = await restarted.resumePendingWatchedCleanupsOnRestart(
       memberId: 'jia',
-      workId: 'sourceA|vod1',
-      episodeToken: 'S-E17',
-      versionId: 'v1',
       actingMemberId: 'jia',
     );
     expect(reClean.deletedFiles, 1);
     expect(reClean.reclaimedBytes, digestBefore.length);
+    expect(restarted.pendingWatchedCleanups(), isEmpty);
     expect(fx.files['file_0.mp4']!.existsSync(), isFalse);
     expect(restarted.byId('ep17'), isNull);
   });

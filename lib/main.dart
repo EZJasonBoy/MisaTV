@@ -17,6 +17,7 @@ import 'core/platform/portable_app_data.dart';
 import 'core/platform/window_service.dart';
 import 'player_window.dart';
 import 'models/site_config.dart';
+import 'models/viewer_identity.dart';
 import 'models/vod.dart';
 import 'services/boss_key/boss_key_service.dart';
 import 'services/cms_source.dart';
@@ -40,6 +41,7 @@ import 'services/relay/proxy_rules.dart';
 import 'services/search_service.dart';
 import 'services/source_service.dart';
 import 'services/support_dir_migration.dart';
+import 'services/tv_assist_host/tv_assist_session_host.dart';
 import 'services/torrent/torrent_play.dart';
 import 'state/app_state.dart';
 import 'services/subtitle/subtitle_package_store.dart';
@@ -192,6 +194,20 @@ Future<void> _bootstrap(
   installOfflineDownloadHooks();
   bindOfflineDownloadApp(state);
   state.videoDownloads.sourceRefresh = OfflineDownloadHooks.sourceRefresh;
+  // MISA-06-02 B2：启动时只加载完播延迟清理登记（不删除），再按当前成员
+  // 显式复核一次；无法确认占用/归属的文件保持原样。
+  unawaited(() async {
+    try {
+      await state.videoDownloads.ensureWatchedCleanupsLoaded();
+      await state.videoDownloads.resumePendingWatchedCleanupsOnRestart(
+        memberId: state.activeViewerId.value,
+        isChild: state.activeViewerMember?.kind == ViewerKind.child,
+        actingMemberId: state.activeViewerId.value,
+      );
+    } catch (error) {
+      AppLog.w('download', '完播延迟清理恢复失败（不影响启动）：$error');
+    }
+  }());
   // 沉浸界面点海报时跳哪个详情页：全功能版用完整的 DetailPage，
   // TV 版让入口传入 installTvDetailOpener（见 ui/detail_tv.dart）。
   //
@@ -339,10 +355,16 @@ Future<void> _bootstrap(
       try {
         state.xunleiCloudService.dispose();
       } catch (_) {}
+      try {
+        await TvAssistSessionHost.instance.shutdown();
+      } catch (_) {}
       await step('relay', LocalRelay.instance.stop);
     };
   } else {
-    appShutdown = sourceService.shutdown;
+    appShutdown = () async {
+      await sourceService.shutdown();
+      await TvAssistSessionHost.instance.shutdown();
+    };
   }
 
   // 子窗口关闭后把历史/设置同步回主窗口（两个引擎不共享内存对象）。

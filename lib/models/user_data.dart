@@ -449,6 +449,7 @@ class PlayerSettings {
     this.useFfmpeg = true,
     this.miniWindowDragAnywhere = false,
     this.driveGuestLinks = false,
+    this.audioNormalize = false,
   });
   final double speed;
   final bool autoPlayNext;
@@ -534,6 +535,13 @@ class PlayerSettings {
   /// 只读分享、不转存）。游客直链限速更狠且随时可能失效，所以默认关闭。
   final bool driveGuestLinks;
 
+  /// 音量标准化与峰值保护（默认关）。
+  ///
+  /// 只在真正支持音频滤镜的内核生效：Windows 桌面 fvp/libmdk 通过
+  /// `audio.avfilter`（loudnorm + alimiter）处理；不支持的平台不显示开关。
+  /// 处理的是播放输出，不改写文件，也不改用户音量/静音值。
+  final bool audioNormalize;
+
   String get defaultCustomPlayerPathValue =>
       defaultCustomPlayerPath(defaultPlayer);
 
@@ -576,6 +584,7 @@ class PlayerSettings {
     bool? autoLandscape,
     bool? useFfmpeg,
     bool? driveGuestLinks,
+    bool? audioNormalize,
   }) => PlayerSettings(
     speed: speed ?? this.speed,
     autoLandscape: autoLandscape ?? this.autoLandscape,
@@ -618,6 +627,7 @@ class PlayerSettings {
     tmdbReadToken: tmdbReadToken ?? this.tmdbReadToken,
     bossKey: normalizeBossKey(bossKey ?? this.bossKey),
     driveGuestLinks: driveGuestLinks ?? this.driveGuestLinks,
+    audioNormalize: audioNormalize ?? this.audioNormalize,
   );
 
   /// m3u8 去广告（默认关；只在点播清单上生效）。
@@ -711,6 +721,7 @@ class PlayerSettings {
     'tmdbReadToken': tmdbReadToken,
     'bossKey': bossKey,
     'driveGuestLinks': driveGuestLinks,
+    'audioNormalize': audioNormalize,
   };
 
   factory PlayerSettings.fromJson(Map<String, dynamic> j) {
@@ -786,6 +797,8 @@ class PlayerSettings {
       bossKey: normalizeBossKey((j['bossKey'] ?? '').toString()),
       // 旧配置没有这一项：保持关闭，由用户在功能页显式开启。
       driveGuestLinks: (j['driveGuestLinks'] as bool?) ?? false,
+      // 旧配置没有这一项：默认关闭，避免改变既有听感。
+      audioNormalize: (j['audioNormalize'] as bool?) ?? false,
     );
   }
 }

@@ -582,13 +582,14 @@ void main() {
       overrideSupportPath = null;
     });
 
-    test('音量标准化能力表：所有当前内核均无真实响度/限幅接口，不展示无效开关', () {
+    test('音量标准化能力表：仅 Windows libmdk 支持真实响度/限幅，其余不展示无效开关', () {
       expect(kAudioLoudnessCapabilities.length, 6);
       for (final c in kAudioLoudnessCapabilities) {
+        final expected = c.kernel == PlaybackKernelId.windowsFvpLibmdk;
         expect(
           c.canOfferNormalizationToggle,
-          isFalse,
-          reason: '${c.displayName} 当前不应提供标准化开关',
+          expected,
+          reason: '${c.displayName} 的标准化开关能力与内核事实不一致',
         );
         expect(c.evidence, isNotEmpty);
         expect(c.limitation, isNotEmpty);
@@ -596,7 +597,7 @@ void main() {
       expect(
         audioLoudnessCapabilityFor(PlaybackKernelId.windowsFvpLibmdk)
             .supportsLoudnessNormalization,
-        isFalse,
+        isTrue,
       );
       expect(AudioLoudnessPlan.remainingWork, isNotEmpty);
     });

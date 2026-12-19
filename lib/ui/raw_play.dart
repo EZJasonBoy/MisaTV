@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../models/site_config.dart';
 import '../models/vod.dart';
+import '../services/player/media_server_item_identity.dart';
 import 'open_player.dart';
 import 'pages/player_page.dart';
 
@@ -21,14 +22,20 @@ Future<void> openRawPlayback(
   Map<String, String> headers = const {},
   int startPositionMs = 0,
   bool forceEmbedded = false,
+  PlayerPlaybackSignalCallback? onPlaybackState,
 }) async {
   if (episodes.isEmpty) return;
   final index = initialIndex.clamp(0, episodes.length - 1);
+  // 需要可观察回执（手机推送）时必须内嵌，独立窗口跨隔离无法回调真实起播。
+  final observable = onPlaybackState != null;
+  if (observable) {
+    onPlaybackState(PlayerPlaybackSignal.received, '已进入播放器');
+  }
   // 媒体库服务器（sourceKey = `media:<serverId>`）：历史与进度必须落在
   // 服务器条目的真实 id 上，否则播放结束无法按条目写回进度。条目 id 取自
   // 播放地址 `/Videos/<itemId>/stream`；解析失败时退回旧的直链临时会话。
   final serverItemId = sourceKey.startsWith('media:')
-      ? _mediaServerItemId(episodes[index].url)
+      ? mediaServerItemIdFromUrl(episodes[index].url)
       : '';
   final persistent = serverItemId.isNotEmpty;
   final detail = VodDetail(
@@ -52,17 +59,8 @@ Future<void> openRawPlayback(
       initialPlay: PlayResult(url: episodes[index].url, headers: headers),
       startPositionMs: startPositionMs,
       ephemeral: !persistent,
+      onPlaybackState: onPlaybackState,
     ),
-    forceEmbedded: forceEmbedded,
+    forceEmbedded: forceEmbedded || observable,
   );
-}
-
-/// 从 Emby / Jellyfin 直链 `/Videos/<itemId>/stream?...` 取条目 id。
-String _mediaServerItemId(String url) {
-  final uri = Uri.tryParse(url);
-  if (uri == null) return '';
-  final segments = uri.pathSegments;
-  final at = segments.indexOf('Videos');
-  if (at < 0 || at + 1 >= segments.length) return '';
-  return segments[at + 1].trim();
 }

@@ -1039,6 +1039,24 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 手机协助等入口提交的本地直播源：同名按替换处理，避免出现两条同名线路。
+  ///
+  /// 只动本地列表，不改写订阅原文；是否替换由调用方在电视本机确认。
+  Future<void> upsertLocalLive(LiveBean bean, {bool activate = true}) async {
+    localLives = [
+      ...localLives.where(
+        (e) => e.name != bean.name && liveKeyOf(e) != liveKeyOf(bean),
+      ),
+      bean,
+    ];
+    await store.saveLocalLives(localLives);
+    if (activate) {
+      activeLiveKey = liveKeyOf(bean);
+      await store.setActiveLiveKey(activeLiveKey);
+    }
+    notifyListeners();
+  }
+
   /// 非标准订阅（无法改写原文）也能删直播：只记墓碑并从可见配置里过滤。
   Future<bool> _removeLiveByTombstone(ConfigProfile profile, String key) async {
     final SiteConfig parsed;

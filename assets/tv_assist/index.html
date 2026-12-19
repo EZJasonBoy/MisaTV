@@ -63,6 +63,11 @@
         <p id="connected-hint" class="muted">可以在手机上搜索、选片和遥控；导入需在电视上确认。</p>
       </div>
 
+      <div id="pending-banner" class="banner pending hidden" role="status" aria-live="polite">
+        等待电视本机确认：<strong id="pending-label"></strong>
+        <span id="pending-request" class="pending-request"></span>
+      </div>
+
       <section id="import-card" class="card" aria-labelledby="import-title">
         <h2 id="import-title">发送订阅</h2>
         <p id="empty-tv-banner" class="banner hidden">电视还没有订阅：先发送一个订阅地址。</p>
@@ -73,12 +78,104 @@
             <input id="import-url" type="url" inputmode="url" maxlength="2048"
                    placeholder="https://example.com/subscription.json" spellcheck="false">
           </label>
+          <label class="field">
+            <span>备注（可选）</span>
+            <input id="import-note" type="text" maxlength="80" placeholder="例如：备用订阅">
+          </label>
           <div class="button-row">
             <button id="btn-import" class="primary" type="submit">发送给电视</button>
             <button id="btn-import-cancel" class="secondary hidden" type="button">取消等待</button>
           </div>
         </form>
         <p id="import-status" class="status" role="status" aria-live="polite"></p>
+      </section>
+
+      <section id="content-tools" class="card" aria-labelledby="content-title">
+        <h2 id="content-title">内容管理</h2>
+        <p class="muted">直播、节目单、字幕和播放推送都会先送到电视预览，由电视本机确认后才会生效。</p>
+
+        <details class="tool" id="tool-live">
+          <summary>直播源</summary>
+          <form id="live-form" autocomplete="off">
+            <label class="field">
+              <span>名称（可选）</span>
+              <input id="live-name" type="text" maxlength="40" placeholder="例如：客厅直播">
+            </label>
+            <label class="field">
+              <span>直播源地址</span>
+              <input id="live-url" type="url" inputmode="url" maxlength="2048"
+                     placeholder="https://example.com/live/list.m3u" spellcheck="false">
+            </label>
+            <button id="btn-live" class="primary" type="submit">发送给电视预览</button>
+            <p id="live-status" class="status" role="status" aria-live="polite"></p>
+          </form>
+        </details>
+
+        <details class="tool" id="tool-epg">
+          <summary>节目单 EPG</summary>
+          <form id="epg-form" autocomplete="off">
+            <label class="field">
+              <span>名称（可选）</span>
+              <input id="epg-name" type="text" maxlength="40" placeholder="例如：一周节目单">
+            </label>
+            <label class="field">
+              <span>EPG 地址（XMLTV）</span>
+              <input id="epg-url" type="url" inputmode="url" maxlength="2048"
+                     placeholder="https://example.com/epg/guide.xml" spellcheck="false">
+            </label>
+            <button id="btn-epg" class="primary" type="submit">发送给电视预览</button>
+            <p id="epg-status" class="status" role="status" aria-live="polite"></p>
+          </form>
+        </details>
+
+        <details class="tool" id="tool-subtitle">
+          <summary>字幕</summary>
+          <form id="subtitle-form" autocomplete="off">
+            <label class="field">
+              <span>字幕文件（.srt / .ass / .ssa / .vtt，≤256KB）</span>
+              <input id="subtitle-file" type="file"
+                     accept=".srt,.ass,.ssa,.vtt,text/plain,application/x-subrip">
+            </label>
+            <label class="field">
+              <span>语言（可选）</span>
+              <select id="subtitle-language">
+                <option value="">未指定</option>
+                <option value="zh">中文</option>
+                <option value="en">English</option>
+                <option value="ja">日本語</option>
+              </select>
+            </label>
+            <p id="subtitle-file-status" class="status" role="status" aria-live="polite"></p>
+            <button id="btn-subtitle" class="primary" type="submit">发送字幕给电视</button>
+            <p id="subtitle-status" class="status" role="status" aria-live="polite"></p>
+          </form>
+        </details>
+
+        <details class="tool" id="tool-push">
+          <summary>播放推送</summary>
+          <form id="push-form" autocomplete="off">
+            <label class="field">
+              <span>影片/剧集标题</span>
+              <input id="push-title" type="text" maxlength="120" placeholder="例如：示例影片">
+            </label>
+            <label class="field">
+              <span>播放地址</span>
+              <input id="push-url" type="url" inputmode="url" maxlength="2048"
+                     placeholder="https://example.com/video/demo.mp4" spellcheck="false">
+            </label>
+            <label class="field">
+              <span>集名（可选）</span>
+              <input id="push-episode" type="text" maxlength="60" placeholder="例如：第 1 集">
+            </label>
+            <label class="field">
+              <span>起播位置（秒，可留空）</span>
+              <input id="push-position" type="number" inputmode="numeric" min="0" step="1"
+                     max="999999" placeholder="0">
+            </label>
+            <button id="btn-push" class="primary" type="submit">推送到电视（需确认）</button>
+            <p id="push-status" class="status" role="status" aria-live="polite"></p>
+          </form>
+        </details>
       </section>
 
       <section id="search-card" class="card" aria-labelledby="search-title">

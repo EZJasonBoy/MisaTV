@@ -31,6 +31,16 @@ void main() {
       'stage-waiting',
       'stage-connected',
       'import-url',
+      'content-tools',
+      'tool-live',
+      'tool-epg',
+      'tool-subtitle',
+      'tool-push',
+      'live-url',
+      'epg-url',
+      'subtitle-file',
+      'push-url',
+      'pending-banner',
       'search-input',
       'remote-card',
       'btn-playpause',
@@ -51,18 +61,31 @@ void main() {
       expect(source, contains('data-action="$action"'), reason: action);
     }
     final script = js.readAsStringSync();
-    expect(script, contains("'submitImport'"));
-    expect(script, contains("'search'"));
+    for (final action in [
+      'submitImport',
+      'submitLive',
+      'submitEpg',
+      'submitSubtitle',
+      'pushPlayback',
+      'search',
+    ]) {
+      expect(script, contains("'$action'"), reason: action);
+    }
+    expect(script, contains("PROTOCOL = '2'"));
+    expect(script, contains('X-Misa-Pending'));
+    expect(script, contains('X-Misa-Session'));
+    expect(script, contains('MAX_SUBTITLE_BYTES'));
+    expect(script, contains('pendingAction'));
     expect(source, contains('maxlength="2048"'));
     expect(source, contains('maxlength="80"'));
+    expect(source, contains('maxlength="120"'));
+    expect(script, contains('MAX_SUBTITLE_NAME'));
     expect(source, contains('inputmode="numeric"'));
     expect(source, contains('viewport-fit=cover'));
     expect(source, contains('empty-tv-banner'));
     expect(script, contains('applyContentEmphasis'));
     expect(script, contains('__stale'));
     expect(script, contains('latestByElement'));
-    expect(script, contains('X-Misa-Pending'));
-    expect(script, contains('X-Misa-Session'));
     expect(script, contains('pendingToken'));
     expect(script, contains('verifyCode'));
     expect(source, contains('verify-code'));
@@ -86,6 +109,8 @@ void main() {
     expect(source, isNot(contains('setTimeout(() => sendAction')));
     expect(source, contains('stopLongPress'));
     expect(source, contains('pageshow'));
+    expect(source, contains('clearSessionTokens'));
+    expect(source, contains('noPlayer'));
   });
 
   test('手机脚本不展示电视配置、历史或本地路径', () {
@@ -100,6 +125,17 @@ void main() {
     expect(markup, isNot(contains('file://')));
     expect(markup, isNot(contains('C:/')));
     expect(markup, contains('不显示电视上的订阅原文'));
+  });
+
+  test('手机页不能替电视批准配对或本机确认操作', () {
+    final markup = html.readAsStringSync();
+    final script = js.readAsStringSync();
+    expect(markup, isNot(contains('data-action="approve"')));
+    expect(markup, isNot(contains('data-action="confirmPairing"')));
+    expect(markup, isNot(contains('data-action="allow"')));
+    expect(script, isNot(contains('/assist/approve')));
+    expect(script, isNot(contains("action: 'approve'")));
+    expect(script, isNot(contains('confirmPairing')));
   });
 
   test('手机 CSS 无外链字体/CDN，触控热区至少 48px', () {

@@ -9,6 +9,7 @@ import '../../core/logging/app_log.dart';
 import '../../models/video_download.dart';
 import '../../models/video_download_record.dart';
 import '../local_store.dart';
+import '../playback/playback_progress.dart';
 import '../relay/local_relay.dart';
 import 'download_adapters.dart';
 import 'download_file_ops.dart';
@@ -170,10 +171,16 @@ class VideoDownloadManager extends ChangeNotifier {
   /// 本会话内已通过文件重验的记录戳（路径|大小|修改时间）。
   final Map<String, String> _verifiedStamps = {};
 
-  /// 完播清理时仍被占用而登记的待复核项（按记录 ID，仅内存态；重启后
-  /// 不自动执行任何删除，文件与记录保持原样，需重新完播或显式重试）。
+  /// 完播清理时仍被占用而登记的待复核项（按记录 ID）。
+  ///
+  /// 只保存原身份（记录 ID、成员、作品、规范集号、版本），不含路径或地址；
+  /// 变更时持久化到下载目录 `.misa_watched_holds.json`，重启后加载并保守
+  /// 核对（[ensureWatchedCleanupsLoaded]/[resumePendingWatchedCleanupsOnRestart]）。
+  /// 重启本身不自动删除任何文件，只有条件全部确认后才按原身份清理一份。
   final Map<String, WatchedCleanupHold> _watchedHolds =
       <String, WatchedCleanupHold>{};
+  bool _watchedHoldsLoaded = false;
+  Future<void>? _watchedHoldsLoading;
 
   /// 文件重验进行中的 Future，避免重复并发。
   Future<List<DownloadFileVerification>>? _verifyingFuture;
@@ -238,6 +245,7 @@ class VideoDownloadManager extends ChangeNotifier {
     }
     if (changed) _saveNow();
     unawaited(_ensureProtectedLoaded());
+    unawaited(_ensureWatchedHoldsLoaded());
     // 重启后对已完成记录重新核验文件；失败会标记校验失败并保留修复入口。
     unawaited(verifyCompletedFiles());
   }
@@ -452,6 +460,98 @@ class VideoDownloadManager extends ChangeNotifier {
 
   /// 当前受保护路径（只读，供证据/测试）。
   Set<String> get protectedPaths => Set<String>.unmodifiable(_protectedPaths);
+
+  // ---- 完播清理待复核项的持久化与重启恢复 ----
+
+  /// 待复核登记文件：优先使用受控下载目录，其次边播缓存下的 downloads。
+  /// 只写身份字段（无路径、无地址、无凭据）。
+  String _watchedHoldsFilePath() {
+    final roots = _managedRoots();
+    final dir = roots.isNotEmpty ? roots.first : videoDownloadDir();
+    if (dir.trim().isEmpty) return '';
+    return p.join(dir, '.misa_watched_holds.json');
+  }
+
+  Future<void> _ensureWatchedHoldsLoaded() {
+    if (_watchedHoldsLoaded) return Future<void>.value();
+    final pending = _watchedHoldsLoading;
+    if (pending != null) return pending;
+    final task = _loadWatchedHolds();
+    _watchedHoldsLoading = task;
+    return task;
+  }
+
+  Future<void> _loadWatchedHolds() async {
+    try {
+      final file = _watchedHoldsFilePath();
+      if (file.isNotEmpty) {
+        final raw = await readDownloadText(file);
+        if (raw.trim().isNotEmpty) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map && decoded['holds'] is List) {
+            for (final item in decoded['holds'] as List) {
+              final hold = WatchedCleanupHold.tryFromJson(item);
+              if (hold != null) _watchedHolds[hold.recordId] = hold;
+            }
+          }
+        }
+      }
+    } catch (_) {
+    } finally {
+      _watchedHoldsLoaded = true;
+      _watchedHoldsLoading = null;
+    }
+    // 加载后只做保守核对：记录缺失/身份变化/保留/外部原片/未完成/非离线副本
+    // 的登记直接移除（不删除文件）；其余保留，等待释放或显式恢复复核。
+    if (_reconcileWatchedHolds()) {
+      await _saveWatchedHolds();
+    }
+  }
+
+  bool _reconcileWatchedHolds() {
+    var changed = false;
+    for (final hold in _watchedHolds.values.toList()) {
+      final record = byId(hold.recordId);
+      final matches =
+          record != null &&
+          record.ownership == DownloadOwnership.member &&
+          record.memberId == hold.memberId &&
+          record.workId == hold.workId &&
+          canonicalEpisodeToken(record.episodeToken) == hold.episodeToken &&
+          (record.versionId ?? '').trim() == hold.versionId &&
+          !record.retained &&
+          record.resourceKind == DownloadResourceKind.offlineCopy &&
+          record.status == VideoDownloadStatus.completed &&
+          record.verification == DownloadVerification.verified;
+      if (!matches) {
+        _watchedHolds.remove(hold.recordId);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  Future<void> _saveWatchedHolds() async {
+    final file = _watchedHoldsFilePath();
+    if (file.isEmpty) return;
+    try {
+      await writeDownloadText(
+        file,
+        jsonEncode(<String, dynamic>{
+          'version': 1,
+          'holds': <Map<String, dynamic>>[
+            for (final hold in _watchedHolds.values) hold.toJson(),
+          ],
+        }),
+      );
+    } catch (_) {}
+  }
+
+  /// 等待持久化的待复核登记加载并完成保守核对（供宿主启动时/测试调用）。
+  Future<void> ensureWatchedCleanupsLoaded() async {
+    loadIfNeeded();
+    await _ensureWatchedHoldsLoaded();
+  }
 
   String _newId() {
     final base = DateTime.now().microsecondsSinceEpoch;
@@ -2260,6 +2360,63 @@ class VideoDownloadManager extends ChangeNotifier {
     return results;
   }
 
+  /// 离线副本按成员、作品、集数与版本找回续播位置（只读，不写历史）。
+  ///
+  /// - 身份完整可信（归属当前成员、范围合法、workId 完整、episodeToken 可信）：
+  ///   用与在线播放相同的进度键查询；命中未看完的位置时返回该位置，
+  ///   否则返回 0 并保持 `resume`（由播放入口按无进度/已看完/版本时长不一致
+  ///   继续判定，不在这里猜测）。
+  /// - 身份缺失或不可信（旧任务、未归属、作品/集 token 不完整）：返回
+  ///   `fromStart`，宁可从 0 播放也不借用其他作品/集的保存进度。
+  ({int startPositionMs, String resumeMode}) resolveOfflinePlaybackStart(
+    VideoDownloadRecord record, {
+    required String memberId,
+  }) {
+    final member = memberId.trim();
+    final trusted =
+        member.isNotEmpty &&
+        record.ownership == DownloadOwnership.member &&
+        record.memberId == member &&
+        _offlineResumeIdentityComplete(record);
+    if (!trusted) return (startPositionMs: 0, resumeMode: 'fromStart');
+    final query = PlaybackProgressQuery(
+      memberId: member,
+      scopeKind: record.scopeKind,
+      subscriptionId: record.subscriptionId,
+      mediaScopeId: record.mediaScopeId,
+      workId: record.workId,
+      episodeToken: record.episodeToken,
+      versionId: record.versionId,
+      allowRecord: true,
+    );
+    final progress = lookupPlaybackProgress(_store, query);
+    if (progress.allowed && !progress.needsChoice && progress.positionMs > 0) {
+      return (startPositionMs: progress.positionMs, resumeMode: 'resume');
+    }
+    return (startPositionMs: 0, resumeMode: 'resume');
+  }
+
+  bool _offlineResumeIdentityComplete(VideoDownloadRecord record) {
+    final scope = record.scopeKind.trim();
+    if (scope != 'subscription' &&
+        scope != 'mediaLibrary' &&
+        scope != 'mediaServer') {
+      return false;
+    }
+    final work = record.workId.trim();
+    if (work.isEmpty) return false;
+    if (scope == 'subscription') {
+      final parts = work.split('|');
+      if (parts.length < 2 ||
+          parts[parts.length - 1].trim().isEmpty ||
+          parts[parts.length - 2].trim().isEmpty) {
+        return false;
+      }
+    }
+    if (!isTrustedEpisodeToken(record.episodeToken)) return false;
+    return canonicalEpisodeToken(record.episodeToken).isNotEmpty;
+  }
+
   /// 打开离线播放前复核归属、受控路径与文件完整性；不通过时不交给播放器。
   Future<OfflinePlaybackOpenResult> verifyForOfflinePlayback(
     String id, {
@@ -2449,6 +2606,24 @@ class VideoDownloadManager extends ChangeNotifier {
     ];
   }
 
+  /// 重启后恢复完播延迟清理：加载持久化登记并核对记录身份，再按原条件
+  /// 复核（设置开启、当前成员一致且有权限、身份未变、未保留/非外部原片/
+  /// 仍是已校验离线副本、文件未被占用）后才清理；任何一项无法确认都保留
+  /// 文件与登记，不自动删除。
+  Future<WatchedCleanupResult> resumePendingWatchedCleanupsOnRestart({
+    required String memberId,
+    bool isChild = false,
+    String? actingMemberId,
+  }) async {
+    loadIfNeeded();
+    await _ensureWatchedHoldsLoaded();
+    return retryPendingWatchedCleanups(
+      memberId: memberId,
+      isChild: isChild,
+      actingMemberId: actingMemberId,
+    );
+  }
+
   /// 看完清理（默认关闭）：由 A 在播放器完播事件中调用；按成员执行，
   /// 跳过保留/未完成/在播/共享/外部原片/未归属；同剧同集存在多个版本
   /// 且未指定版本时无法确定目标，不自动删除；占用时登记待释放后复核。
@@ -2584,6 +2759,7 @@ class VideoDownloadManager extends ChangeNotifier {
     var deletedRecords = 0;
     var deletedFiles = 0;
     var changed = false;
+    var holdsChanged = false;
     for (final record in candidates) {
       if (record.retained) {
         outcomes.add(
@@ -2661,6 +2837,7 @@ class VideoDownloadManager extends ChangeNotifier {
             attempts: existing?.attempts ?? 0,
           );
           _watchedHolds[record.id] = hold;
+          holdsChanged = true;
           holds.add(hold);
           outcomes.add(
             DownloadScopeItemOutcome(
@@ -2696,7 +2873,7 @@ class VideoDownloadManager extends ChangeNotifier {
         continue;
       }
       _records.remove(record);
-      _watchedHolds.remove(record.id);
+      if (_watchedHolds.remove(record.id) != null) holdsChanged = true;
       _verifiedStamps.remove(record.id);
       deletedRecords++;
       deletedFiles++;
@@ -2727,6 +2904,7 @@ class VideoDownloadManager extends ChangeNotifier {
       _saveNow();
       if (!_disposed) _pumpQueue();
     }
+    if (holdsChanged || changed) await _saveWatchedHolds();
     return WatchedCleanupResult(
       memberId: memberId,
       enabled: true,
@@ -2955,6 +3133,7 @@ class VideoDownloadManager extends ChangeNotifier {
       _saveNow();
       if (!_disposed) _pumpQueue();
     }
+    if (targetHolds.isNotEmpty) await _saveWatchedHolds();
     return WatchedCleanupResult(
       memberId: memberId,
       enabled: true,

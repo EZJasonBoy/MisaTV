@@ -154,7 +154,7 @@ void main() {
       expect(goodHost.contains('"ok":true'), isTrue);
 
       final applyBody = jsonEncode(<String, dynamic>{
-        'protocolVersion': '1',
+        'protocolVersion': kTvAssistProtocolVersion,
         'requestId': 'origin-1',
         'secret': secret,
         'phoneLabel': '浏览器',

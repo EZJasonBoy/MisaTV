@@ -328,6 +328,37 @@ class WatchedCleanupHold {
     attempts: attempts ?? this.attempts,
   );
 
+  /// 从持久化登记恢复（只接受完整身份字段；异常/缺字段返回 null）。
+  static WatchedCleanupHold? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    String text(String key) => (raw[key] ?? '').toString().trim();
+    final recordId = text('recordId');
+    final memberId = text('memberId');
+    final workId = text('workId');
+    final episodeToken = text('episodeToken');
+    if (recordId.isEmpty ||
+        memberId.isEmpty ||
+        workId.isEmpty ||
+        episodeToken.isEmpty) {
+      return null;
+    }
+    final attemptsRaw = raw['attempts'];
+    final createdRaw = raw['createdAtMs'];
+    final attempts = attemptsRaw is num ? attemptsRaw.toInt() : 0;
+    final createdAtMs = createdRaw is num ? createdRaw.toInt() : 0;
+    return WatchedCleanupHold(
+      recordId: recordId,
+      memberId: memberId,
+      workId: workId,
+      episodeToken: episodeToken,
+      versionId: text('versionId'),
+      title: (raw['title'] ?? '').toString(),
+      createdAtMs: createdAtMs < 0 ? 0 : createdAtMs,
+      reason: text('reason').isEmpty ? 'inUse' : text('reason'),
+      attempts: attempts < 0 ? 0 : attempts,
+    );
+  }
+
   Map<String, dynamic> toJson() => {
     'recordId': recordId,
     'memberId': memberId,

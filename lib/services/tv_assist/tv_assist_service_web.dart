@@ -15,6 +15,7 @@ class TvAssistService {
     this.allowsActionProvider,
     this.targetAvailableProvider,
     this.localConfirmRequiredProvider,
+    this.hasSubscriptionProvider,
     this.scanTtl = kTvAssistScanTtl,
     this.idleTtl = kTvAssistIdleTtl,
     this.sessionTtl = kTvAssistSessionTtl,
@@ -28,6 +29,7 @@ class TvAssistService {
   final bool Function(TvAssistAction action)? allowsActionProvider;
   final bool Function(TvAssistAction action)? targetAvailableProvider;
   final bool Function()? localConfirmRequiredProvider;
+  final bool Function()? hasSubscriptionProvider;
   final Duration scanTtl;
   final Duration idleTtl;
   final Duration sessionTtl;
@@ -41,6 +43,7 @@ class TvAssistService {
   bool get running => false;
   int get port => 0;
   String get tvName => 'MisaTV';
+  int get sessionEpoch => 0;
   String get pairingUrl => '';
   String? get qrEntryUrl => null;
 
@@ -91,6 +94,34 @@ class TvAssistService {
   }) {}
 
   void checkExpiry() {}
+
+  /// Web 预览不监听本机端口，不存在待确认受限操作与回执。
+  TvAssistPendingOperation? get pendingOperation => null;
+
+  Future<TvAssistOperationReceipt?> approveOperation(String requestId) async =>
+      null;
+
+  Future<TvAssistOperationReceipt?> rejectOperation(
+    String requestId, {
+    String message = '',
+  }) async => null;
+
+  TvAssistOperationReceipt? operationReceipt(String requestId) => null;
+
+  bool updateOperationReceipt(
+    String requestId, {
+    required bool ok,
+    required String result,
+    String message = '',
+    TvAssistRejectReason reason = TvAssistRejectReason.none,
+    bool retryable = false,
+    Map<String, dynamic> payload = const <String, dynamic>{},
+  }) => false;
+
+  void invalidatePendingOperation({
+    String reason = 'contextChanged',
+    String message = '',
+  }) {}
 
   Future<TvAssistResponse> submitFromPhone(TvAssistRequest request) async =>
       TvAssistResponse.rejected(

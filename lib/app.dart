@@ -14,6 +14,7 @@ import 'core/app_variant.dart';
 import 'core/platform/window_service.dart';
 import 'core/theme/app_theme.dart';
 import 'state/app_state.dart';
+import 'ui/immersive/tv_assist_page.dart';
 import 'ui/shell/app_shell.dart';
 import 'ui/widgets/app_backdrop.dart';
 import 'ui/widgets/app_title_bar.dart';
@@ -180,7 +181,13 @@ class KniephosApp extends StatelessWidget {
                   child: frame,
                 );
               }
-              return windowFrame(frame);
+              // 已连接手机协助时，顶层显示“仍在被控制 + 本机结束”入口；
+              // 面板在前台或未连接时该层为零尺寸，不影响其它页面布局。
+              final layered = Stack(
+                fit: StackFit.expand,
+                children: [frame, const TvAssistControlBanner()],
+              );
+              return windowFrame(layered);
             },
             // 启动后检查 GitHub release，有新版本就弹窗（见 UpdateGate）。
             home: UpdateGate(child: rootBuilder?.call() ?? const AppShell()),

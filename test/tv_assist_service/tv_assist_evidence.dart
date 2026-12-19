@@ -410,7 +410,401 @@ Future<void> generateTvAssistEvidence() async {
   await ctxService.dispose();
   ctxPhone.close();
 
-  // 6) 停止、重启与端口释放
+  // 6) 06-02 受限操作：核对码、订阅状态、四类操作 pending/批准/拒绝/失效/过期
+  const evSrt =
+      '1\n'
+      '00:00:01,000 --> 00:00:03,000\n'
+      '第一句证据字幕\n';
+  final opClock = _Clock();
+  var opHasSub = false;
+  var opMember = 'member-1';
+  final opService = TvAssistService(
+    now: () => opClock.now,
+    currentMemberIdProvider: () => opMember,
+    hasSubscriptionProvider: () => opHasSub,
+  );
+  await opService.start(
+    memberId: 'member-1',
+    tvName: '客厅电视',
+    bindAddress: InternetAddress.loopbackIPv4,
+    port: 0,
+    hostAddress: '127.0.0.1',
+  );
+  final opPhone = _Phone(opService.port);
+  final opHandlerCalls = <String>[];
+  opService.setActionHandler((command) async {
+    opHandlerCalls.add(command.action.wire);
+    return TvAssistOperationResult.applied(
+      message: '已应用',
+      payload: <String, dynamic>{
+        'applied': true,
+        'changed': 1,
+        'removed': 0,
+        // 处理器即使误传地址/正文，也不得进入回执或证据。
+        'url': 'https://leak.example.com/should-not-leak',
+        'content': evSrt,
+      },
+    );
+  });
+  final opPairing = opService.pairing!;
+  sensitive.add(opPairing.secret);
+  final opApply = await opPhone.apply('ev-op-pair', secret: opPairing.secret);
+  final opPendingToken =
+      (opApply['json']['payload'] as Map)['pendingToken'] as String;
+  final opVerify = (opApply['json']['payload'] as Map)['verifyCode'] as String;
+  sensitive.addAll(<String>[opPendingToken, opVerify]);
+  final opPendingList = await opService.pendingRequests();
+  final opVerifyMatches =
+      opPendingList.single.verifyCode == opVerify &&
+      opVerify != opPairing.shortCode &&
+      RegExp(r'^\d{6}$').hasMatch(opVerify);
+  check('verifyCodeConsistentAndSeparate', opVerifyMatches);
+  await opService.approve(opPendingList.first.requestId);
+  final opExchange = await opPhone.state(pending: opPendingToken);
+  final opToken = opExchange['json']['sessionToken'] as String;
+  sensitive.add(opToken);
+  check(
+    'connectedVerifyCodeInState',
+    opExchange['state']['verifyCode'] == opVerify,
+  );
+  check(
+    'hasSubscriptionInitiallyFalse',
+    opExchange['state']['hasSubscription'] == false,
+  );
+  opHasSub = true;
+  opService.notifyContextChanged(subscriptionChanged: true);
+  final opSubState = await opPhone.state(token: opToken);
+  check(
+    'hasSubscriptionRefreshes',
+    opSubState['state']['hasSubscription'] == true,
+  );
+  final opSid = opPairing.sessionId;
+
+  final liveParams = <String, dynamic>{
+    'url': 'https://live.example.com/list.m3u8?from=phone',
+    'name': '证据直播',
+  };
+  sensitive.add('from=phone');
+  final liveSubmit = await opPhone.action(
+    opToken,
+    'ev-op-live',
+    'submitLive',
+    params: liveParams,
+    sessionId: opSid,
+  );
+  final livePending =
+      liveSubmit['json']['result'] == 'pending' &&
+      liveSubmit['state']['pendingAction'] == 'submitLive' &&
+      liveSubmit['state']['pendingRequestId'] == 'ev-op-live';
+  check('livePendingFirst', livePending);
+  check('handlerNotCalledBeforeApprove', opHandlerCalls.isEmpty);
+  final liveSnap = opService.pendingOperation!;
+  final liveSnapJson = liveSnap.toTvJson();
+  check(
+    'liveSnapshotSanitized',
+    liveSnapJson['source'] == 'live.example.com' &&
+        !jsonEncode(liveSnapJson).contains('from=phone'),
+  );
+  final busy = await opPhone.action(
+    opToken,
+    'ev-op-busy',
+    'submitEpg',
+    params: <String, dynamic>{'url': 'https://epg.example.com/xmltv.xml'},
+    sessionId: opSid,
+  );
+  check(
+    'pendingBusyRejected',
+    busy['json']['ok'] == false && busy['json']['reason'] == 'busy',
+  );
+  final liveDupPending = await opPhone.action(
+    opToken,
+    'ev-op-live',
+    'submitLive',
+    params: liveParams,
+    sessionId: opSid,
+  );
+  check(
+    'pendingDeduplicated',
+    liveDupPending['json']['result'] == 'pending' &&
+        (liveDupPending['json']['payload'] as Map)['duplicate'] == true,
+  );
+  final liveReceipt = await opService.approveOperation('ev-op-live');
+  check(
+    'liveApprovedOnce',
+    liveReceipt != null &&
+        liveReceipt.result == 'applied' &&
+        opHandlerCalls.length == 1 &&
+        liveReceipt.payload['changed'] == 1 &&
+        !liveReceipt.payload.containsKey('url'),
+  );
+  final liveDupApplied = await opPhone.action(
+    opToken,
+    'ev-op-live',
+    'submitLive',
+    params: liveParams,
+    sessionId: opSid,
+  );
+  check(
+    'appliedReceiptOnDuplicate',
+    liveDupApplied['json']['result'] == 'applied' &&
+        (liveDupApplied['json']['payload'] as Map)['duplicate'] == true &&
+        opHandlerCalls.length == 1,
+  );
+
+  final epgSubmit = await opPhone.action(
+    opToken,
+    'ev-op-epg',
+    'submitEpg',
+    params: <String, dynamic>{'url': 'https://epg.example.com/xmltv.xml'},
+    sessionId: opSid,
+  );
+  check('epgPending', epgSubmit['json']['result'] == 'pending');
+  final epgReceipt = await opService.approveOperation('ev-op-epg');
+  check(
+    'epgApproved',
+    epgReceipt != null &&
+        epgReceipt.result == 'applied' &&
+        opHandlerCalls.length == 2,
+  );
+
+  final subBytes = utf8.encode(evSrt).length;
+  final subParams = <String, dynamic>{
+    'name': 'ev.srt',
+    'content': evSrt,
+    'language': 'zh',
+  };
+  sensitive.addAll(<String>[evSrt, '第一句证据字幕']);
+  final subSubmit = await opPhone.action(
+    opToken,
+    'ev-op-sub',
+    'submitSubtitle',
+    params: subParams,
+    sessionId: opSid,
+  );
+  final subHeld = opService.metrics.operationSubtitleTempHeldBytes;
+  final subSnap = opService.pendingOperation!;
+  final subSnapText = jsonEncode(subSnap.toTvJson());
+  check(
+    'subtitlePendingHeld',
+    subSubmit['json']['result'] == 'pending' &&
+        subHeld == subBytes &&
+        subSnap.contentHeld == true,
+  );
+  check(
+    'subtitleSnapshotNoBody',
+    !subSnap.params.containsKey('content') &&
+        !subSnapText.contains(evSrt) &&
+        !subSnapText.contains('"content"'),
+  );
+  final subReceipt = await opService.approveOperation('ev-op-sub');
+  check(
+    'subtitleApprovedAndCleared',
+    subReceipt != null &&
+        subReceipt.result == 'applied' &&
+        opService.metrics.operationSubtitleTempHeldBytes == 0 &&
+        opService.metrics.operationSubtitleTempCleared == subBytes &&
+        opHandlerCalls.length == 3,
+  );
+  check(
+    'subtitleReceiptNoBody',
+    !jsonEncode(subReceipt!.toJson()).contains('第一句证据字幕') &&
+        !jsonEncode(subReceipt.toJson()).contains(evSrt),
+  );
+
+  final pushSubmit = await opPhone.action(
+    opToken,
+    'ev-op-push',
+    'pushPlayback',
+    params: <String, dynamic>{
+      'url': 'https://media.example.com/ep01.mp4',
+      'title': '第 1 集',
+      'episodeName': '第1集',
+      'positionMs': 12000,
+    },
+    sessionId: opSid,
+  );
+  check('pushPending', pushSubmit['json']['result'] == 'pending');
+  final pushReceipt = await opService.approveOperation('ev-op-push');
+  check(
+    'pushApproved',
+    pushReceipt != null &&
+        pushReceipt.result == 'applied' &&
+        opHandlerCalls.length == 4,
+  );
+
+  await opPhone.action(
+    opToken,
+    'ev-op-rej',
+    'submitSubtitle',
+    params: <String, dynamic>{'name': 'rej.srt', 'content': evSrt},
+    sessionId: opSid,
+  );
+  final rejReceipt = await opService.rejectOperation('ev-op-rej');
+  check(
+    'rejectedAndCleared',
+    rejReceipt != null &&
+        rejReceipt.result == 'rejected' &&
+        opService.metrics.operationSubtitleTempHeldBytes == 0,
+  );
+
+  await opPhone.action(
+    opToken,
+    'ev-op-inv',
+    'submitSubtitle',
+    params: <String, dynamic>{'name': 'inv.srt', 'content': evSrt},
+    sessionId: opSid,
+  );
+  opService.notifyContextChanged(subscriptionChanged: true);
+  final invReceipt = opService.operationReceipt('ev-op-inv');
+  check(
+    'invalidatedAndCleared',
+    invReceipt != null &&
+        invReceipt.result == 'invalidated' &&
+        opService.metrics.operationSubtitleTempHeldBytes == 0 &&
+        opService.state.phase == TvAssistPhase.connected,
+  );
+
+  await opPhone.action(
+    opToken,
+    'ev-op-exp',
+    'submitSubtitle',
+    params: <String, dynamic>{'name': 'exp.srt', 'content': evSrt},
+    sessionId: opSid,
+  );
+  opClock.advance(const Duration(seconds: 90));
+  opService.checkExpiry();
+  final expReceipt = opService.operationReceipt('ev-op-exp');
+  check(
+    'expiredAndCleared',
+    expReceipt != null &&
+        expReceipt.result == 'expired' &&
+        opService.metrics.operationSubtitleTempHeldBytes == 0 &&
+        opService.state.phase == TvAssistPhase.connected,
+  );
+
+  final badLive = await opPhone.action(
+    opToken,
+    'ev-op-bad-live',
+    'submitLive',
+    params: <String, dynamic>{'url': 'file:///etc/passwd'},
+    sessionId: opSid,
+  );
+  final badSub = await opPhone.action(
+    opToken,
+    'ev-op-bad-sub',
+    'submitSubtitle',
+    params: <String, dynamic>{'name': '../evil.srt', 'content': evSrt},
+    sessionId: opSid,
+  );
+  final badPush = await opPhone.action(
+    opToken,
+    'ev-op-bad-push',
+    'pushPlayback',
+    params: <String, dynamic>{
+      'url': 'https://media.example.com/a.sh',
+      'title': 't',
+    },
+    sessionId: opSid,
+  );
+  check(
+    'validationRejectedSamples',
+    badLive['json']['reason'] == 'invalidParams' &&
+        badSub['json']['reason'] == 'invalidParams' &&
+        badPush['json']['reason'] == 'invalidParams' &&
+        opService.pendingOperation == null,
+  );
+
+  await opPhone.action(
+    opToken,
+    'ev-op-mem',
+    'submitSubtitle',
+    params: <String, dynamic>{'name': 'mem.srt', 'content': evSrt},
+    sessionId: opSid,
+  );
+  opMember = 'member-2';
+  opService.checkExpiry();
+  final memState = await opPhone.state(token: opToken);
+  check(
+    'memberChangeClearsPending',
+    opService.pendingOperation == null &&
+        opService.metrics.operationSubtitleTempHeldBytes == 0 &&
+        memState['json']['ok'] == false &&
+        memState['json']['reason'] == 'memberChanged',
+  );
+
+  scenarios.add(<String, dynamic>{
+    'name': 'restricted_operations_pending_confirm_receipts',
+    'verifyCodeConsistent': opVerifyMatches,
+    'hasSubscriptionRefreshed': opSubState['state']['hasSubscription'] == true,
+    'livePending': livePending,
+    'liveDuplicateWhilePending':
+        (liveDupPending['json']['payload'] as Map)['duplicate'] == true,
+    'liveAppliedPayloadKeys':
+        (liveReceipt?.payload.keys.toList() ?? const <String>[])..sort(),
+    'liveDuplicateAfterApplied': liveDupApplied['json']['result'],
+    'handlerCalls': opHandlerCalls,
+    'subtitleBytesHeldThenCleared': <String, dynamic>{
+      'bytes': subBytes,
+      'peak': opService.metrics.operationSubtitleBytesPeak,
+      'clearedTotal': opService.metrics.operationSubtitleTempCleared,
+      'heldNow': opService.metrics.operationSubtitleTempHeldBytes,
+    },
+    'receiptStages': <String, dynamic>{
+      'applied': <String>[
+        liveReceipt!.result,
+        epgReceipt!.result,
+        subReceipt.result,
+        pushReceipt!.result,
+      ],
+      'rejected': rejReceipt!.result,
+      'invalidated': invReceipt!.result,
+      'expired': expReceipt!.result,
+    },
+    'validationRejectedReasons': <String>[
+      badLive['json']['reason'] as String,
+      badSub['json']['reason'] as String,
+      badPush['json']['reason'] as String,
+    ],
+    'memberChangeReason': memState['json']['reason'],
+    'requests': List<Map<String, dynamic>>.from(opPhone.log),
+    'metrics': <String, dynamic>{
+      'operationRequests': opService.metrics.operationRequests,
+      'operationValidationRejected':
+          opService.metrics.operationValidationRejected,
+      'operationPendingCreated': opService.metrics.operationPendingCreated,
+      'operationPendingBusy': opService.metrics.operationPendingBusy,
+      'operationApplied': opService.metrics.operationApplied,
+      'operationRejectedByTv': opService.metrics.operationRejectedByTv,
+      'operationExpired': opService.metrics.operationExpired,
+      'operationInvalidated': opService.metrics.operationInvalidated,
+      'operationDeduplicated': opService.metrics.operationDeduplicated,
+      'operationSubtitleBytesPeak':
+          opService.metrics.operationSubtitleBytesPeak,
+      'operationSubtitleTempCleared':
+          opService.metrics.operationSubtitleTempCleared,
+      'operationSubtitleTempHeldBytes':
+          opService.metrics.operationSubtitleTempHeldBytes,
+    },
+  });
+  final opMetricsText = jsonEncode(opService.metrics.toJson());
+  for (final value in <String>[
+    opVerify,
+    opToken,
+    opPendingToken,
+    evSrt,
+    '第一句证据字幕',
+    'from=phone',
+  ]) {
+    check(
+      'operationMetricsHasNoSensitiveValue',
+      !opMetricsText.contains(value),
+    );
+  }
+  check('operationMetricsNoLocalIp', !opMetricsText.contains('127.0.0.1'));
+  await opService.dispose();
+  opPhone.close();
+
+  // 7) 停止、重启与端口释放
   final portBefore = service.port;
   await service.stop(reason: 'user');
   check('stoppedReleasesPort', !service.running && service.port == 0);
@@ -461,11 +855,13 @@ Future<void> generateTvAssistEvidence() async {
   await service.dispose();
 
   final evidence = <String, dynamic>{
-    'round': 'MISA-06-01',
+    'round': 'MISA-06-02',
+    'rounds': <String>['MISA-06-01', 'MISA-06-02'],
     'role': 'B',
+    'protocolVersion': kTvAssistProtocolVersion,
     'generatedAt': DateTime.now().toUtc().toIso8601String(),
     'transport': 'real local HTTP (127.0.0.1 loopback) + two isolated HttpClient clients',
-    'clock': 'injected controllable clock; durations scanTtl=120000ms idleTtl=600000ms sessionTtl=1800000ms',
+    'clock': 'injected controllable clock; durations scanTtl=120000ms idleTtl=600000ms sessionTtl=1800000ms pendingOperationTtl=90000ms',
     'sanitized': true,
     'excludedFromEvidence': <String>[
       'pairing secret',
@@ -474,6 +870,8 @@ Future<void> generateTvAssistEvidence() async {
       'pending token',
       'verify code',
       'import candidate URL',
+      'live/EPG/playback URL and query string',
+      'subtitle body and full file content',
       'full IP address',
     ],
     'scenarios': scenarios,
@@ -488,9 +886,13 @@ Future<void> generateTvAssistEvidence() async {
       '真实手机扫码与跨设备局域网访问需 A 在联合验收中接入电视页面后验证；本轮为回环地址真实 HTTP + 两个隔离客户端。',
       '公网来源地址被拒逻辑通过回环绑定限制与私网判定实现；本机无法伪造公网源地址，未做公网来源实测。',
       'Web 预览降级桩通过静态分析验证（不启动真实监听）。',
+      '四类受限操作只做服务端校验、待确认与回执；实际导入/替换直播、EPG、字幕与播放推送由 A 的电视宿主在批准后执行。',
     ],
   };
-  final outDir = Directory('../evidence');
+  final envDir = Platform.environment['MISA_EVIDENCE_DIR']?.trim();
+  final outDir = Directory(
+    (envDir != null && envDir.isNotEmpty) ? envDir : '../evidence',
+  );
   if (!outDir.existsSync()) outDir.createSync(recursive: true);
   final outFile = File('${outDir.path}/tv-assist-service-evidence.json');
   outFile.writeAsStringSync(

@@ -1,16 +1,15 @@
 // 03B 音量标准化：各播放内核能力事实表（只读，不作为无效 UI 开关）。
 //
 // 依据（当前依赖版本）：
-// - fvp 0.39.1 的 Dart/FFI 接口只暴露线性音量与通道音量（player.dart set volume /
-//   setVolume / setChannelVolume），`generated_bindings.dart` 未提供响度测量、
-//   响度标准化（如 EBU R128/ATSC A/85）或动态峰值限幅接口；fvp.setProperty 只透传
-//   内核属性，libmdk 公开绑定中无 loudnorm/dynaudnorm/limiter 能力。
-// - Android 官方 video_player/ExoPlayer：video_player_platform_interface 仅有
-//   setVolume/play/pause/seek/speed，不包含响度归一或限幅 API。
+// - Windows 桌面 fvp 0.39.1 自带的 libmdk 头文件明确支持
+//   `Player.setProperty("audio.avfilter", graph)`（FFmpeg 音频滤镜图，
+//   轨道 i → [ai{i}]，输出 [ao]），内置 ffmpeg 含 loudnorm / alimiter。
+//   因此 Windows 走真实输出链的响度归一与峰值保护；开关默认关，只在
+//   Windows 设置中展示（见 `AudioLoudnessProcessor`）。
+// - Android 官方 video_player/ExoPlayer：video_player_platform_interface 仅
+//   setVolume/play/pause/seek/speed，不含响度归一或限幅 API。
 // - Web：video_player web 与 fvp dummy 均无上述能力。
-// 因此当前所有内核均不展示“音量标准化”开关（不能以固定倍数增益冒充标准化）。
-// 可行实现见 [AudioLoudnessPlan]：扩展/替换播放内核暴露 FFmpeg loudnorm 或
-// 平台 AudioEffect 限幅器，并以高低响度合成素材做 AB 实播测量后再启用开关。
+// 不能以固定倍数增益冒充标准化；不支持的平台不展示开关。
 enum PlaybackKernelId {
   windowsFvpLibmdk,
   macosFvpLibmdk,
@@ -50,10 +49,10 @@ const List<AudioLoudnessCapability> kAudioLoudnessCapabilities = [
     displayName: 'Windows 桌面（fvp 0.39.1 / libmdk）',
     platformPath:
         'PlayerPage → VideoPlayerController → fvp MdkVideoPlayerPlatform',
-    supportsLoudnessNormalization: false,
-    supportsPeakLimiter: false,
-    evidence: 'fvp-0.39.1 lib/src/player.dart 仅 setVolume/setChannelVolume；generated_bindings.dart 无 loudnorm/limiter API',
-    limitation: '仅线性音量与静音；无法在播放内核内测量/归一响度或峰值限幅',
+    supportsLoudnessNormalization: true,
+    supportsPeakLimiter: true,
+    evidence: 'libmdk Player.h：audio.avfilter 支持 FFmpeg 音频滤镜图；内置 ffmpeg 含 loudnorm（含真峰值限幅），经 setProperty 接入真实输出链；实测该构建无 alimiter',
+    limitation: '只处理播放输出；直播与原文件不变。开关默认关，需用户显式开启',
   ),
   AudioLoudnessCapability(
     kernel: PlaybackKernelId.macosFvpLibmdk,

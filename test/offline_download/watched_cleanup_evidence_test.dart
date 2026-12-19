@@ -224,7 +224,8 @@ void main() {
     manager.dispose();
 
     final payload = <String, dynamic>{
-      'round': 'MISA-06-01',
+      'round': 'MISA-06-02',
+      'rounds': ['MISA-06-01', 'MISA-06-02'],
       'role': 'B',
       'scenario': 'watched-cleanup-protection',
       'defaultDisabled': disabled.toJson(),

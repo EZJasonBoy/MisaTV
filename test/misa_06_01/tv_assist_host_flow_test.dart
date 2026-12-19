@@ -1,4 +1,4 @@
-// MISA-06-01 T1/T2/T4/T5：电视宿主 + B 真实服务 + C 面板。
+﻿// MISA-06-01 T1/T2/T4/T5：电视宿主 + B 真实服务 + C 面板。
 //
 // 真实回环 HTTP 模拟手机：扫码申请 → 电视本机允许 → 手机动作进入当前
 // 播放器目标；未确认、结束后的旧令牌、手机确认穿透都被拒绝。
@@ -20,6 +20,7 @@ import 'package:kniephos/services/playback/tv_assist_action_router.dart';
 import 'package:kniephos/services/py_spider_service.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
+import 'package:kniephos/services/tv_assist_host/tv_assist_session_host.dart';
 import 'package:kniephos/services/viewer/member_runtime.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/immersive/tv_assist_page.dart';
@@ -185,6 +186,7 @@ void main() {
     }))!;
 
     final app = await _app();
+    addTearDown(TvAssistSessionHost.instance.debugResetForTest);
     await tester.pumpWidget(
       AppScope(
         state: app,
@@ -221,7 +223,7 @@ void main() {
         port,
         '/assist/action',
         {
-          'protocolVersion': '1',
+          'protocolVersion': '2',
           'requestId': 'early-1',
           'sessionId': sessionId,
           'action': 'pause',
@@ -239,7 +241,7 @@ void main() {
     final apply = await _runHttp(
       tester,
       () => _post(port, '/assist/apply', {
-        'protocolVersion': '1',
+        'protocolVersion': '2',
         'requestId': 'apply-1',
         'shortCode': shortCode,
         'phoneLabel': '测试手机',
@@ -288,7 +290,7 @@ void main() {
         port,
         '/assist/action',
         {
-          'protocolVersion': '1',
+          'protocolVersion': '2',
           'requestId': 'act-1',
           'sessionId': sessionId,
           'action': 'pause',
@@ -309,7 +311,7 @@ void main() {
         port,
         '/assist/action',
         {
-          'protocolVersion': '1',
+          'protocolVersion': '2',
           'requestId': 'act-2',
           'sessionId': sessionId,
           'action': 'confirm',
@@ -342,7 +344,7 @@ void main() {
         port,
         '/assist/action',
         {
-          'protocolVersion': '1',
+          'protocolVersion': '2',
           'requestId': 'act-3',
           'sessionId': sessionId,
           'action': 'pause',

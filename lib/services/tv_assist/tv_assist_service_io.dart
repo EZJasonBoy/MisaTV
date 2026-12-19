@@ -1,4 +1,4 @@
-// MISA-06-01 手机协助电视：B 的本机短时配对与遥控服务（IO 实现）。
+// MISA-06-01 / 06-02 手机协助电视：B 的本机短时配对与遥控服务（IO 实现）。
 //
 // 设计边界：
 //   · 只在电视用户主动打开“手机协助”时启动；默认不监听任何端口；
@@ -7,7 +7,11 @@
 //   · 配对凭据（secret/短码）一次性、短时有效；批准后才发放当前会话令牌；
 //   · 手机只提交候选导入地址与限定动作，不接触订阅原文、历史或本地路径；
 //   · 导入确认、替换配置、放宽家庭限制、中断其他播放只能由电视本机确认；
-//   · 凭据、令牌、订阅地址不写日志/统计/审计事件。
+//   · 06-02：直播/EPG/字幕/播放推送四类受限操作只做服务端校验与状态流转，
+//     收到后先回 `pending`，必须由电视本机批准（approveOperation）才交给宿主
+//     执行；同一请求编号只执行一次，回执带原 requestId；字幕正文只暂存内存，
+//     拒绝/超时/切集/断开即回收；
+//   · 凭据、令牌、订阅地址、字幕正文不写日志/统计/审计事件。
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -26,6 +30,7 @@ class TvAssistService {
     this.allowsActionProvider,
     this.targetAvailableProvider,
     this.localConfirmRequiredProvider,
+    this.hasSubscriptionProvider,
     this.scanTtl = kTvAssistScanTtl,
     this.idleTtl = kTvAssistIdleTtl,
     this.sessionTtl = kTvAssistSessionTtl,
@@ -52,6 +57,10 @@ class TvAssistService {
   /// 电视上正显示需要本机确认的对话框（导入确认/替换配置/放宽限制/中断播放）
   /// 时返回 true；此时手机的 confirm 不得穿透，必须由电视遥控器操作。
   final bool Function()? localConfirmRequiredProvider;
+
+  /// 电视是否已有可用订阅（宿主只读回调）；状态读取时实时取值，导入确认后
+  /// 宿主调用 [notifyContextChanged] 会触发状态广播，手机随即看到最新值。
+  final bool Function()? hasSubscriptionProvider;
 
   final Duration scanTtl;
   final Duration idleTtl;
@@ -97,6 +106,13 @@ class TvAssistService {
       <String, _PendingRequest>{};
   _Session? _session;
 
+  /// 当前等待电视本机确认的受限操作（直播/EPG/字幕/播放推送，最多一条）。
+  _PendingOperation? _pendingOperation;
+
+  /// 本会话内受限操作的完成回执（按 requestId，仅内存，不含字幕正文）。
+  final Map<String, _OperationReceipt> _receipts =
+      <String, _OperationReceipt>{};
+
   final Map<String, _DedupeEntry> _dedupe = <String, _DedupeEntry>{};
   final Map<String, _HoldState> _holds = <String, _HoldState>{};
   final List<DateTime> _sessionActionTimes = <DateTime>[];
@@ -109,6 +125,11 @@ class TvAssistService {
   int _queued = 0;
   int _generation = 0;
 
+  /// 会话代号：每次批准新手机连接、结束/过期连接或停止监听都会递增。
+  /// 宿主据此把异步流程（订阅导入确认、受限操作确认）绑定到发起时的连接，
+  /// 换机/断开/超时后旧确认自动失效；不进入协议 JSON。
+  int _sessionEpoch = 0;
+
   final StreamController<TvAssistSessionState> _statesController =
       StreamController<TvAssistSessionState>.broadcast();
 
@@ -117,6 +138,9 @@ class TvAssistService {
   bool get running => _server != null;
   int get port => _port;
   String get tvName => _tvName;
+
+  /// 当前连接代号（仅进程内宿主使用，不写入协议或日志）。
+  int get sessionEpoch => _sessionEpoch;
 
   /// 当前状态；读取时按可控时钟结算过期。
   TvAssistSessionState get state {
@@ -195,9 +219,13 @@ class TvAssistService {
       unawaited(_handle(request));
     }, onError: (_) {});
     _sessionId = 'sess-${_randomHex(6)}';
+    _sessionEpoch++;
     _session = null;
     _pending = null;
     _approvedPending.clear();
+    _clearPendingOperation();
+    _receipts.clear();
+    metrics.operationSubtitleTempHeldBytes = 0;
     _dedupe.clear();
     _holds.clear();
     _sessionActionTimes.clear();
@@ -225,9 +253,14 @@ class TvAssistService {
     _server = null;
     _port = 0;
     _clearEntry();
+    _sessionEpoch++;
     _session = null;
     _pending = null;
     _approvedPending.clear();
+    _dropPendingOperation(expired: false);
+    _clearPendingOperation();
+    _receipts.clear();
+    metrics.operationSubtitleTempHeldBytes = 0;
     _dedupe.clear();
     _holds.clear();
     _sessionActionTimes.clear();
@@ -286,6 +319,7 @@ class TvAssistService {
         phoneLabel: p.phoneLabel,
         requestedAtMs: p.requestedAt.millisecondsSinceEpoch,
         addressHint: p.addressHint,
+        verifyCode: p.verifyCode,
       ),
     ];
   }
@@ -338,6 +372,9 @@ class TvAssistService {
     final token = _randomToken(32);
     final hadOldSession = _session != null;
     if (hadOldSession) metrics.revokes++;
+    // 新连接接管前，旧会话遗留的待确认操作作废并回收字幕暂存；旧回执清除。
+    _dropPendingOperation(expired: false);
+    _receipts.clear();
     _dedupe.clear();
     _holds.clear();
     _sessionActionTimes.clear();
@@ -345,11 +382,13 @@ class TvAssistService {
       sessionId: _sessionId,
       memberId: member,
       phoneLabel: p.phoneLabel,
+      verifyCode: p.verifyCode,
       token: token,
       createdAt: now,
       lastActivityAt: now,
       maxExpiresAt: now.add(sessionTtl),
     );
+    _sessionEpoch++;
     p.approved = true;
     p.sessionToken = token;
     p.approvedAt = now;
@@ -441,6 +480,11 @@ class TvAssistService {
       // 作废，并清空长按状态（旧页面预览全部失效）。
       _generation++;
       _holds.clear();
+      // 订阅变化后旧的待确认操作按旧上下文作废并回收字幕临时内容。
+      invalidatePendingOperation(
+        reason: 'subscriptionChanged',
+        message: '电视内容已更新，待确认操作已失效',
+      );
       metrics.contextInvalidations++;
       final s = _session;
       if (s != null && !_sessionContextValid(s, overrideMemberId: memberId)) {
@@ -495,6 +539,305 @@ class TvAssistService {
       );
     }
     return _enqueueOrDedupe(s, request);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 06-02 受限操作：待确认、电视本机批准/拒绝与完成回执
+  // ---------------------------------------------------------------------------
+
+  /// 电视面板查看当前待确认的受限操作（脱敏快照；字幕正文不在此对象中）。
+  TvAssistPendingOperation? get pendingOperation {
+    _tick();
+    return _pendingOperation?.snapshot();
+  }
+
+  /// 电视本机批准待确认操作：复核会话/档案/权限/上下文后，把动作交给宿主
+  /// 处理器执行一次，并生成带原 requestId 的最终回执（applied/rejected）。
+  ///
+  /// 同一 requestId 只执行一次：批准前已从待确认槽位移除，重复调用返回 null；
+  /// 手机重复提交同一 requestId 会直接拿到这份回执而不再次执行。
+  Future<TvAssistOperationReceipt?> approveOperation(String requestId) async {
+    _tick();
+    final op = _pendingOperation;
+    if (op == null || op.requestId != requestId) return null;
+    final now = _now();
+    final session = op.session;
+    final expired = !now.isBefore(op.expiresAt);
+    final sessionAlive =
+        identical(_session, session) &&
+        _phase == TvAssistPhase.connected &&
+        _sessionContextValid(session);
+    if (expired || !sessionAlive) {
+      final result = expired
+          ? TvAssistResult.expired
+          : TvAssistResult.invalidated;
+      final reason = expired
+          ? TvAssistRejectReason.expired
+          : TvAssistRejectReason.unauthorized;
+      final message = expired ? '等待电视确认已超时，操作已失效' : '连接已结束或上下文已变化，操作已失效';
+      final receipt = _finalizePendingOperation(
+        op,
+        ok: false,
+        result: result,
+        reason: reason,
+        message: message,
+      );
+      if (expired) {
+        metrics.operationExpired++;
+      } else {
+        metrics.operationInvalidated++;
+      }
+      if (identical(_session, session) && !_sessionContextValid(session)) {
+        _endForContext(session);
+      }
+      _event({
+        'type': 'operation',
+        'requestId': op.requestId,
+        'action': op.action.wire,
+        'result': result,
+        'reason': reason.wire,
+      });
+      _emit();
+      return receipt;
+    }
+    // 确认前再次核对权限与目标页面；确认后到执行前不再有异步间隙。
+    final allows = allowsActionProvider;
+    if (allows != null && !allows(op.action)) {
+      return _rejectPendingOperation(
+        op,
+        reason: TvAssistRejectReason.unauthorized,
+        message: '当前档案或页面不允许该操作',
+        retryable: false,
+      );
+    }
+    final targetAvailable = targetAvailableProvider;
+    if (targetAvailable != null && !targetAvailable(op.action)) {
+      return _rejectPendingOperation(
+        op,
+        reason: TvAssistRejectReason.targetUnavailable,
+        message: '当前页面不可用，操作未应用',
+        retryable: true,
+      );
+    }
+    final handler = _actionHandler;
+    if (handler == null) {
+      return _rejectPendingOperation(
+        op,
+        reason: TvAssistRejectReason.unsupported,
+        message: '电视尚未接入操作处理',
+        retryable: false,
+      );
+    }
+    // 先移出待确认槽位，保证并发/重复批准不会执行第二次。
+    _pendingOperation = null;
+    session.lastActivityAt = now;
+    _sessionActionTimes.add(now);
+    TvAssistActionOutcome outcome;
+    try {
+      outcome = await handler(
+        TvAssistActionCommand(
+          requestId: op.requestId,
+          action: op.action,
+          params: Map<String, dynamic>.unmodifiable(op.commandParams()),
+        ),
+      ).timeout(limits.maxActionTimeout);
+    } on TimeoutException {
+      outcome = const TvAssistActionOutcome(
+        executed: false,
+        retryable: true,
+        reason: TvAssistRejectReason.internal,
+        message: '电视响应超时，操作未应用',
+      );
+    } catch (_) {
+      outcome = const TvAssistActionOutcome(
+        executed: false,
+        retryable: true,
+        reason: TvAssistRejectReason.internal,
+        message: '电视处理失败，操作未应用',
+      );
+    }
+    final applied = outcome.executed;
+    final rawPayload = outcome is TvAssistOperationResult
+        ? outcome.payload
+        : const <String, dynamic>{};
+    final payload = _sanitizeReceiptPayload(rawPayload);
+    final reason = applied
+        ? TvAssistRejectReason.none
+        : (outcome.reason == TvAssistRejectReason.none
+              ? TvAssistRejectReason.internal
+              : outcome.reason);
+    final overrideResult = outcome is TvAssistOperationResult
+        ? outcome.result
+        : '';
+    final result = applied
+        ? (overrideResult == TvAssistResult.accepted
+              ? TvAssistResult.accepted
+              : TvAssistResult.applied)
+        : TvAssistResult.rejected;
+    final message = outcome.message.isNotEmpty
+        ? outcome.message
+        : (applied ? '电视已应用该操作' : '电视未应用该操作');
+    final receipt = _finalizePendingOperation(
+      op,
+      ok: applied,
+      result: result,
+      reason: reason,
+      message: message,
+      retryable: applied ? false : outcome.retryable,
+      payload: payload,
+      store: identical(_session, session),
+    );
+    if (result == TvAssistResult.accepted) {
+      metrics.operationAccepted++;
+    } else if (applied) {
+      metrics.operationApplied++;
+      if (!identical(_session, session)) {
+        metrics.operationSessionLostAfterApply++;
+      }
+    } else {
+      metrics.operationRejectedByTv++;
+    }
+    if (identical(_session, session) && !_sessionContextValid(session)) {
+      _endForContext(session);
+    }
+    _event({
+      'type': 'operation',
+      'requestId': op.requestId,
+      'action': op.action.wire,
+      'result': receipt.result,
+      'reason': receipt.reason.wire,
+    });
+    _emit();
+    return receipt;
+  }
+
+  /// 电视本机拒绝待确认操作：回执 result=rejected，立即回收字幕临时内容。
+  Future<TvAssistOperationReceipt?> rejectOperation(
+    String requestId, {
+    String message = '',
+  }) async {
+    _tick();
+    final op = _pendingOperation;
+    if (op == null || op.requestId != requestId) return null;
+    return _rejectPendingOperation(
+      op,
+      reason: TvAssistRejectReason.unauthorized,
+      message: message.isNotEmpty ? message : '电视已拒绝该操作',
+      retryable: false,
+    );
+  }
+
+  /// 主动作废当前待确认操作（如订阅/上下文变化）：回执 result=invalidated，
+  /// 重复提交同一 requestId 会拿到这份失效回执。
+  void invalidatePendingOperation({
+    String reason = 'contextChanged',
+    String message = '',
+  }) {
+    if (_phase == TvAssistPhase.off) return;
+    _tick();
+    final op = _pendingOperation;
+    if (op == null) return;
+    _finalizePendingOperation(
+      op,
+      ok: false,
+      result: TvAssistResult.invalidated,
+      reason: TvAssistRejectReason.expired,
+      message: message.isNotEmpty ? message : '上下文已变化，待确认操作已失效',
+    );
+    metrics.operationInvalidated++;
+    _event({
+      'type': 'operation',
+      'requestId': op.requestId,
+      'action': op.action.wire,
+      'result': TvAssistResult.invalidated,
+      'reason': reason,
+    });
+    _emit();
+  }
+
+  /// 本会话内某请求编号的最终回执（无则返回 null）；不含字幕正文。
+  TvAssistOperationReceipt? operationReceipt(String requestId) =>
+      _receipts[requestId];
+
+  /// 异步操作（播放推送）在回执已给出 `accepted` 后，收到播放器真实反馈时
+  /// 更新同一 requestId 的回执为 applied（已起播）或 rejected（失败）。
+  ///
+  /// 只更新当前会话内已存在的回执；会话已结束/换机/清除回执时返回 false，
+  /// 不新建回执、不触碰待确认槽位。手机重复提交同一编号会拿到更新后的回执。
+  bool updateOperationReceipt(
+    String requestId, {
+    required bool ok,
+    required String result,
+    String message = '',
+    TvAssistRejectReason reason = TvAssistRejectReason.none,
+    bool retryable = false,
+    Map<String, dynamic> payload = const <String, dynamic>{},
+  }) {
+    _tick();
+    if (_phase != TvAssistPhase.connected) return false;
+    final s = _session;
+    if (s == null || !_sessionContextValid(s)) return false;
+    final existing = _receipts[requestId];
+    if (existing == null) return false;
+    if (existing.result != TvAssistResult.accepted &&
+        existing.result != TvAssistResult.pending) {
+      // 已有最终回执（applied/rejected/expired/invalidated）不再改写。
+      return false;
+    }
+    final receipt = TvAssistOperationReceipt(
+      requestId: existing.requestId,
+      action: existing.action,
+      ok: ok,
+      result: result,
+      reason: ok ? TvAssistRejectReason.none : reason,
+      retryable: ok ? false : retryable,
+      message: message.isNotEmpty ? message : (ok ? '电视已应用该操作' : '电视未应用该操作'),
+      payload: _sanitizeReceiptPayload(payload),
+      atMs: _now().millisecondsSinceEpoch,
+    );
+    _storeReceipt(receipt);
+    metrics.operationReceiptUpdated++;
+    if (ok) {
+      metrics.operationApplied++;
+    } else {
+      metrics.operationRejectedByTv++;
+    }
+    _event({
+      'type': 'operation',
+      'requestId': requestId,
+      'action': receipt.action.wire,
+      'result': receipt.result,
+      'reason': receipt.reason.wire,
+      'updated': true,
+    });
+    _emit();
+    return true;
+  }
+
+  TvAssistOperationReceipt _rejectPendingOperation(
+    _PendingOperation op, {
+    required TvAssistRejectReason reason,
+    required String message,
+    required bool retryable,
+  }) {
+    final receipt = _finalizePendingOperation(
+      op,
+      ok: false,
+      result: TvAssistResult.rejected,
+      reason: reason,
+      message: message,
+      retryable: retryable,
+    );
+    metrics.operationRejectedByTv++;
+    _event({
+      'type': 'operation',
+      'requestId': op.requestId,
+      'action': op.action.wire,
+      'result': TvAssistResult.rejected,
+      'reason': reason.wire,
+    });
+    _emit();
+    return receipt;
   }
 
   // ---------------------------------------------------------------------------
@@ -554,9 +897,12 @@ class TvAssistService {
   void _endSession(String reason, String message, {required bool expired}) {
     final hadSession = _session != null;
     final hadPending = _pending != null;
+    _sessionEpoch++;
     _session = null;
     _pending = null;
     _approvedPending.clear();
+    _dropPendingOperation(expired: expired);
+    _receipts.clear();
     _dedupe.clear();
     _holds.clear();
     _sessionActionTimes.clear();
@@ -615,6 +961,25 @@ class TvAssistService {
       final now = _now();
       var changed = false;
       _cleanupHolds(now);
+      final pendingOp = _pendingOperation;
+      if (pendingOp != null && !now.isBefore(pendingOp.expiresAt)) {
+        // 待确认操作超时：作废回执为 expired，并回收字幕临时内容。
+        _finalizePendingOperation(
+          pendingOp,
+          ok: false,
+          result: TvAssistResult.expired,
+          reason: TvAssistRejectReason.expired,
+          message: '等待电视确认已超时，操作已失效',
+        );
+        metrics.operationExpired++;
+        _event({
+          'type': 'operation',
+          'requestId': pendingOp.requestId,
+          'action': pendingOp.action.wire,
+          'result': TvAssistResult.expired,
+        });
+        changed = true;
+      }
       _approvedPending.removeWhere((_, p) {
         final at = p.approvedAt;
         return at == null || now.difference(at) > limits.approvedTokenGrace;
@@ -670,14 +1035,26 @@ class TvAssistService {
     _statesController.add(_buildState());
   }
 
+  bool _hasSubscriptionValue() => hasSubscriptionProvider?.call() == true;
+
+  /// 当前属于 [session] 的待确认操作（仅内存、未过期）。
+  _PendingOperation? _pendingOperationFor(_Session session) {
+    final op = _pendingOperation;
+    if (op == null) return null;
+    if (!identical(op.session, session)) return null;
+    return op;
+  }
+
   TvAssistSessionState _buildState() {
     final now = _now();
+    final hasSub = _hasSubscriptionValue();
     switch (_phase) {
       case TvAssistPhase.off:
         return TvAssistSessionState(
           phase: TvAssistPhase.off,
           tvName: _tvName,
           message: _message,
+          hasSubscription: hasSub,
         );
       case TvAssistPhase.waitingScan:
         return TvAssistSessionState(
@@ -693,6 +1070,7 @@ class TvAssistService {
           canControl: false,
           awaitingConfirm: false,
           message: _message,
+          hasSubscription: hasSub,
         );
       case TvAssistPhase.waitingConfirm:
         final p = _pending;
@@ -710,6 +1088,8 @@ class TvAssistService {
           canControl: false,
           awaitingConfirm: true,
           message: _message.isEmpty ? '等待电视确认' : _message,
+          hasSubscription: hasSub,
+          verifyCode: p?.verifyCode ?? '',
         );
       case TvAssistPhase.connected:
         final s = _session;
@@ -718,9 +1098,11 @@ class TvAssistService {
             phase: TvAssistPhase.ended,
             tvName: _tvName,
             message: '连接已结束',
+            hasSubscription: hasSub,
           );
         }
         final expiresAt = _sessionExpiresAt(s);
+        final pending = _pendingOperationFor(s);
         return TvAssistSessionState(
           phase: TvAssistPhase.connected,
           sessionId: s.sessionId,
@@ -735,6 +1117,11 @@ class TvAssistService {
           canControl: true,
           awaitingConfirm: false,
           message: '',
+          hasSubscription: hasSub,
+          verifyCode: s.verifyCode,
+          pendingAction: pending?.action.wire ?? '',
+          pendingRequestId: pending?.requestId ?? '',
+          pendingSinceMs: pending?.createdAt.millisecondsSinceEpoch ?? 0,
         );
       case TvAssistPhase.ended:
       case TvAssistPhase.expired:
@@ -743,6 +1130,7 @@ class TvAssistService {
           sessionId: _sessionId,
           tvName: _tvName,
           message: _message,
+          hasSubscription: hasSub,
         );
     }
   }
@@ -762,6 +1150,7 @@ class TvAssistService {
     final now = _now();
     final expiresAt = _sessionExpiresAt(s);
     final remaining = _remainingMs(expiresAt, now);
+    final pending = _pendingOperationFor(s);
     return TvAssistSessionState(
       phase: TvAssistPhase.connected,
       sessionId: s.sessionId,
@@ -771,9 +1160,14 @@ class TvAssistService {
       createdAtMs: s.createdAt.millisecondsSinceEpoch,
       expiresAtMs: expiresAt.millisecondsSinceEpoch,
       remainingMs: remaining,
-      canControl: remaining > 0,
+      canControl: remaining > 0 && _sessionContextValid(s),
       awaitingConfirm: false,
       message: '',
+      hasSubscription: _hasSubscriptionValue(),
+      verifyCode: s.verifyCode,
+      pendingAction: pending?.action.wire ?? '',
+      pendingRequestId: pending?.requestId ?? '',
+      pendingSinceMs: pending?.createdAt.millisecondsSinceEpoch ?? 0,
     );
   }
 
@@ -791,17 +1185,21 @@ class TvAssistService {
       canControl: false,
       awaitingConfirm: true,
       message: p.switchRequest ? '等待电视确认更换手机' : '等待电视确认',
+      hasSubscription: _hasSubscriptionValue(),
+      verifyCode: p.verifyCode,
     );
   }
 
   TvAssistSessionState _publicState() {
     final now = _now();
+    final hasSub = _hasSubscriptionValue();
     switch (_phase) {
       case TvAssistPhase.off:
         return TvAssistSessionState(
           phase: TvAssistPhase.off,
           tvName: _tvName,
           message: _message,
+          hasSubscription: hasSub,
         );
       case TvAssistPhase.waitingScan:
         return TvAssistSessionState(
@@ -810,6 +1208,7 @@ class TvAssistService {
           remainingMs: _remainingMs(_entryExpiresAt, now),
           canControl: false,
           awaitingConfirm: false,
+          hasSubscription: hasSub,
         );
       case TvAssistPhase.waitingConfirm:
         return TvAssistSessionState(
@@ -818,6 +1217,7 @@ class TvAssistService {
           remainingMs: _remainingMs(_entryExpiresAt, now),
           canControl: false,
           awaitingConfirm: true,
+          hasSubscription: hasSub,
         );
       case TvAssistPhase.connected:
         final s = _session;
@@ -827,6 +1227,7 @@ class TvAssistService {
           remainingMs: s == null ? 0 : _remainingMs(_sessionExpiresAt(s), now),
           canControl: false,
           awaitingConfirm: false,
+          hasSubscription: hasSub,
         );
       case TvAssistPhase.ended:
       case TvAssistPhase.expired:
@@ -834,6 +1235,7 @@ class TvAssistService {
           phase: _phase,
           tvName: _tvName,
           message: _message,
+          hasSubscription: hasSub,
         );
     }
   }
@@ -1068,6 +1470,21 @@ class TvAssistService {
           state: _phoneStateForSession(session),
         );
       }
+      // 受限操作已产生最终回执（applied/rejected/expired/invalidated）时，
+      // 重复提交同一请求编号直接返回该回执，不重复执行。
+      final receipt = _receipts[request.requestId];
+      if (receipt != null) {
+        metrics.operationDeduplicated++;
+        _event({
+          'type': 'operation',
+          'requestId': request.requestId,
+          'action': request.action.wire,
+          'result': receipt.result,
+          'reason': receipt.reason.wire,
+          'duplicate': true,
+        });
+        return _withDuplicate(_receiptResponse(receipt, session));
+      }
       final original = await existing.future;
       metrics.actionsDeduplicated++;
       _event({
@@ -1180,8 +1597,12 @@ class TvAssistService {
         state: _staleState(),
       );
     }
+    if (_isOperationAction(request.action)) metrics.operationRequests++;
     final invalid = _validateParams(request);
     if (invalid != null) {
+      if (_isOperationAction(request.action)) {
+        metrics.operationValidationRejected++;
+      }
       metrics.actionsInvalid++;
       metrics.actionsRejected++;
       _event({
@@ -1319,6 +1740,9 @@ class TvAssistService {
         message: '电视尚未接入操作处理',
         state: _phoneStateForSession(session),
       );
+    }
+    if (_isOperationAction(request.action)) {
+      return _submitOperation(session, request);
     }
     session.lastActivityAt = now;
     _sessionActionTimes.add(now);
@@ -1469,6 +1893,313 @@ class TvAssistService {
           : _defaultRejectMessage(reason),
       state: _phoneStateForSession(session),
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 06-02 受限操作：提交（只登记待确认）与回执
+  // ---------------------------------------------------------------------------
+
+  bool _isOperationAction(TvAssistAction action) =>
+      action == TvAssistAction.submitLive ||
+      action == TvAssistAction.submitEpg ||
+      action == TvAssistAction.submitSubtitle ||
+      action == TvAssistAction.pushPlayback;
+
+  /// 受限操作校验通过后只登记为待确认并回 `pending`，绝不直接执行；
+  /// 真正应用由电视本机 [approveOperation] 触发。
+  Future<TvAssistResponse> _submitOperation(
+    _Session session,
+    TvAssistRequest request,
+  ) async {
+    final now = _now();
+    final existing = _pendingOperation;
+    if (existing != null) {
+      final active =
+          identical(existing.session, session) &&
+          now.isBefore(existing.expiresAt);
+      if (active) {
+        metrics.operationPendingBusy++;
+        metrics.actionsRejected++;
+        _event({
+          'type': 'operation',
+          'requestId': request.requestId,
+          'action': request.action.wire,
+          'result': 'rejected',
+          'reason': TvAssistRejectReason.busy.wire,
+        });
+        return TvAssistResponse.rejected(
+          requestId: request.requestId,
+          reason: TvAssistRejectReason.busy,
+          retryable: true,
+          message: '已有待电视确认的操作，请先处理或稍候',
+          state: _phoneStateForSession(session),
+        );
+      }
+      final expired = !now.isBefore(existing.expiresAt);
+      final result = expired
+          ? TvAssistResult.expired
+          : TvAssistResult.invalidated;
+      final reason = expired
+          ? TvAssistRejectReason.expired
+          : TvAssistRejectReason.unauthorized;
+      _finalizePendingOperation(
+        existing,
+        ok: false,
+        result: result,
+        reason: reason,
+        message: expired ? '等待电视确认已超时，操作已失效' : '连接已变化，待确认操作已失效',
+      );
+      if (expired) {
+        metrics.operationExpired++;
+      } else {
+        metrics.operationInvalidated++;
+      }
+      _event({
+        'type': 'operation',
+        'requestId': existing.requestId,
+        'action': existing.action.wire,
+        'result': result,
+        'reason': reason.wire,
+      });
+    }
+    final params = request.params;
+    var commandParams = <String, dynamic>{};
+    var subtitleName = '';
+    var subtitleLanguage = '';
+    String? subtitleContent;
+    var subtitleBytes = 0;
+    var subtitlePreview = '';
+    switch (request.action) {
+      case TvAssistAction.submitLive:
+      case TvAssistAction.submitEpg:
+        final url = (params['url'] as String).trim();
+        final name = (params['name'] as String?)?.trim() ?? '';
+        commandParams = <String, dynamic>{
+          'url': url,
+          if (name.isNotEmpty) 'name': name,
+        };
+      case TvAssistAction.submitSubtitle:
+        final name = (params['name'] as String).trim();
+        final language = (params['language'] as String?)?.trim() ?? '';
+        final content = params['content'] as String;
+        subtitleName = name;
+        subtitleLanguage = language;
+        subtitleContent = content;
+        subtitleBytes = utf8.encode(content).length;
+        subtitlePreview = _subtitlePreview(content);
+        commandParams = <String, dynamic>{
+          'name': name,
+          if (language.isNotEmpty) 'language': language,
+        };
+      case TvAssistAction.pushPlayback:
+        final url = (params['url'] as String).trim();
+        final title = (params['title'] as String).trim();
+        final episodeName = (params['episodeName'] as String?)?.trim() ?? '';
+        final position = params['positionMs'];
+        commandParams = <String, dynamic>{
+          'url': url,
+          'title': title,
+          if (episodeName.isNotEmpty) 'episodeName': episodeName,
+          if (position is num) 'positionMs': position.toInt(),
+        };
+      default:
+        break;
+    }
+    final op = _PendingOperation(
+      session: session,
+      requestId: request.requestId,
+      action: request.action,
+      phoneLabel: session.phoneLabel,
+      params: Map<String, dynamic>.unmodifiable(commandParams),
+      createdAt: now,
+      expiresAt: now.add(limits.pendingOperationTtl),
+      subtitleContent: subtitleContent,
+      subtitleBytes: subtitleBytes,
+      subtitlePreview: subtitlePreview,
+      subtitleName: subtitleName,
+      subtitleLanguage: subtitleLanguage,
+    );
+    _pendingOperation = op;
+    session.lastActivityAt = now;
+    _sessionActionTimes.add(now);
+    if (op.isSubtitle) {
+      metrics.operationSubtitleTempHeldBytes += subtitleBytes;
+      if (metrics.operationSubtitleTempHeldBytes >
+          metrics.operationSubtitleBytesPeak) {
+        metrics.operationSubtitleBytesPeak =
+            metrics.operationSubtitleTempHeldBytes;
+      }
+    }
+    metrics.operationPendingCreated++;
+    _event({
+      'type': 'operation',
+      'requestId': request.requestId,
+      'action': request.action.wire,
+      'result': TvAssistResult.pending,
+    });
+    _emit();
+    final label = switch (request.action) {
+      TvAssistAction.submitLive => '直播源',
+      TvAssistAction.submitEpg => 'EPG 地址',
+      TvAssistAction.submitSubtitle => '字幕',
+      TvAssistAction.pushPlayback => '播放推送',
+      _ => '操作',
+    };
+    return TvAssistResponse.pending(
+      requestId: request.requestId,
+      message: '已收到，等待电视本机确认$label',
+      state: _phoneStateForSession(session),
+      payload: <String, dynamic>{
+        'action': request.action.wire,
+        'expiresAtMs': op.expiresAt.millisecondsSinceEpoch,
+      },
+    );
+  }
+
+  String _subtitlePreview(String content) {
+    final text = content.startsWith('\uFEFF') ? content.substring(1) : content;
+    final flat = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (flat.length <= 60) return flat;
+    return '${flat.substring(0, 60)}…';
+  }
+
+  /// 把待确认操作结算为最终回执：移出槽位、回收字幕正文、按需保存回执。
+  TvAssistOperationReceipt _finalizePendingOperation(
+    _PendingOperation op, {
+    required bool ok,
+    required String result,
+    required TvAssistRejectReason reason,
+    String message = '',
+    bool retryable = false,
+    Map<String, dynamic> payload = const <String, dynamic>{},
+    bool store = true,
+  }) {
+    if (identical(_pendingOperation, op)) _pendingOperation = null;
+    _releaseSubtitleContent(op);
+    final receipt = TvAssistOperationReceipt(
+      requestId: op.requestId,
+      action: op.action,
+      ok: ok,
+      result: result,
+      reason: reason,
+      retryable: retryable,
+      message: message,
+      payload: payload,
+      atMs: _now().millisecondsSinceEpoch,
+    );
+    if (store) _storeReceipt(receipt);
+    return receipt;
+  }
+
+  void _storeReceipt(TvAssistOperationReceipt receipt) {
+    _receipts[receipt.requestId] = receipt;
+    while (_receipts.length > limits.maxReceiptEntries) {
+      _receipts.remove(_receipts.keys.first);
+    }
+  }
+
+  void _releaseSubtitleContent(_PendingOperation op) {
+    if (op.subtitleContent == null) return;
+    final bytes = op.subtitleBytes;
+    op.subtitleContent = null;
+    metrics.operationSubtitleTempHeldBytes -= bytes;
+    if (metrics.operationSubtitleTempHeldBytes < 0) {
+      metrics.operationSubtitleTempHeldBytes = 0;
+    }
+    metrics.operationSubtitleTempCleared += bytes;
+  }
+
+  void _clearPendingOperation() {
+    final op = _pendingOperation;
+    if (op != null) _releaseSubtitleContent(op);
+    _pendingOperation = null;
+  }
+
+  /// 连接结束/过期时作废待确认操作（回执不保留：会话已结束）。
+  void _dropPendingOperation({required bool expired}) {
+    final op = _pendingOperation;
+    if (op == null) return;
+    final result = expired
+        ? TvAssistResult.expired
+        : TvAssistResult.invalidated;
+    final reason = expired
+        ? TvAssistRejectReason.expired
+        : TvAssistRejectReason.unauthorized;
+    _finalizePendingOperation(
+      op,
+      ok: false,
+      result: result,
+      reason: reason,
+      message: expired ? '连接已过期，待确认操作已失效' : '连接已结束，待确认操作已失效',
+      store: false,
+    );
+    if (expired) {
+      metrics.operationExpired++;
+    } else {
+      metrics.operationInvalidated++;
+    }
+    _event({
+      'type': 'operation',
+      'requestId': op.requestId,
+      'action': op.action.wire,
+      'result': result,
+      'reason': reason.wire,
+    });
+  }
+
+  TvAssistResponse _receiptResponse(
+    TvAssistOperationReceipt receipt,
+    _Session session,
+  ) {
+    return TvAssistResponse(
+      requestId: receipt.requestId,
+      ok: receipt.ok,
+      result: receipt.result,
+      reason: receipt.reason,
+      retryable: receipt.retryable,
+      message: receipt.message,
+      state: _phoneStateForSession(session),
+      payload: receipt.payload,
+    );
+  }
+
+  /// 回执摘要只保留脱敏的计数/布尔/短文本；丢弃疑似地址、正文或凭据字段。
+  Map<String, dynamic> _sanitizeReceiptPayload(Map<String, dynamic> raw) {
+    final out = <String, dynamic>{};
+    for (final entry in raw.entries) {
+      final key = entry.key.toString();
+      final lower = key.toLowerCase();
+      if (lower.contains('content') ||
+          lower.contains('url') ||
+          lower.contains('token') ||
+          lower.contains('secret') ||
+          lower.contains('password') ||
+          lower.contains('credential')) {
+        continue;
+      }
+      final value = entry.value;
+      if (value is num || value is bool) {
+        out[key] = value;
+      } else if (value is String) {
+        final text = value.trim();
+        if (text.length <= 120 && !_hasControlChars(text)) {
+          out[key] = text;
+        }
+      } else if (value is List) {
+        final list = <Object?>[];
+        for (final item in value.take(20)) {
+          if (item is num || item is bool) {
+            list.add(item);
+          } else if (item is String &&
+              item.length <= 120 &&
+              !_hasControlChars(item)) {
+            list.add(item);
+          }
+        }
+        out[key] = list;
+      }
+    }
+    return out;
   }
 
   String _defaultRejectMessage(TvAssistRejectReason reason) {
@@ -1625,7 +2356,351 @@ class TvAssistService {
       case TvAssistAction.nextEpisode:
         if (params.isNotEmpty) return invalid('该动作不接受参数');
         return null;
+      case TvAssistAction.submitLive:
+        if (!onlyKeys(const {'url', 'name'})) {
+          return invalid('直播源请求包含未约定的参数');
+        }
+        final urlError = _validateHttpTarget(
+          params['url'],
+          maxLength: kTvAssistMaxLiveUrlLength,
+          label: '直播源地址',
+        );
+        if (urlError != null) return invalid(urlError);
+        final liveUri = Uri.parse((params['url'] as String).trim());
+        if (!_isAllowedLiveTarget(liveUri)) {
+          return invalid('直播源地址需指向 m3u/m3u8/txt 等播放列表，不接受该目标类型');
+        }
+        final name = params['name'];
+        if (name != null) {
+          if (name is! String ||
+              name.trim().length > 80 ||
+              _hasControlChars(name)) {
+            return invalid('直播源名称格式无效或超过 80 字');
+          }
+        }
+        return null;
+      case TvAssistAction.submitEpg:
+        if (!onlyKeys(const {'url', 'name'})) {
+          return invalid('EPG 请求包含未约定的参数');
+        }
+        final urlError = _validateHttpTarget(
+          params['url'],
+          maxLength: kTvAssistMaxEpgUrlLength,
+          label: 'EPG 地址',
+        );
+        if (urlError != null) return invalid(urlError);
+        final epgUri = Uri.parse((params['url'] as String).trim());
+        if (!_isAllowedEpgTarget(epgUri)) {
+          return invalid('EPG 地址需指向 XMLTV 文件（.xml / .xml.gz）');
+        }
+        final name = params['name'];
+        if (name != null) {
+          if (name is! String ||
+              name.trim().length > 80 ||
+              _hasControlChars(name)) {
+            return invalid('EPG 名称格式无效或超过 80 字');
+          }
+        }
+        return null;
+      case TvAssistAction.submitSubtitle:
+        if (!onlyKeys(const {'name', 'content', 'language'})) {
+          return invalid('字幕请求包含未约定的参数');
+        }
+        final rawName = params['name'];
+        if (rawName is! String) return invalid('字幕文件名格式无效');
+        final nameError = _validateSubtitleName(rawName);
+        if (nameError != null) return invalid(nameError);
+        final rawContent = params['content'];
+        if (rawContent is! String) return invalid('字幕内容格式无效');
+        final contentError = _validateSubtitleContent(
+          rawName.trim(),
+          rawContent,
+        );
+        if (contentError != null) return invalid(contentError);
+        final language = params['language'];
+        if (language != null) {
+          if (language is! String) return invalid('字幕语言标识格式无效');
+          final lang = language.trim();
+          if (lang.isNotEmpty &&
+              (lang.length > 16 ||
+                  !RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(lang))) {
+            return invalid('字幕语言标识格式无效（如 zh、en、zh-CN）');
+          }
+        }
+        return null;
+      case TvAssistAction.pushPlayback:
+        if (!onlyKeys(const {'url', 'title', 'episodeName', 'positionMs'})) {
+          return invalid('播放推送包含未约定的参数');
+        }
+        final urlError = _validateHttpTarget(
+          params['url'],
+          maxLength: kTvAssistMaxPlaybackUrlLength,
+          label: '播放地址',
+        );
+        if (urlError != null) return invalid(urlError);
+        final pushUri = Uri.parse((params['url'] as String).trim());
+        if (!_isAllowedPlaybackTarget(pushUri)) {
+          return invalid('播放地址需指向视频或流媒体地址，不接受该目标类型');
+        }
+        final title = params['title'];
+        if (title is! String) return invalid('推送标题格式无效');
+        final trimmedTitle = title.trim();
+        if (trimmedTitle.isEmpty ||
+            trimmedTitle.length > kTvAssistMaxPushTitleLength ||
+            _hasControlChars(trimmedTitle)) {
+          return invalid('推送标题不能为空且不超过 $kTvAssistMaxPushTitleLength 字');
+        }
+        final episodeName = params['episodeName'];
+        if (episodeName != null) {
+          if (episodeName is! String ||
+              episodeName.trim().length > kTvAssistMaxPushTitleLength ||
+              _hasControlChars(episodeName)) {
+            return invalid('剧集名称格式无效或超过 $kTvAssistMaxPushTitleLength 字');
+          }
+        }
+        final position = params['positionMs'];
+        if (position != null) {
+          if (position is! num ||
+              position.isNaN ||
+              position.isInfinite ||
+              position < 0 ||
+              position > 7 * 24 * 3600 * 1000) {
+            return invalid('播放位置无效（需为非负毫秒数）');
+          }
+        }
+        return null;
     }
+  }
+
+  /// http/https 目标地址基础校验（返回错误文案；null 表示通过）。
+  String? _validateHttpTarget(
+    Object? raw, {
+    required int maxLength,
+    required String label,
+  }) {
+    if (raw is! String) return '$label格式无效';
+    final url = raw.trim();
+    if (url.isEmpty || url.length > maxLength) {
+      return '$label为空或超过 $maxLength 字符';
+    }
+    if (_hasControlChars(url)) return '$label包含控制字符';
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return '$label仅支持 http/https 地址';
+    }
+    if (uri.userInfo.isNotEmpty || _hasSensitiveCredential(uri)) {
+      return '弱保护传输不接收含账号、口令或令牌的地址，请在电视本地操作';
+    }
+    if (_isBlockedTargetHost(uri.host)) {
+      return '$label不能指向本机、回环或链路本地地址';
+    }
+    return null;
+  }
+
+  /// 拒绝指向本机回环/未指定/链路本地/组播的地址，避免把受限操作变成
+  /// 访问电视本机服务的通用入口。
+  bool _isBlockedTargetHost(String host) {
+    final raw = host.trim().toLowerCase();
+    if (raw.isEmpty) return true;
+    if (raw == 'localhost' || raw.endsWith('.localhost')) return true;
+    final literal = raw.startsWith('[') && raw.endsWith(']')
+        ? raw.substring(1, raw.length - 1)
+        : raw;
+    final ip = InternetAddress.tryParse(literal);
+    if (ip == null) return false;
+    if (ip.isLoopback || ip.isLinkLocal || ip.isMulticast) return true;
+    if (ip.type == InternetAddressType.IPv4 &&
+        ip.rawAddress.every((b) => b == 0)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// URL 路径最后一段的扩展名（小写；无扩展名返回空串）。
+  String _urlExtension(Uri uri) {
+    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (segments.isEmpty) return '';
+    final last = segments.last.toLowerCase();
+    final dot = last.lastIndexOf('.');
+    if (dot <= 0 || dot == last.length - 1) return '';
+    final ext = last.substring(dot + 1);
+    return ext.length > 8 ? '' : ext;
+  }
+
+  bool _isAllowedLiveTarget(Uri uri) {
+    final ext = _urlExtension(uri);
+    const allowed = <String>{
+      '',
+      'm3u',
+      'm3u8',
+      'txt',
+      'tv',
+      'list',
+      'json',
+      'php',
+      'asp',
+      'aspx',
+      'jsp',
+      'cgi',
+      'do',
+      'action',
+    };
+    return allowed.contains(ext);
+  }
+
+  bool _isAllowedEpgTarget(Uri uri) {
+    final ext = _urlExtension(uri);
+    final last = uri.pathSegments.isEmpty
+        ? ''
+        : uri.pathSegments.last.toLowerCase();
+    if (ext == 'xml' || ext == 'xmltv') return true;
+    if (last.endsWith('.xml.gz') || last.endsWith('.xmltv.gz')) return true;
+    if (ext == 'gz' && last.contains('xml')) return true;
+    final lowerPath = uri.path.toLowerCase();
+    return lowerPath.contains('xmltv') || lowerPath.contains('epg');
+  }
+
+  bool _isAllowedPlaybackTarget(Uri uri) {
+    final ext = _urlExtension(uri);
+    const allowed = <String>{
+      '',
+      'mp4',
+      'mkv',
+      'webm',
+      'm3u8',
+      'm3u',
+      'flv',
+      'ts',
+      'mov',
+      'm4v',
+      'avi',
+      'wmv',
+      'mpg',
+      'mpeg',
+      'rmvb',
+      '3gp',
+      'ogv',
+      'php',
+      'asp',
+      'aspx',
+      'jsp',
+      'cgi',
+      'do',
+      'action',
+    };
+    return allowed.contains(ext);
+  }
+
+  /// 字幕文件名校验：仅白名单文本扩展名；禁止路径分隔符、控制字符、Windows
+  /// 非法字符、保留设备名与相对路径片段。
+  String? _validateSubtitleName(String raw) {
+    final name = raw.trim();
+    if (name.isEmpty) return '字幕文件名为空';
+    if (name.length > kTvAssistMaxSubtitleNameLength) {
+      return '字幕文件名超过 $kTvAssistMaxSubtitleNameLength 字符';
+    }
+    if (_hasControlChars(name)) return '字幕文件名包含控制字符';
+    if (name.contains('/') || name.contains('\\')) {
+      return '字幕文件名不能包含路径分隔符';
+    }
+    if (RegExp(r'[:*?"<>|]').hasMatch(name)) {
+      return '字幕文件名包含非法字符';
+    }
+    if (name.startsWith('.') ||
+        name.endsWith('.') ||
+        name == '.' ||
+        name == '..') {
+      return '字幕文件名不能以点开头或结尾';
+    }
+    final lower = name.toLowerCase();
+    String? ext;
+    for (final candidate in const ['.srt', '.ass', '.ssa', '.vtt']) {
+      if (lower.endsWith(candidate)) {
+        ext = candidate;
+        break;
+      }
+    }
+    if (ext == null) return '仅支持 .srt/.ass/.ssa/.vtt 文本字幕';
+    final base = name.substring(0, name.length - ext.length).trim();
+    if (base.isEmpty) return '字幕文件名缺少名称';
+    final stem = base.split('.').first.toUpperCase();
+    if (RegExp(r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$').hasMatch(stem)) {
+      return '字幕文件名使用了系统保留名称';
+    }
+    return null;
+  }
+
+  /// 字幕内容校验：UTF-8 文本、体积上限、拒绝空内容/错误编码/伪装内容，
+  /// 并按扩展名核对格式特征（时间轴 / WEBVTT 头 / ASS 段）。
+  String? _validateSubtitleContent(String name, String content) {
+    final bytes = utf8.encode(content);
+    if (bytes.isEmpty) return '字幕内容为空';
+    if (bytes.length > kTvAssistMaxSubtitleBytes) {
+      return '字幕内容超过 ${kTvAssistMaxSubtitleBytes ~/ 1024}KB 上限';
+    }
+    final text = content.startsWith('\uFEFF') ? content.substring(1) : content;
+    if (text.trim().isEmpty) return '字幕内容为空';
+    if (text.contains('\uFFFD') || content.contains('\uFFFD')) {
+      return '字幕编码无效，请使用 UTF-8 文本';
+    }
+    for (final unit in text.codeUnits) {
+      if (unit == 0x09 || unit == 0x0a || unit == 0x0d) continue;
+      if (unit < 0x20 || unit == 0x7f) {
+        return '字幕内容包含二进制或控制字符';
+      }
+    }
+    final lower = text.toLowerCase();
+    if (lower.contains('<script') ||
+        lower.contains('<html') ||
+        lower.contains('<!doctype') ||
+        lower.contains('<iframe') ||
+        lower.contains('<?php') ||
+        lower.contains('javascript:')) {
+      return '字幕内容疑似伪装内容（含脚本或网页标记）';
+    }
+    if (text.startsWith('MZ') ||
+        text.startsWith('PK\u0003\u0004') ||
+        text.startsWith('\u007fELF') ||
+        text.startsWith('%PDF-')) {
+      return '字幕内容疑似伪装内容（非文本文件）';
+    }
+    final ext = name.toLowerCase();
+    if (ext.endsWith('.srt')) {
+      final cue = RegExp(
+        r'\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}',
+      );
+      if (!cue.hasMatch(text)) {
+        return '字幕内容不符合 SRT 格式（缺少时间轴）';
+      }
+      return null;
+    }
+    if (ext.endsWith('.vtt')) {
+      final firstLine = text
+          .split('\n')
+          .map((line) => line.trim())
+          .firstWhere((line) => line.isNotEmpty, orElse: () => '');
+      if (!RegExp(r'^WEBVTT(\s|$)').hasMatch(firstLine)) {
+        return '字幕内容不符合 WebVTT 格式（缺少 WEBVTT 头）';
+      }
+      if (!text.contains('-->')) {
+        return '字幕内容不符合 WebVTT 格式（缺少时间轴）';
+      }
+      return null;
+    }
+    // .ass / .ssa
+    if (!lower.contains('[script info]') ||
+        !lower.contains('[events]') ||
+        !RegExp(
+          r'^\s*dialogue\s*:',
+          caseSensitive: false,
+          multiLine: true,
+        ).hasMatch(text)) {
+      return '字幕内容不符合 ASS/SSA 格式（缺少 Script Info/Events/Dialogue）';
+    }
+    return null;
   }
 
   bool _hasControlChars(String value) {
@@ -1822,17 +2897,40 @@ class TvAssistService {
     HttpResponse res,
     InternetAddress remote,
   ) async {
-    final body = await _readJsonBody(request, res);
-    if (body == null) return;
-    final response = _apply(body, remote, remote.address);
+    final raw = await _readJsonBody(request, res);
+    if (raw == null) return;
+    final response = _apply(raw.data, remote, remote.address);
     await _json(res, 200, response.toJson());
   }
 
   Future<void> _handleActionHttp(HttpRequest request, HttpResponse res) async {
     final token = _sessionTokenOf(request);
-    final body = await _readJsonBody(request, res);
-    if (body == null) return;
+    // 动作接口允许字幕正文（≤256KB，含 JSON 转义开销）；非字幕动作仍按
+    // limits.maxBodyBytes 限制，避免以字幕额度放大普通请求。
+    final raw = await _readJsonBody(
+      request,
+      res,
+      maxBytes: limits.maxActionBodyBytes,
+    );
+    if (raw == null) return;
+    final body = raw.data;
     final rawRequestId = (body['requestId'] ?? '').toString().trim();
+    final earlyAction = TvAssistAction.tryFromWire(body['action']);
+    if (raw.bytes > limits.maxBodyBytes &&
+        earlyAction != TvAssistAction.submitSubtitle) {
+      metrics.actionsInvalid++;
+      metrics.actionsRejected++;
+      await _json(res, 413, <String, dynamic>{
+        'protocolVersion': kTvAssistProtocolVersion,
+        'requestId': rawRequestId,
+        'ok': false,
+        'result': 'rejected',
+        'reason': TvAssistRejectReason.invalidParams.wire,
+        'retryable': false,
+        'message': '请求内容过大',
+      });
+      return;
+    }
     if (token.isEmpty) {
       metrics.actionsUnauthorized++;
       metrics.actionsRejected++;
@@ -2165,20 +3263,22 @@ class TvAssistService {
     );
   }
 
-  Future<Map<String, dynamic>?> _readJsonBody(
+  Future<({Map<String, dynamic> data, int bytes})?> _readJsonBody(
     HttpRequest request,
-    HttpResponse res,
-  ) async {
+    HttpResponse res, {
+    int? maxBytes,
+  }) async {
     final contentType = request.headers.contentType;
     if (contentType == null ||
         contentType.mimeType.toLowerCase() != 'application/json') {
       await _plainError(res, 415, 'unsupportedMediaType');
       return null;
     }
+    final limit = maxBytes ?? limits.maxBodyBytes;
     final builder = BytesBuilder(copy: false);
     await for (final chunk in request) {
       builder.add(chunk);
-      if (builder.length > limits.maxBodyBytes) {
+      if (builder.length > limit) {
         await _json(res, 413, <String, dynamic>{
           'protocolVersion': kTvAssistProtocolVersion,
           'requestId': '',
@@ -2204,9 +3304,10 @@ class TvAssistService {
       return null;
     }
     try {
-      final decoded = jsonDecode(utf8.decode(builder.takeBytes()));
+      final rawBytes = builder.takeBytes();
+      final decoded = jsonDecode(utf8.decode(rawBytes));
       if (decoded is! Map) throw const FormatException('not map');
-      return Map<String, dynamic>.from(decoded);
+      return (data: Map<String, dynamic>.from(decoded), bytes: rawBytes.length);
     } catch (_) {
       await _json(res, 400, <String, dynamic>{
         'protocolVersion': kTvAssistProtocolVersion,
@@ -2550,6 +3651,7 @@ class _Session {
     required this.sessionId,
     required this.memberId,
     required this.phoneLabel,
+    required this.verifyCode,
     required this.token,
     required this.createdAt,
     required this.lastActivityAt,
@@ -2559,11 +3661,71 @@ class _Session {
   final String sessionId;
   final String memberId;
   final String phoneLabel;
+
+  /// 批准该手机申请时电视与手机一致的 6 位核对码（与令牌、配对短码分开）。
+  final String verifyCode;
   final String token;
   final DateTime createdAt;
   DateTime lastActivityAt;
   final DateTime maxExpiresAt;
 }
+
+/// 受限操作的待确认记录（仅内存）：字幕正文单独存放，不进入快照与日志。
+class _PendingOperation {
+  _PendingOperation({
+    required this.session,
+    required this.requestId,
+    required this.action,
+    required this.phoneLabel,
+    required this.params,
+    required this.createdAt,
+    required this.expiresAt,
+    this.subtitleContent,
+    this.subtitleBytes = 0,
+    this.subtitlePreview = '',
+    this.subtitleName = '',
+    this.subtitleLanguage = '',
+  });
+
+  final _Session session;
+  final String requestId;
+  final TvAssistAction action;
+  final String phoneLabel;
+
+  /// 规整后的参数（字幕不含正文）；批准时据此构造给宿主的命令。
+  final Map<String, dynamic> params;
+  final DateTime createdAt;
+  final DateTime expiresAt;
+  String? subtitleContent;
+  final int subtitleBytes;
+  final String subtitlePreview;
+  final String subtitleName;
+  final String subtitleLanguage;
+
+  bool get isSubtitle => action == TvAssistAction.submitSubtitle;
+
+  /// 交给宿主处理器的参数：字幕动作附带正文（仅内存传递，不落盘）。
+  Map<String, dynamic> commandParams() {
+    if (!isSubtitle) return Map<String, dynamic>.from(params);
+    return <String, dynamic>{...params, 'content': subtitleContent ?? ''};
+  }
+
+  TvAssistPendingOperation snapshot() => TvAssistPendingOperation(
+    requestId: requestId,
+    action: action,
+    phoneLabel: phoneLabel,
+    createdAtMs: createdAt.millisecondsSinceEpoch,
+    expiresAtMs: expiresAt.millisecondsSinceEpoch,
+    params: params,
+    subtitleBytes: subtitleBytes,
+    subtitlePreview: subtitlePreview,
+    subtitleName: subtitleName,
+    subtitleLanguage: subtitleLanguage,
+    contentHeld: subtitleContent != null,
+  );
+}
+
+typedef _OperationReceipt = TvAssistOperationReceipt;
 
 class _DedupeEntry {
   _DedupeEntry({

@@ -197,6 +197,122 @@ void main() {
     expect(refreshed, 1);
   });
 
+  testWidgets('已连接待确认操作：显示来源/影响、默认拒绝并脱敏', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    String? approved;
+    String? rejected;
+    String? canceled;
+    await tester.pumpWidget(
+      _host(
+        TvAssistPanel(
+          state: _state(TvAssistPhase.connected),
+          pendingOperations: const [
+            TvAssistPendingOperation(
+              requestId: 'req-live-1',
+              action: 'submitLive',
+              source: 'https://user:pass@example.invalid/live/list.m3u?token=secret-value',
+              impact: '预览新增直播源；拒绝保留旧配置。',
+              detail: '示例直播源',
+            ),
+          ],
+          onRefresh: () async {},
+          onCancel: () async {},
+          onApprove: (id) async => approved = id,
+          onReject: (id) async => rejected = id,
+          onCancelPending: (id) async => canceled = id,
+          onEnd: () async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('手机申请：直播源'), findsOneWidget);
+    expect(find.textContaining('预览新增直播源'), findsOneWidget);
+    expect(find.textContaining('example.invalid'), findsOneWidget);
+    expect(find.textContaining('secret-value'), findsNothing);
+    expect(find.textContaining('user:pass'), findsNothing);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'tv-assist-reject');
+    await tester.tap(find.byKey(const Key('tv-assist-op-allow-req-live-1')));
+    await tester.pumpAndSettle();
+    expect(approved, 'req-live-1');
+    await tester.tap(find.byKey(const Key('tv-assist-op-reject-req-live-1')));
+    await tester.pumpAndSettle();
+    expect(rejected, 'req-live-1');
+    await tester.tap(find.byKey(const Key('tv-assist-op-cancel-req-live-1')));
+    await tester.pumpAndSettle();
+    expect(canceled, 'req-live-1');
+  });
+
+  testWidgets('大字与窄横屏下待确认操作不溢出', (tester) async {
+    tester.view.physicalSize = const Size(800, 360);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(useMaterial3: true, brightness: Brightness.dark),
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(800, 360),
+            textScaler: TextScaler.linear(1.5),
+          ),
+          child: Scaffold(
+            body: SingleChildScrollView(
+              child: TvAssistPanel(
+                state: _state(TvAssistPhase.connected),
+                pendingOperations: const [
+                  TvAssistPendingOperation(
+                    requestId: 'req-sub-1',
+                    action: 'submitSubtitle',
+                    source: '当前播放：第 2 集',
+                    detail: 'example.srt · 中文',
+                  ),
+                ],
+                onRefresh: () async {},
+                onCancel: () async {},
+                onApprove: (_) async {},
+                onReject: (_) async {},
+                onEnd: () async {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final panel = tester.getSize(find.byKey(const Key('tv-assist-panel')));
+    expect(panel.width, lessThanOrEqualTo(800));
+  });
+
+  testWidgets('配对申请自带的 v2 核对码优先显示', (tester) async {
+    await tester.pumpWidget(
+      _host(
+        TvAssistPanel(
+          state: _state(TvAssistPhase.waitingConfirm),
+          pending: const [
+            TvAssistPairRequest(
+              requestId: 'req-2',
+              sessionId: 'sess-1',
+              phoneLabel: '手机浏览器',
+              verifyCode: '654321',
+              requestedAtMs: 1,
+            ),
+          ],
+          onRefresh: () async {},
+          onCancel: () async {},
+          onApprove: (_) async {},
+          onReject: (_) async {},
+          onEnd: () async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('654321'), findsOneWidget);
+  });
+
   testWidgets('窄屏竖屏、横屏和 16:9 TV 均不溢出且热区足够', (tester) async {
     for (final size in const [
       Size(360, 800),

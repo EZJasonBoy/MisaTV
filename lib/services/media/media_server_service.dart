@@ -4,6 +4,8 @@ import '../../models/media_server.dart';
 import '../../core/errors/app_error.dart';
 import '../../core/net/app_http.dart';
 import '../local_store.dart';
+import '../timeline_preview/media_server_timeline.dart';
+import '../timeline_preview/timeline_preview_contract.dart';
 import 'media_server_sync.dart';
 
 /// Emby / Jellyfin 操作失败（消息直接上屏）。
@@ -360,18 +362,111 @@ class MediaServerService {
     }
   }
 
-  /// 海报地址（没有主图返回空串）。
+  /// 时间轴图片请求的统一上限；宿主取章节图或 Trickplay 拼图时应复用。
+  static const Duration timelineImageTimeout = Duration(seconds: 8);
+  static const int maxTimelineImageBytes = 4 * 1024 * 1024;
+
+  /// 读取章节、Trickplay 索引、片头片尾与媒体分段。
+  ///
+  /// 章节属于条目主数据；Trickplay/IntroSegments/MediaSegments 是可选端点，
+  /// 401/404/501 或数据损坏都只降级，不影响时间、拖动与播放。
+  /// [cancel] 用于切集时丢弃旧条目的迟到结果；取消后只返回已取到的章节主数据。
+  Future<MediaServerTimelineData> fetchTimeline(
+    MediaServer server,
+    String itemId, {
+    TimelineCancelToken? cancel,
+  }) async {
+    if (itemId.trim().isEmpty) {
+      return const MediaServerTimelineData(itemId: '', durationMs: 0);
+    }
+    if (cancel?.cancelled ?? false) {
+      return MediaServerTimelineData(itemId: itemId, durationMs: 0);
+    }
+    final encoded = Uri.encodeComponent(itemId);
+    Map<String, dynamic> item;
+    try {
+      item = await _get(
+        server,
+        '/Items/$encoded',
+        query: const {'Fields': 'Chapters,Trickplay,RunTimeTicks'},
+      );
+    } catch (error) {
+      return MediaServerTimelineData(
+        itemId: itemId,
+        durationMs: 0,
+        issues: ['条目不可读：${describeAppError(error).message}'],
+      );
+    }
+    if (cancel?.cancelled ?? false) {
+      return MediaServerTimelineData.parse(itemId: itemId, itemJson: item);
+    }
+    Future<Map<String, dynamic>?> optional(String path) async {
+      if (cancel?.cancelled ?? false) return null;
+      try {
+        return await _get(server, path);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    // 三个可选端点并行取，慢端点不再把章节主数据一起拖住。
+    final fetched = await Future.wait([
+      optional('/Items/$encoded/Trickplay'),
+      optional('/Items/$encoded/IntroSegments'),
+      optional('/Items/$encoded/MediaSegments'),
+    ]);
+    if (cancel?.cancelled ?? false) {
+      return MediaServerTimelineData.parse(itemId: itemId, itemJson: item);
+    }
+    return MediaServerTimelineData.parse(
+      itemId: itemId,
+      itemJson: item,
+      trickplayJson: fetched[0],
+      introJson: fetched[1],
+      segmentsJson: fetched[2],
+    );
+  }
+
+  /// 媒体服务器图片只走请求头认证，不把 API Key 拼进地址（避免日志/上报泄露）。
+  Map<String, String> imageHeaders(MediaServer server) => {
+    'Accept': 'image/*',
+    if (server.apiKey.isNotEmpty) 'X-Emby-Token': server.apiKey,
+  };
+
+  /// 条目海报地址；没有主图返回空串。凭据由 [imageHeaders] 提供。
   String imageUrl(MediaServer server, MediaItem item, {int width = 360}) {
     if (item.imageTag.isEmpty || item.id.isEmpty) return '';
     final base = _normalizeBase(server.baseUrl);
     final query = Uri(
-      queryParameters: {
-        'maxWidth': '$width',
-        'tag': item.imageTag,
-        if (server.apiKey.isNotEmpty) 'api_key': server.apiKey,
-      },
+      queryParameters: {'maxWidth': '$width', 'tag': item.imageTag},
     ).query;
     return '$base/Items/${Uri.encodeComponent(item.id)}/Images/Primary?$query';
+  }
+
+  /// 章节缩略图地址；[index] 是章节在条目中的序号，凭据由请求头提供。
+  String chapterImageUrl(
+    MediaServer server,
+    String itemId,
+    int index, {
+    int width = 320,
+  }) {
+    if (itemId.trim().isEmpty || index < 0) return '';
+    final base = _normalizeBase(server.baseUrl);
+    final query = Uri(queryParameters: {'maxWidth': '$width'}).query;
+    return '$base/Items/${Uri.encodeComponent(itemId)}'
+        '/Images/Chapter/$index?$query';
+  }
+
+  /// Trickplay 拼图地址；[index] 从 0 开始，凭据由请求头提供。
+  String trickplaySheetUrl(
+    MediaServer server,
+    String itemId, {
+    required int width,
+    required int index,
+  }) {
+    if (itemId.trim().isEmpty || width <= 0 || index < 0) return '';
+    final base = _normalizeBase(server.baseUrl);
+    return '$base/Items/${Uri.encodeComponent(itemId)}/Trickplay/$width/$index.jpg';
   }
 
   /// 原画直通地址（`static=true` 让服务器不转码）。
