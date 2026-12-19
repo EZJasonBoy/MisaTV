@@ -14,6 +14,7 @@ import 'package:kniephos/services/js_spider_service.dart';
 import 'package:kniephos/services/live_service.dart';
 import 'package:kniephos/services/local_store.dart';
 import 'package:kniephos/services/py_spider_service.dart';
+import 'package:kniephos/services/matching/source_ranking.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
@@ -28,7 +29,12 @@ class _RecordingSearchService extends SearchService {
   final List<List<SourceBean>> calls = [];
 
   @override
-  Stream<SearchProgress> search(String keyword, List<SourceBean> sites) {
+  Stream<SearchProgress> search(
+    String keyword,
+    List<SourceBean> sites, {
+    Set<String> blockedSources = const {},
+    AutoSwitchSearchFilter? autoFilter,
+  }) {
     calls.add(List<SourceBean>.from(sites));
     return Stream<SearchProgress>.value(
       SearchProgress(

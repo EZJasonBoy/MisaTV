@@ -8,12 +8,21 @@ import '../../widgets/repo_picker.dart';
 import '../../widgets/import_sheet.dart';
 import '../immersive_settings_widgets.dart';
 import '../immersive_widgets.dart';
+import '../tv_assist_page.dart';
 
 /// 「订阅配置」分类：切换 / 删除订阅、订阅历史。
 TvGroup subscriptionGroup(AppState app) => TvGroup(
   title: '订阅配置',
   icon: Icons.playlist_add_check_rounded,
   items: [
+    TvActionItem(
+      icon: Icons.phone_iphone_rounded,
+      title: '手机协助',
+      hint: '手机扫码后由电视确认连接；手机提交订阅候选，电视本机预览并确认',
+      run: (context) => Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (_) => const TvAssistHostPage())),
+    ),
     TvActionItem(
       icon: Icons.add_rounded,
       title: '导入订阅',

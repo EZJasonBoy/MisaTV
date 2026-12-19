@@ -21,9 +21,10 @@ class PlayerChromeVisibility extends StatelessWidget {
       opacity: visible ? 1 : 0,
       duration: const Duration(milliseconds: 220),
       alwaysIncludeSemantics: windows,
-      child: windows
-          ? Semantics(container: true, hidden: !visible, child: controls)
-          : controls,
+      // 不显式设 container: true：在底部弹层退场同一帧切换隐藏位时，显式语义
+      // 容器会触发 Flutter 调试语义树重建断言。hidden 位与节点 ID 复用仍由
+      // player_chrome_visibility_test 覆盖。
+      child: windows ? Semantics(hidden: !visible, child: controls) : controls,
     );
   }
 }

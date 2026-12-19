@@ -14,6 +14,7 @@ import 'package:kniephos/services/js_spider_service.dart';
 import 'package:kniephos/services/live_service.dart';
 import 'package:kniephos/services/local_store.dart';
 import 'package:kniephos/services/py_spider_service.dart';
+import 'package:kniephos/services/matching/source_ranking.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
@@ -160,8 +161,12 @@ class _EmptyHistorySearch extends SearchService {
   );
 
   @override
-  Stream<SearchProgress> search(String keyword, List<SourceBean> sites) =>
-      _results.stream;
+  Stream<SearchProgress> search(
+    String keyword,
+    List<SourceBean> sites, {
+    Set<String> blockedSources = const {},
+    AutoSwitchSearchFilter? autoFilter,
+  }) => _results.stream;
 
   void finish() {
     _results.add(
@@ -344,7 +349,18 @@ void main() {
       );
       expect(button('上一集').onPressed, isNull);
       expect(button('下一集').onPressed, isNull);
-      button('播放列表').onPressed!();
+      // 顶栏播放列表已按 V3 去重；普通版走底栏「选集」，TV 语义从「更多」进入。
+      final episodesAction = find.byKey(
+        const ValueKey('chrome-action-episodes'),
+      );
+      if (episodesAction.hitTestable().evaluate().isNotEmpty) {
+        await tester.tap(episodesAction);
+      } else {
+        // TV 语义：C 键打开聚合菜单，再从菜单进入选集。
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('选集').last);
+      }
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       expect(find.text('line · 共 1 集'), findsOneWidget);
@@ -370,7 +386,9 @@ void main() {
       }
       await tester.pumpAndSettle();
       expect(find.text('line · 共 ${detailFails ? 1 : 3} 集'), findsOneWidget);
-      Navigator.of(tester.element(find.text('选集'))).pop();
+      Navigator.of(
+        tester.element(find.text('line · 共 ${detailFails ? 1 : 3} 集')),
+      ).pop();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       final expectedAction = detailFails ? isNull : isNotNull;
@@ -469,15 +487,8 @@ void main() {
     expect(detailLoads, 1);
     expect(app.history.single.episodeName, '第2集');
     expect(app.history.single.episodeIndex, 1);
-    tester
-        .widget<IconButton>(
-          find.byWidgetPredicate(
-            (widget) => widget is IconButton && widget.tooltip == '播放列表',
-          ),
-        )
-        .onPressed!();
-    await tester.pumpAndSettle();
-    expect(find.text('new · 共 2 集'), findsOneWidget);
+    // 顶栏播放列表已按 V3 去重；补全结果直接看播放器标题里的集名与新线路。
+    expect(find.textContaining('第2集 · 测试源 · new'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 3));
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));

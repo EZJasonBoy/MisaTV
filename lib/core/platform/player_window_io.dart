@@ -78,6 +78,7 @@ Future<void> registerMainPlayerWindowBridge({
   required Future<void> Function() onSync,
   required Future<void> Function(String keyword) onSearch,
   required Future<void> Function() onClosed,
+  Future<void> Function()? onViewerSync,
 }) async {
   if (!supportsStandalonePlayerWindow || _mainBridgeRegistered) return;
   _mainBridgeRegistered = true;
@@ -89,6 +90,13 @@ Future<void> registerMainPlayerWindowBridge({
     switch (call.method) {
       case 'sync':
         await onSync();
+        return true;
+      case 'viewer-sync':
+        if (onViewerSync != null) {
+          await onViewerSync();
+        } else {
+          await onSync();
+        }
         return true;
       case 'closed':
         await onClosed();

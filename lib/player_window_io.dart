@@ -17,6 +17,7 @@ import 'core/platform/player_window.dart';
 import 'core/platform/portable_app_data.dart';
 import 'core/platform/window_service.dart';
 import 'core/theme/app_theme.dart';
+import 'models/viewer_identity.dart';
 import 'services/cms_source.dart';
 import 'services/jar_spider_service.dart';
 import 'services/js_spider_service.dart';
@@ -102,6 +103,11 @@ Future<void> runStandalonePlayerWindow(String payloadPath) async {
   sourceService.jar.guestDriveEnabled = () =>
       state.playerSettings.driveGuestLinks;
   await state.init(playerWindow: true);
+  // 子窗口的个人数据写入只进入待处理队列；每次入队尝试通知主窗口处理，
+  // 发送成功不等于已持久化，确认以共享存储里的主窗口落盘回执为准。
+  state.viewerRuntime?.notifyMain = () async {
+    await notifyMainPlayerWindow('viewer-sync');
+  };
   driveSeed.addAll(state.driveLocalSeed);
   state.addListener(
     () => driveSeed
@@ -146,6 +152,11 @@ Future<void> runStandalonePlayerWindow(String payloadPath) async {
     } catch (_) {}
     try {
       await LocalRelay.instance.stop();
+    } catch (_) {}
+    // 关窗前先请主窗口处理未落盘队列并等待确认（有限等待；未确认项保留在
+    // 共享队列，下次主窗口启动/同步时按绑定复查后重放）。
+    try {
+      await state.flushSecondaryViewerEvents();
     } catch (_) {}
     await notifyMainPlayerWindow('closed');
     await deletePlayerWindowPayload(payloadPath);
@@ -285,6 +296,9 @@ class _StandalonePlayerAppState extends State<_StandalonePlayerApp>
           startPositionMs: vod.startPositionMs,
           ephemeral: vod.ephemeral,
           historyEpisodeIndex: vod.historyEpisodeIndex,
+          viewerId: vod.viewerId == null ? null : ViewerId(vod.viewerId!),
+          viewerSessionId: vod.viewerSessionId,
+          versionId: vod.versionId,
           loadFullDetail: vod.loadFullDetail
               ? () => widget.state.sourceService.detail(
                   vod.site,

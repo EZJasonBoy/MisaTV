@@ -20,7 +20,10 @@ class ImmersiveHistoryPage extends StatelessWidget {
     final app = AppScope.of(context);
     final theme = Theme.of(context);
     final m = ImmersiveMetrics.of(context);
-    final items = app.history;
+    // 与普通历史页共用同一份档案内容判定：受限档案下先过滤，再计数与渲染。
+    final items = app.history
+        .where(app.familyAllowsHistory)
+        .toList(growable: false);
 
     // 嵌入追片页时外层已经加过 gutter / contentTop，这里不能再加一遍，
     // 否则窄屏上左右各缩进两次会把「清空历史」按钮挤出屏幕。

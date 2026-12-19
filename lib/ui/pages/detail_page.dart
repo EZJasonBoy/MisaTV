@@ -15,6 +15,7 @@ import '../../services/discover/cover_images.dart';
 import '../../services/discover/discover_models.dart';
 import '../../services/drive/drive_line_hint.dart';
 import '../../services/jar_spider/hyms_native.dart';
+import '../../services/player/episode_target.dart';
 import '../../services/torrent/torrent_play.dart';
 import '../../state/app_state.dart';
 import '../open_player.dart';
@@ -42,6 +43,9 @@ class DetailPage extends StatefulWidget {
     required this.item,
     this.autoPlay = false,
     this.fromStart = false,
+    this.initialEpisodeName,
+    this.initialEpisodeNumber,
+    this.initialStartPositionMs = 0,
   });
   final VodItem item;
 
@@ -50,6 +54,12 @@ class DetailPage extends StatefulWidget {
 
   /// 配合 [autoPlay]：忽略历史进度，从第一集 / 开头播放。
   final bool fromStart;
+
+  /// 明确目标集（追剧卡片 / 通知点击）：按名称或可信集号定位，
+  /// 不再退回历史记录的模糊续播。名称与集号都为空时才按历史。
+  final String? initialEpisodeName;
+  final int? initialEpisodeNumber;
+  final int initialStartPositionMs;
 
   @override
   State<DetailPage> createState() => _DetailPageState();
@@ -198,19 +208,30 @@ class _DetailPageState extends State<DetailPage> {
         final flag = _flag ?? '';
         final episodes = detail.episodeList(flag);
         if (episodes.isNotEmpty) {
+          final explicit = _resolveInitialEpisode(episodes);
+          final hasExplicit =
+              (widget.initialEpisodeName?.trim().isNotEmpty ?? false) ||
+              widget.initialEpisodeNumber != null;
           final sameLine =
               history != null && (history.flag.isEmpty || history.flag == flag);
           final resumeIndex = history?.episodeIndex ?? 0;
           final canResume =
               sameLine && resumeIndex >= 0 && resumeIndex < episodes.length;
-          final index = widget.fromStart ? 0 : (canResume ? resumeIndex : 0);
-          final startMs = widget.fromStart || !canResume
-              ? 0
-              : history.positionMs;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            unawaited(_playEpisode(index, startMs: startMs));
-          });
+          final index =
+              explicit ??
+              (widget.fromStart ? 0 : (canResume ? resumeIndex : 0));
+          final startMs = explicit != null
+              ? widget.initialStartPositionMs
+              : (widget.fromStart || !canResume ? 0 : history.positionMs);
+          if (hasExplicit && explicit == null) {
+            // 明确目标已失效：停在此页让用户选集，不能静默用历史或第一集顶替。
+            _toast('目标剧集不在当前线路，请手动选择');
+          } else {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              unawaited(_playEpisode(index, startMs: startMs));
+            });
+          }
         }
       }
     } catch (e) {
@@ -409,6 +430,15 @@ class _DetailPageState extends State<DetailPage> {
       ),
     );
   }
+
+  /// 明确目标集定位：先精确名称，再按可信集号（季+集）匹配；
+  /// 特别篇/未知集号不退回数组下标，避免线路顺序变化导致错播。
+  int? _resolveInitialEpisode(List<Episode> episodes) =>
+      resolveEpisodeIndexForTarget(
+        episodes: episodes,
+        name: widget.initialEpisodeName,
+        number: widget.initialEpisodeNumber,
+      );
 
   /// 打开播放器：先在详情页遮罩下取链 / 解析 / 登录，成功后带已解析地址
   /// 进入播放器；失败或超时则在同一个遮罩里显示错误。

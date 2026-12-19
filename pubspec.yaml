@@ -48,6 +48,7 @@ dependencies:
 
   cupertino_ui: ^1.1.8
   material_ui: ^1.13.0
+  qr_flutter: ^4.1.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -69,6 +70,7 @@ flutter:
           weight: 700
   assets:
     - assets/images/
+    - assets/tv_assist/
     - assets/images/ai/
     - assets/js_lib/
     - assets/node_runner/

@@ -18,6 +18,7 @@ import 'package:kniephos/services/py_spider_service.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
+import 'package:kniephos/ui/immersive/immersive_metrics.dart';
 import 'package:kniephos/ui/immersive/immersive_shell.dart';
 import 'package:kniephos/ui/immersive/settings/group_content.dart';
 import 'package:kniephos/ui/immersive/immersive_settings_widgets.dart';
@@ -232,6 +233,136 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('订阅地址'), findsOneWidget);
     expect(find.text('开始导入'), findsOneWidget);
+  });
+
+  testWidgets('TV 窄矮横屏 851×393：Hero 收敛后主操作在首屏内且确定键可触发', (tester) async {
+    final app = await _app();
+    var taps = 0;
+    await _surface(tester, const Size(851, 393));
+    await tester.pumpWidget(
+      _wrap(
+        app,
+        MediaQuery(
+          data: const MediaQueryData(size: Size(851, 393)),
+          child: Builder(
+            builder: (context) {
+              final m = ImmersiveMetrics.of(context);
+              return Scaffold(
+                body: SingleChildScrollView(
+                  child: ImmersiveHero(
+                    height: m.heroHeight,
+                    autoRotate: false,
+                    items: [
+                      ImmersiveHeroItem(
+                        title: '窄屏主推影片',
+                        subtitle: '剧情 · 2026',
+                        description:
+                            '用于验证 TV 窄而矮的横屏窗口下，Hero 按实际可用高度收敛后，主操作按钮不会落到首屏之外。',
+                        actionLabel: '立即播放',
+                        onTap: () => taps++,
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+
+    final action = find.ancestor(
+      of: find.text('立即播放'),
+      matching: find.byType(ImmersiveFocusable),
+    );
+    expect(action, findsOneWidget);
+    final rect = tester.getRect(action);
+    expect(rect.top, greaterThanOrEqualTo(0));
+    expect(rect.left, greaterThanOrEqualTo(0));
+    expect(rect.right, lessThanOrEqualTo(851));
+    expect(
+      rect.bottom,
+      lessThanOrEqualTo(393),
+      reason: '851×393 下主操作按钮必须完整落在首屏',
+    );
+
+    final focus = _focusUnder(tester, action);
+    focus.requestFocus();
+    await tester.pump();
+    expect(focus.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(taps, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    // 让 TitleTint 触发的封面取色请求超时计时器在测试结束前跑完。
+    await tester.pump(const Duration(seconds: 10));
+  });
+
+  testWidgets('TV 导入面板接管焦点，方向键与确定键可操作，取消和返回后焦点回到入口', (tester) async {
+    final app = await _app();
+    await _surface(tester, const Size(1280, 720));
+    final node = FocusNode();
+    addTearDown(node.dispose);
+    final item = subscriptionGroup(app).items
+        .firstWhere((i) => i.title == '导入订阅');
+    await tester.pumpWidget(
+      _wrap(
+        app,
+        Scaffold(
+          body: TvItemRow(item: item, focusNode: node),
+        ),
+      ),
+    );
+    node.requestFocus();
+    await tester.pump();
+    expect(node.hasPrimaryFocus, isTrue);
+
+    // 确定键打开面板：焦点进入弹层路由，不再停留在触发入口。
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('订阅地址'), findsOneWidget);
+    expect(find.text('开始导入'), findsOneWidget);
+    expect(node.hasPrimaryFocus, isFalse);
+    expect(primaryFocus, isNotNull);
+    expect(primaryFocus, isNot(node));
+
+    // 纯方向键进入弹层控件：向上落到本地包按钮，再向右落到「开始导入」。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(primaryFocus, isNot(node));
+    expect(primaryFocus?.context, isNotNull);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    final startButton = tester.widget<FilledButton>(
+      find.ancestor(of: find.text('开始导入'), matching: find.byType(FilledButton)),
+    );
+    expect(startButton.onPressed, isNotNull);
+
+    // 确定键激活「开始导入」：空地址给出真实校验提示，面板不关闭。
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请输入订阅地址'), findsOneWidget);
+    expect(find.text('导入源'), findsOneWidget);
+
+    // 方向键右移到「取消」，确定键关闭面板并回到原入口。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('导入源'), findsNothing);
+    expect(node.hasPrimaryFocus, isTrue);
+
+    // 再次用确定键打开后按系统返回键：面板关闭且焦点仍回到入口。
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('导入源'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('导入源'), findsNothing);
+    expect(node.hasPrimaryFocus, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('TV 侧栏上下不越界，向右进入内容，上下不跳回侧栏', (tester) async {

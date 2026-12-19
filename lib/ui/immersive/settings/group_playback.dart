@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/platform/window_service.dart';
+import '../../../models/user_data.dart';
 import '../../../services/relay/local_relay.dart';
 import '../../../state/app_state.dart';
 import '../immersive_settings_widgets.dart';
@@ -138,6 +139,19 @@ TvGroup playbackGroup(AppState app) => TvGroup(
       write: (v) => app.setPlayerSettings(
         app.playerSettings.copyWith(doubleTapPlayback: v),
       ),
+    ),
+    TvChoiceItem<double>(
+      icon: Icons.fast_forward_rounded,
+      title: '长按快进倍率',
+      hint: '按住画面临时加速，松开恢复原倍速；关闭后长按不变速，遥控器方向键长按连续跳转不受影响',
+      read: () => app.playerSettings.holdToSpeedRate,
+      write: (v) => app.setPlayerSettings(
+        app.playerSettings.copyWith(holdToSpeedRate: v),
+      ),
+      options: [
+        for (final rate in kHoldToSpeedRateChoices)
+          (label: holdToSpeedRateLabel(rate), value: rate),
+      ],
     ),
     TvSwitchItem(
       icon: Icons.mouse_outlined,

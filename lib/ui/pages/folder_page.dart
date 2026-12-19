@@ -75,10 +75,14 @@ class _FolderBrowsePageState extends State<FolderBrowsePage> {
         const {},
       );
       if (!mounted || seq != _seq) return;
-      final filter = app.contentFilter;
+      final restricted = app.contentFilter.active || app.familyRestrictedActive;
       setState(() {
-        _items = filter.active
-            ? result.items.where((item) => !filter.blocksVod(item)).toList()
+        _items = restricted
+            ? result.items
+                  .where(
+                    (item) => app.familyAllowsVod(item, surface: 'recommend'),
+                  )
+                  .toList()
             : result.items;
         _page = result.page > 0 ? result.page : page;
         _pageCount = result.pagecount;

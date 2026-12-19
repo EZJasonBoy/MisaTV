@@ -20,15 +20,20 @@ import 'models/site_config.dart';
 import 'models/vod.dart';
 import 'services/boss_key/boss_key_service.dart';
 import 'services/cms_source.dart';
+import 'services/download/download_adapters.dart';
 import 'services/fonts/hero_fonts.dart';
+import 'services/follow_reminders/follow_notification_click_router.dart';
+import 'services/follow_reminders/follow_reminder_scheduler.dart';
 import 'services/jar_spider_service.dart';
 import 'services/js_spider_service.dart';
 import 'services/js_spider/node_cat_vod.dart';
 import 'services/live/tvbus.dart';
 import 'services/live_service.dart';
 import 'services/local_store.dart';
+import 'services/media/media_server_sync_service.dart';
 import 'services/player/external_playlist.dart';
 import 'services/player/player_window_session.dart';
+import 'services/playback/offline_playback_hooks.dart';
 import 'services/py_spider_service.dart';
 import 'services/relay/local_relay.dart';
 import 'services/relay/proxy_rules.dart';
@@ -179,6 +184,14 @@ Future<void> _bootstrap(
   sourceService.jar.guestDriveEnabled = () =>
       state.playerSettings.driveGuestLinks;
   await state.init();
+  // 媒体服务器同步默认关闭；无痕期间一律拒绝上报（C 的同步服务读取此探针）。
+  MediaServerSyncService.incognitoProbe = () => state.playerSettings.incognito;
+  // 上次退出/崩溃前子窗口的个人写入可能仍留在队列：启动时先合并落盘。
+  unawaited(state.syncChildViewerEvents());
+  // MISA-05-01 A4：把 B 的离线下载播放/来源刷新接到 A 的统一播放入口。
+  installOfflineDownloadHooks();
+  bindOfflineDownloadApp(state);
+  state.videoDownloads.sourceRefresh = OfflineDownloadHooks.sourceRefresh;
   // 沉浸界面点海报时跳哪个详情页：全功能版用完整的 DetailPage，
   // TV 版让入口传入 installTvDetailOpener（见 ui/detail_tv.dart）。
   //
@@ -191,6 +204,10 @@ Future<void> _bootstrap(
   // 流转是一次性的（像投屏）：不在这里常驻开启 UDP 发现，也不持久化开关。
   // 发现只在用户点「流转」时临时启动、用完收起。
   FlowReceiver.install(state, navigatorKey: appNavigatorKey);
+  // 追剧提醒的系统通知点击：载荷复核作用域/家庭权限后走追剧中心精确打开。
+  FollowNotificationClickRouter.install(state);
+  // 应用运行中即使用户没打开追剧页，也按订阅检查更新并投递提醒。
+  FollowReminderScheduler.install(state);
   // 常驻「被动就绪」：只在本机监听 HTTP 端点并应答别人的流转探测，
   // **不广播**。这样即使本机从没点过流转，别的设备也能在列表里找到它；
   // 反过来，本机点流转前不会有任何外发流量。
@@ -266,6 +283,11 @@ Future<void> _bootstrap(
       guestDriveEnabled: () => state.playerSettings.driveGuestLinks,
       externalEpisodeResolver: externalPlaylist.resolveEpisode,
     );
+    // 下载页 / 设置页 / 中继共用同一个边播边缓存实例：保留集合、占用与
+    // 配额淘汰必须看到同一份缓存表。
+    OfflineDownloadHooks.cacheAccessor = () => LocalRelay.instance.streamCache;
+    // 完整视频缓存条目记到当前档案名下，切换成员后不串档展示/保留。
+    LocalRelay.instance.cacheOwnerProvider = () => state.activeViewerId.value;
     // 蜘蛛调试口默认关闭：只有 `--dart-define=MISA_SPIDER_DEBUG=true` 的构建
     // 才会注册（这个路由能执行任意蜘蛛脚本，不能默认敞开）。
     const spiderDebugEnabled = bool.fromEnvironment('MISA_SPIDER_DEBUG');
@@ -325,9 +347,10 @@ Future<void> _bootstrap(
 
   // 子窗口关闭后把历史/设置同步回主窗口（两个引擎不共享内存对象）。
   await registerMainPlayerWindowBridge(
-    onSync: state.reloadUserDataFromStore,
+    onSync: state.handleChildWindowSync,
     onSearch: (keyword) async => state.requestSearch(keyword),
-    onClosed: state.reloadUserDataFromStore,
+    onClosed: state.handleChildWindowSync,
+    onViewerSync: state.handleChildWindowSync,
   );
 
   if (rootBuilder == null &&

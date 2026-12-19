@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/app_variant.dart';
 import '../../../models/user_data.dart';
 import '../../../state/app_state.dart';
+import '../../pages/family_profiles_page.dart';
 import '../../widgets/boss_key_dialog.dart';
 import '../../widgets/content_filter_panel.dart';
 import '../../widgets/drive_share_push.dart';
@@ -103,6 +104,18 @@ List<TvGroup> featuresGroups(AppState app) => [
         title: '屏蔽关键词',
         hint: '开启过滤时修改关键词需要验证关闭密码',
         run: (context) => editContentFilterKeywords(context),
+      ),
+    ],
+  ),
+  TvGroup(
+    title: '家庭档案',
+    icon: Icons.family_restroom_rounded,
+    items: [
+      TvActionItem(
+        icon: Icons.family_restroom_rounded,
+        title: '成员与儿童限制',
+        hint: '创建、改名、切换成员；儿童档案按分级/搜索/下载限制内容',
+        run: (context) => openFamilyProfilesPage(context),
       ),
     ],
   ),
