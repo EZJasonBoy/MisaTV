@@ -129,6 +129,11 @@ jobs:
           # flutter build 默认也会跑 pub get，这里显式写一次让意图更明确，
           # 也避免某些 Flutter 版本缓存了旧的 asset 清单。
           flutter pub get
+          # 与全功能版一致，AGP 9.1 已移除旧的默认 ProGuard 文件。
+          # 只修改 runner 上插件本身的 Gradle 配置，跳过 example 工程。
+          for f in "${PUB_CACHE:-$HOME/.pub-cache}"/hosted/*/flutter_inappwebview_android-*/android/build.gradle; do
+            sed -i 's/proguard-android\.txt/proguard-android-optimize.txt/g' "$f"
+          done
           # --target lib/main_tv.dart 是体积优化的关键：
           # 它只 import ui/shell/tv_shell.dart，不碰 app_shell.dart，
           # 于是六个常规页面（约 7600 行）不进编译单元。
