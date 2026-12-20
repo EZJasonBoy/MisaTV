@@ -84,5 +84,10 @@ app.*.map.json
 /.rtcache/
 /.cmsg.txt
 
+# ADR 003：安卓 curl 运行时资产由 tool/prepare_android_curl.py 构建期生成，
+# 仅保留目录占位；cacert.pem / 许可证 / manifest.json 不入库。
+/assets/curl_runtime/*
+!/assets/curl_runtime/.gitkeep
+
 # AI 工具生成的仓库知识库（派生文档，与源码重复，体积 2MB+）
 /.qoder/

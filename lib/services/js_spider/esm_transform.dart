@@ -40,6 +40,16 @@ final _reExportVar = RegExp(
   unicode: true,
 );
 final _reExportDefault = RegExp(r'export\s+default\s*');
+// export class Name [extends X] / export default class Name / export default class。
+// 用 multiline ^ 锚定行首，字符串/注释里的同名文本先经 _maskNonCode 掩掉；
+// 名字位用 (?!extends\b) 排除匿名 `export default class extends X {}` 把
+// 关键字 extends 误当成类名。
+final _reExportClassDecl = RegExp(
+  '^([ \\t]*)export[ \\t]+(?:(default)[ \\t]+)?class'
+  '(?:[ \\t]+(?!extends\\b)($_idSrc))?\\b',
+  multiLine: true,
+  unicode: true,
+);
 final _reExportFrom = RegExp(
   'export\\s*\\{([\\s\\S]*?)\\}\\s*from\\s*[\'"]([^\'"]+)[\'"]\\s*;?',
   unicode: true,
@@ -74,6 +84,106 @@ String _jsonStr(String s) {
       .replaceAll('"', r'\"')
       .replaceAll('\n', r'\n');
   return '"$escaped"';
+}
+
+/// 把字符串 / 模板串 / 注释里的字符逐个替换为空格（保留换行与总长度），
+/// 得到与源码等长、偏移一一对应的“可匹配代码掩膜”。
+///
+/// 仅用于 [_applyExportClasses] 的行首锚定：避免把字符串或注释中出现的
+/// `export class` 文本误当成语句转换。这不是完整 JS 词法分析器——模板串
+/// `${...}` 内若再嵌套含反引号的模板属于极端写法，蜘蛛代码中不存在，按整段
+/// 模板掩掉处理（不会误伤真实导出）。
+String _maskNonCode(String source) {
+  final buf = StringBuffer();
+  final n = source.length;
+  var i = 0;
+  while (i < n) {
+    final c = source[i];
+    final c2 = (i + 1 < n) ? source[i + 1] : '';
+    if (c == '/' && c2 == '/') {
+      // 行注释：掩到行尾，保留 '\n'。
+      buf.write('  ');
+      i += 2;
+      while (i < n && source[i] != '\n') {
+        buf.write(' ');
+        i++;
+      }
+    } else if (c == '/' && c2 == '*') {
+      // 块注释：掩到 */，内部换行保留以维持 ^ 行锚点。
+      buf.write('  ');
+      i += 2;
+      while (i < n) {
+        if (source[i] == '*' && i + 1 < n && source[i + 1] == '/') {
+          buf.write('  ');
+          i += 2;
+          break;
+        }
+        buf.write(source[i] == '\n' ? '\n' : ' ');
+        i++;
+      }
+    } else if (c == "'" || c == '"' || c == '`') {
+      // 引号字符串 / 模板串：处理反斜杠转义，整段掩掉。
+      buf.write(' ');
+      i++;
+      while (i < n) {
+        final ch = source[i];
+        if (ch == '\\') {
+          buf.write(' ');
+          i++;
+          if (i < n) {
+            buf.write(source[i] == '\n' ? '\n' : ' ');
+            i++;
+          }
+          continue;
+        }
+        if (ch == c) {
+          buf.write(' ');
+          i++;
+          break;
+        }
+        buf.write(ch == '\n' ? '\n' : ' ');
+        i++;
+      }
+    } else {
+      buf.write(c);
+      i++;
+    }
+  }
+  return buf.toString();
+}
+
+/// 转换 `export class Name [extends X] {}` 与
+/// `export default class Name [extends X] {}`（ADR 003 §5.3）。
+///
+/// 做法：在 [_maskNonCode] 掩膜上跑行首锚定正则，再按匹配区间自后向前改写
+/// 原始源码（掩膜与原文等长，偏移一致）：
+/// - 具名（含 default 具名）：去掉 export 前缀保留类声明，末尾追加
+///   `module.exports["Name"] = Name;`（default 挂 `["default"]`）；
+/// - `export default class { ... }`（匿名）：就地改成
+///   `module.exports.default = class { ... }` 类表达式（历史可用形态）。
+String _applyExportClasses(String code, List<String> tail) {
+  final masked = _maskNonCode(code);
+  final matches = _reExportClassDecl.allMatches(masked).toList();
+  for (final m in matches.reversed) {
+    final indent = m.group(1) ?? '';
+    final isDefault = m.group(2) != null;
+    final name = m.group(3);
+    final String replacement;
+    if (name != null) {
+      replacement = '${indent}class $name';
+      tail.add(
+        'module.exports[${_jsonStr(isDefault ? 'default' : name)}] = $name;',
+      );
+    } else if (isDefault) {
+      // 匿名 default class：保留为赋值表达式。
+      replacement = '${indent}module.exports.default = class';
+    } else {
+      // 非法 ESM（非 default 的匿名 class 导出），仅去 export 避免残留关键字。
+      replacement = '${indent}class';
+    }
+    code = code.replaceRange(m.start, m.end, replacement);
+  }
+  return code;
 }
 
 /// 把 ESM 源码转换为可在
@@ -148,10 +258,15 @@ String transformToCjs(String source, String moduleName) {
       (m) => 'require(${_jsonStr(m.group(1)!)});',
     );
 
-    // 4) export default
+    // 4) export class Name / export default class Name（ADR 003 §5.3）。
+    // 必须先于下面的通用 `export default` 替换，否则具名 default class 会被
+    // 转成不向外暴露类名的类表达式。字符串/注释中的同名文本由掩膜保护。
+    code = _applyExportClasses(code, tail);
+
+    // 5) export default（函数/对象/匿名 class 等剩余形态）
     code = code.replaceAll(_reExportDefault, 'module.exports.default = ');
 
-    // 5) export function / export async function
+    // 6) export function / export async function
     code = code.replaceAllMapped(_reExportFunc, (m) {
       final aw = m.group(1) ?? '';
       final name = m.group(2)!;
@@ -159,7 +274,7 @@ String transformToCjs(String source, String moduleName) {
       return '${aw}function $name';
     });
 
-    // 6) export const|let|var
+    // 7) export const|let|var
     code = code.replaceAllMapped(_reExportVar, (m) {
       final kw = m.group(1)!;
       final name = m.group(2)!;
@@ -167,7 +282,7 @@ String transformToCjs(String source, String moduleName) {
       return '$kw $name';
     });
 
-    // 7) export { A, B as C }（本地导出）
+    // 8) export { A, B as C }（本地导出）
     code = code.replaceAllMapped(_reExportLocal, (m) {
       for (final it in _splitSpecifiers(m.group(1)!)) {
         tail.add('module.exports[${_jsonStr(it.name)}] = ${it.prop};');

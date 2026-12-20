@@ -1,0 +1,6 @@
+# 占位文件：保证 assets/curl_runtime/ 目录随仓库存在，使 pubspec.yaml 的
+# `- assets/curl_runtime/` 在全新检出、尚未运行 tool/prepare_android_curl.py
+# 时也能通过 Flutter 资源目录校验。
+#
+# 本目录下的 cacert.pem、LICENSE-curl.txt、LICENSE-mbedtls.txt、manifest.json
+# 以及构建产物均由 tool/prepare_android_curl.py 在构建期生成并被 .gitignore 忽略。

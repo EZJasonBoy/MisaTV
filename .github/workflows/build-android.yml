@@ -93,10 +93,25 @@ jobs:
             ls -lh "${jars[@]}"
           fi
 
+      - name: Install pinned NDK and CMake for curl runtime
+        # ADR 003：prepare_android_curl.py 从源码交叉编译 arm64 PIE curl，
+        # 需要固定 NDK 28.2.13676358 与 SDK CMake 3.22.1；runner 镜像版本会
+        # 漂移，缺组件时用 sdkmanager 补齐（已装则秒过）。
+        run: |
+          sdkmanager="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1"
+
       - name: Stage Android ARM64 Node.js runtime
         # 普通 Android 的 Node 猫源运行时。归档及每个 .so 都做 SHA-256 校验；
         # 文件放在 src/full/jniLibs，TV flavor 不会打包它们。
         run: python3 tool/prepare_android_node_runtime.py
+
+      - name: Build and stage Android ARM64 curl runtime
+        # ADR 003 §7：curl 8.24 + mbedTLS 3.6.8 可复现源码构建（arm64-v8a /
+        # API 24 / PIE）。产物进 main 源集 jniLibs（full+tv 双 flavor 共用）与
+        # assets/curl_runtime（cacert.pem / 许可证 / manifest），全部哈希固定。
+        run: python3 tool/prepare_android_curl.py
 
       - name: Install dependencies
         run: flutter pub get
@@ -383,6 +398,56 @@ jobs:
           # grep 必然落空（此前这里一直误判为「未启用」）。
           python3 tool/verify_android_extract_native_libs.py "$apk"
           echo "Android Node.js 运行时及授权文件校验通过"
+
+      - name: Verify bundled Android curl runtime
+        # ADR 003 §7.5/§10.4：改名 libcurl.so 的 PIE curl 必须以 ELF64/AArch64/
+        # DYN 进包且保留 /system/bin/linker64 解释器；CA 与两份许可证、manifest
+        # 必须随 flutter_assets 打进 APK。只做结构校验，绝不运行 arm64 二进制。
+        run: |
+          apk=build/app/outputs/flutter-apk/app-full-release.apk
+          work=$(mktemp -d)
+          unzip -o -q "$apk" \
+            'lib/arm64-v8a/libcurl.so' \
+            'assets/flutter_assets/assets/curl_runtime/*' -d "$work"
+          so="$work/lib/arm64-v8a/libcurl.so"
+          test -f "$so" || { echo "::error::APK 缺少 lib/arm64-v8a/libcurl.so"; exit 1; }
+          file "$so"
+          readelf -h "$so" | grep -Eq 'Type:.*DYN' || { echo "::error::libcurl.so 不是 ET_DYN/PIE"; exit 1; }
+          readelf -h "$so" | grep -Eq 'Machine:.*AArch64' || { echo "::error::libcurl.so 不是 AArch64"; exit 1; }
+          readelf -l "$so" | grep -q '/system/bin/linker64' || { echo "::error::libcurl.so 缺少 linker64 PT_INTERP"; exit 1; }
+          # ADR 003 §16.8：DT_NEEDED 白名单（只允许 Android 系统自带库），
+          # 防止静态链接回退但产物仍带 libcurl*.so/libmbedtls*.so 等动态依赖。
+          needed_list="$(readelf -d "$so" | awk -F'[][]' '/NEEDED/ {print $2}')"
+          echo "DT_NEEDED: ${needed_list}"
+          test -n "$needed_list" || { echo "::error::readelf 未解析到 DT_NEEDED（解析失败或产物异常）"; exit 1; }
+          bad_needed=0
+          while IFS= read -r need; do
+            case "$need" in
+              libm.so|libdl.so|libc.so) ;;
+              *) echo "::error::libcurl.so 出现非白名单 DT_NEEDED: $need"; bad_needed=1 ;;
+            esac
+          done <<< "$needed_list"
+          [ "$bad_needed" -eq 0 ] || exit 1
+          rt="$work/assets/flutter_assets/assets/curl_runtime"
+          for name in cacert.pem LICENSE-curl.txt LICENSE-mbedtls.txt manifest.json; do
+            test -f "$rt/$name" || { echo "::error::APK 缺少 curl_runtime/$name"; exit 1; }
+          done
+          grep -q 'BEGIN CERTIFICATE' "$rt/cacert.pem" || { echo "::error::cacert.pem 无证书内容"; exit 1; }
+          # ADR 003 §16.10/§16.11：manifest 是随 APK 分发的公开制品，用大小写
+          # 不敏感正则复查不得含主机绝对路径（盘符形态；盘符前不得是字母，
+          # 避免误伤 https:// 中的 s:/）与 /Users/、/home/、\Users\ 用户目录。
+          if grep -Eiq '(^|[^A-Za-z])[A-Za-z]:(\\|/)' "$rt/manifest.json"; then
+            echo "::error::manifest.json 含主机绝对路径（盘符形态）"
+            exit 1
+          fi
+          if grep -Eiq '/users/|/home/|\\users\\' "$rt/manifest.json"; then
+            echo "::error::manifest.json 含主机用户目录路径"
+            exit 1
+          fi
+          echo "manifest 主机路径正则扫描通过"
+          echo "--- curl_runtime 体积 ---"
+          ls -l "$so" "$rt"
+          echo "Android curl 运行时 ELF/资产校验通过"
 
       # Chaquopy 没生效时 PY 蜘蛛会在运行时提示「内置运行库缺失」，
       # 这里在 CI 直接兜住（libpython 必须真的打进 arm64 APK）。
