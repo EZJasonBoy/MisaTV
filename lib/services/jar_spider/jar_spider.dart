@@ -39,6 +39,7 @@ import '../search_round.dart';
 import 'bili_dash_fallback.dart';
 import 'dex_big_string.dart';
 import 'hyms_native.dart';
+import 'jar_cache_spec.dart';
 import 'payload_shim_repair.dart';
 import 'serve_pool_key.dart';
 import 'spider_env.dart';
@@ -2184,17 +2185,6 @@ class JarSpiderService {
     return raw.split(';').first.trim();
   }
 
-  String _jarMd5Of(SourceBean site) {
-    final raw = site.jar.trim().isNotEmpty ? site.jar.trim() : globalJar.trim();
-    final parts = raw.split(';');
-    for (var i = 1; i < parts.length - 1; i++) {
-      if (parts[i].trim().toLowerCase() == 'md5') {
-        return parts[i + 1].trim().toLowerCase();
-      }
-    }
-    return '';
-  }
-
   /// TVBox 约定：`csp_Xxx` → `com.github.catvod.spider.Xxx`，其余按全类名/补包名。
   String _className(SourceBean site) {
     var api = site.api.trim();
@@ -2226,7 +2216,7 @@ class JarSpiderService {
     final keys = <String>{};
     final global = config.spider.trim();
     void add(String raw) {
-      final key = _jarKeyOf(raw);
+      final key = JarCacheSpec.parse(raw).key;
       if (key.isNotEmpty) keys.add(key);
     }
 
@@ -2238,20 +2228,6 @@ class JarSpiderService {
       add(live.jar.trim().isNotEmpty ? live.jar : global);
     }
     return keys;
-  }
-
-  String _jarKeyOf(String raw) {
-    final spec = raw.trim();
-    if (spec.isEmpty) return '';
-    final parts = spec.split(';');
-    final url = parts.first.trim();
-    for (var i = 1; i < parts.length - 1; i++) {
-      if (parts[i].trim().toLowerCase() == 'md5') {
-        final md5 = parts[i + 1].trim().toLowerCase();
-        if (md5.isNotEmpty) return md5;
-      }
-    }
-    return url.isEmpty ? '' : crypto.md5.convert(utf8.encode(url)).toString();
   }
 
   /// 删除不再被任何配置引用的 JAR 缓存（原始包、转换产物、解包 payload）。
@@ -2310,14 +2286,15 @@ class JarSpiderService {
   }
 
   Future<File> _rawJar(SourceBean site) async {
-    final url = normalizeHostUrl(_jarUrlOf(site));
+    final spec = JarCacheSpec.parse(
+      site.jar.trim().isNotEmpty ? site.jar : globalJar,
+    );
+    final url = spec.url;
     if (url.isEmpty) {
       throw SourceException('该源没有配置 JAR 地址（站点 jar 与订阅 spider 都为空）');
     }
-    final expectMd5 = _jarMd5Of(site);
-    final key = expectMd5.isNotEmpty
-        ? expectMd5
-        : crypto.md5.convert(utf8.encode(url)).toString();
+    final expectMd5 = spec.md5;
+    final key = spec.key;
     final dir = Directory(p.join((await _cacheDir()).path, 'jars'));
     dir.createSync(recursive: true);
     final file = File(p.join(dir.path, '$key.jar'));
@@ -2420,6 +2397,7 @@ class JarSpiderService {
           return file;
         }
       }
+      if (await spec.reuseLegacyFile(file)) return file;
       await _downloadJarWithFallbacks(
         url,
         file,
@@ -3055,6 +3033,9 @@ class JarSpiderService {
         if (part.existsSync()) part.deleteSync();
       } catch (_) {}
       prepatch?.dispose();
+      if (result.stderr.contains('java.nio.file.InvalidPathException')) {
+        throw SourceException('JAR 转换失败：Java 无法识别缓存文件路径，请检查路径中的特殊字符');
+      }
       final tail = result.stderr
           .trim()
           .split('\n')
