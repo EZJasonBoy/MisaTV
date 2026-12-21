@@ -22,6 +22,9 @@ import '../../services/playback/playback_in_use.dart';
 import '../../services/playback/tv_assist_action_router.dart';
 import '../../models/tv_assist_contract.dart';
 import '../../services/player/next_episode_preload.dart';
+import '../../services/player/preload_network_stub.dart'
+    if (dart.library.ffi) '../../services/player/preload_network.dart';
+import '../../services/download/download_file_ops.dart' show freeDiskBytes;
 import '../../services/player/trusted_local_media.dart';
 import '../../services/viewing_stats/viewing_stats.dart';
 import '../parse_play.dart';
@@ -90,6 +93,7 @@ import '../../services/party/party_media.dart';
 import '../../services/relay/local_relay.dart';
 import '../../services/relay/play_seek_probe.dart';
 import '../../services/relay/play_speed_meter.dart';
+import '../../services/relay/relay_access.dart';
 import '../../services/diagnostics/play_diagnosis.dart';
 import '../widgets/play_diagnosis_panel.dart';
 import '../../services/jar_spider/hyms_native.dart';
@@ -1253,7 +1257,7 @@ class _PlayerPageState extends State<PlayerPage>
       final loaded = _app.downloadSettingsFor(_sessionViewerId);
       int? freeBytes;
       try {
-        freeBytes = await _app.videoDownloads.remainingDiskBytes();
+        freeBytes = await freeDiskBytes(LocalRelay.instance.streamCacheDir);
       } catch (_) {}
       if (!mounted) return;
       setState(() {
@@ -1308,11 +1312,10 @@ class _PlayerPageState extends State<PlayerPage>
         ),
     platformSupportsPrefetch:
         !kIsWeb && defaultTargetPlatform == TargetPlatform.windows,
-    // 本机没有网络类型探测：未知时“仅 Wi-Fi”保守不启动。
-    networkType: 'unknown',
+    networkType: prefetchNetworkType(),
     freeBytes: _prefetchFreeBytes,
     trafficUsedBytes: _prefetch.stats.prefetchTrafficBytes,
-    activeWorkId: _prefetchWorkId,
+    activeWorkId: '$_prefetchWorkId|$_flag',
     activeEpisodeToken: token,
   );
 
@@ -1321,7 +1324,7 @@ class _PlayerPageState extends State<PlayerPage>
     if (_index + 1 >= _episodes.length) return;
     final token = _prefetchTokenAt(_index);
     if (token.isEmpty) return;
-    final workId = _prefetchWorkId;
+    final workId = '$_prefetchWorkId|$_flag';
     final key = '$workId|$token';
     // 先建立本集的可工作状态：startEpisode 会清掉上一集/暂停留下的取消标记。
     if (_prefetchEpisodeKey != key) {
@@ -1339,10 +1342,37 @@ class _PlayerPageState extends State<PlayerPage>
       final targetToken = _prefetchTokenAt(index);
       final url = _episodes[index].url.trim();
       if (targetToken.isEmpty || url.isEmpty) break;
+      if (url == _episodes[_index].url.trim()) break;
       final currentChunk = _site.isJarSpider ? _cachedCurrentPlay?.url : null;
       if (_site.isJarSpider &&
           !NextEpisodePreload.canWarmChunk(currentChunk, url)) {
         break;
+      }
+      if (currentChunk == null) {
+        final uri = Uri.tryParse(url);
+        if (uri == null ||
+            !uri.hasAuthority ||
+            !{'http', 'https'}.contains(uri.scheme) ||
+            uri.host.isEmpty) {
+          break;
+        }
+        if (RelayAccessPolicy.isPrivateTarget(url)) {
+          final current = Uri.tryParse(_cachedCurrentPlay?.url ?? '');
+          if (current == null ||
+              current.scheme != uri.scheme ||
+              current.authority != uri.authority) {
+            break;
+          }
+        }
+        final route = _app.preparePlay(
+          PlayResult(url: url, flag: _flag),
+          forceRelay: true,
+        );
+        if (route.url != url &&
+            (!uri.path.toLowerCase().endsWith('.m3u8') ||
+                route.url != LocalRelay.instance.playUrl(url))) {
+          break;
+        }
       }
       upcoming.add(
         PrefetchEpisodeTarget(
@@ -1356,14 +1386,21 @@ class _PlayerPageState extends State<PlayerPage>
     _prefetchTriggered = true;
     if (upcoming.isEmpty) return;
     try {
-      await _prefetch.prefetchAhead(
+      final outcomes = await _prefetch.prefetchAhead(
         upcoming: upcoming,
         env: _prefetchEnv(token),
         currentIndex: _index,
         episodeCount: _episodes.length,
       );
+      for (final outcome in outcomes) {
+        AppLog.i(
+          'prefetch',
+          '预取就绪=${outcome.ok} 字节=${outcome.bytesFetched} '
+              '原因=${outcome.failure.isEmpty ? outcome.decision.reason.name : outcome.failure}',
+        );
+      }
     } catch (error) {
-      AppLog.w('prefetch', '连播预取失败：$error');
+      AppLog.w('prefetch', '连播预取失败：${error.runtimeType}');
     }
   }
 
@@ -1738,7 +1775,6 @@ class _PlayerPageState extends State<PlayerPage>
         defaultTargetPlatform == TargetPlatform.windows &&
         prefetch.enabled &&
         !_prefetchTriggered &&
-        _app.playerSettings.streamCache &&
         _app.playerSettings.autoPlayNext &&
         !_ephemeral &&
         !_live &&
@@ -1860,6 +1896,7 @@ class _PlayerPageState extends State<PlayerPage>
     // 同时初始化多个 controller，最后真的会同时播放好几份。
     if (play == null && _loadingIndex == index) return false;
     _prefetch.cancel();
+    _prefetch.releaseActive();
     _prefetchEpisodeKey = '';
     _prefetchTriggered = false;
     PlaybackInUseRegistry.remove(_inUsePath);
@@ -2227,6 +2264,19 @@ class _PlayerPageState extends State<PlayerPage>
       // 本地文件必须走 DataSourceType.file：fvp 只在该类型下解码百分号编码，
       // 否则中文目录/文件名的 file URI 会被当成不可播放的网络地址。
       final localPath = localMediaFilePath(source.url);
+      final playbackUrl =
+          !bypassRelay &&
+              !_viewerBlocked &&
+              app.preloadEnabled &&
+              source.headers.isEmpty &&
+              index < _episodes.length
+          ? _prefetch.playbackUrl(
+              workId: '$_prefetchWorkId|$_flag',
+              episodeToken: _prefetchTokenAt(index),
+              rawUrl: _episodes[index].url.trim(),
+              sourceUrl: source.url,
+            )
+          : source.url;
       final controller = localPath != null
           ? VideoPlayerController.file(
               File(localPath),
@@ -2235,7 +2285,7 @@ class _PlayerPageState extends State<PlayerPage>
                   : VideoViewType.textureView,
             )
           : VideoPlayerController.networkUrl(
-              Uri.parse(source.url),
+              Uri.parse(playbackUrl),
               httpHeaders: source.headers,
               // 安卓走 SurfaceView：独立显示层，帧率与屏幕刷新同步、不撕裂。
               viewType: _useSurfaceView
@@ -5273,7 +5323,7 @@ class _PlayerPageState extends State<PlayerPage>
     // 不论成员是否变化都重判实际作品：同档案撤回明确许可也要立即停播。
     if (_app.familyAllowsVod(item, surface: 'history')) return;
     _viewerBlocked = true;
-    _prefetch.cancel();
+    _prefetch.dispose();
     _prefetchEpisodeKey = '';
     _prefetchTriggered = false;
     PlaybackInUseRegistry.remove(_inUsePath);
@@ -5364,7 +5414,7 @@ class _PlayerPageState extends State<PlayerPage>
     _holdRateChipTimer = null;
     _flushViewingTracker();
     _diagClosePlayback();
-    _prefetch.cancel();
+    _prefetch.dispose();
     _prefetchEpisodeKey = '';
     _prefetchTriggered = false;
     PlaybackInUseRegistry.remove(_inUsePath);

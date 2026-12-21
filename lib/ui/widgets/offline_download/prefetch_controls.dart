@@ -34,7 +34,7 @@ class PrefetchControls extends StatelessWidget {
         ),
         const SizedBox(height: 4),
         Text(
-          'Windows 上预取单码率 HLS 首片或预热同一网盘代理已提供的下一集 /chunk，'
+          'Windows 上预存单码率 HLS 清单和首片，或视频直链、同一网盘代理的开头（最多 4 MB），'
           '不代表整集可离线观看。不会为预取触发登录、付费、网页嗅探或外部应用。',
           style: theme.textTheme.labelSmall?.copyWith(
             color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
