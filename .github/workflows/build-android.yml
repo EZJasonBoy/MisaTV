@@ -179,8 +179,121 @@ jobs:
             echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
           } >> "$GITHUB_ENV"
 
+      - name: Configure Gradle Maven Central mirror
+        # GitHub Actions 共享 IP 经常触发 Maven Central 429 限流（包括 Flutter
+        # 内置 :gradle 子构建经 gradlePluginPortal 303 重定向到 repo.maven.apache.org）。
+        # 仅在 CI runner 注入 init.d 脚本，优先走 Google 官方 Maven Central 镜像，
+        # 保留原始 Maven Central 作为兜底，仓库 android/ 源码零侵入。
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          def mirrorPrefix = "https://maven-central.storage-download.googleapis.com/maven2"
+          def mirrorUrl = mirrorPrefix + "/"
+          def centralUrl = "https://repo.maven.apache.org/maven2/"
+          def fallbackName = "MavenCentralFallback"
+
+          def isCentral = { MavenArtifactRepository repo ->
+              def u = repo.url.toString()
+              return repo.name != fallbackName && (
+                  u.startsWith("https://repo.maven.apache.org/maven2") ||
+                  u.startsWith("https://repo1.maven.org/maven2")
+              )
+          }
+
+          def addFallback = { repos ->
+              if (repos.findByName(fallbackName) == null) {
+                  repos.maven { repo ->
+                      repo.name = fallbackName
+                      repo.url = URI.create(centralUrl)
+                      try {
+                          repo.allowInsecureContinueWhenDisabled = true
+                      } catch (Throwable ignored) {}
+                  }
+              }
+          }
+
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories.all { repo ->
+                  if (repo instanceof MavenArtifactRepository && isCentral(repo)) {
+                      repo.url = URI.create(mirrorUrl)
+                  }
+              }
+              settings.dependencyResolutionManagement.repositories.all { repo ->
+                  if (repo instanceof MavenArtifactRepository && isCentral(repo)) {
+                      repo.url = URI.create(mirrorUrl)
+                  }
+              }
+          }
+
+          settingsEvaluated { settings ->
+              def pmRepos = settings.pluginManagement.repositories
+              def hasMirror = pmRepos.any { repo ->
+                  repo instanceof MavenArtifactRepository && repo.url.toString().startsWith(mirrorPrefix)
+              }
+              if (pmRepos.isEmpty()) {
+                  pmRepos.maven { repo ->
+                      repo.name = "GoogleMavenCentralMirror"
+                      repo.url = URI.create(mirrorUrl)
+                  }
+                  pmRepos.gradlePluginPortal()
+                  addFallback(pmRepos)
+              } else {
+                  if (!hasMirror) {
+                      def mirror = pmRepos.maven { repo ->
+                          repo.name = "GoogleMavenCentralMirror"
+                          repo.url = URI.create(mirrorUrl)
+                      }
+                      pmRepos.remove(mirror)
+                      pmRepos.addFirst(mirror)
+                  }
+                  addFallback(pmRepos)
+              }
+
+              def drmRepos = settings.dependencyResolutionManagement.repositories
+              if (drmRepos.any { it instanceof MavenArtifactRepository && it.url.toString().startsWith(mirrorPrefix) }) {
+                  addFallback(drmRepos)
+              }
+          }
+
+          allprojects { project ->
+              project.buildscript.repositories.all { repo ->
+                  if (repo instanceof MavenArtifactRepository && isCentral(repo)) {
+                      repo.url = URI.create(mirrorUrl)
+                  }
+              }
+              project.repositories.all { repo ->
+                  if (repo instanceof MavenArtifactRepository && isCentral(repo)) {
+                      repo.url = URI.create(mirrorUrl)
+                  }
+              }
+              project.afterEvaluate {
+                  if (project.buildscript.repositories.any { it instanceof MavenArtifactRepository && it.url.toString().startsWith(mirrorPrefix) }) {
+                      addFallback(project.buildscript.repositories)
+                  }
+                  if (project.repositories.any { it instanceof MavenArtifactRepository && it.url.toString().startsWith(mirrorPrefix) }) {
+                      addFallback(project.repositories)
+                  }
+              }
+          }
+          EOF
+
       - name: Build release APK
-        run: flutter build apk --release --flavor full --target-platform android-arm64
+        run: |
+          for attempt in 1 2 3; do
+            echo "--- 构建尝试 $attempt"
+            if flutter build apk --release --flavor full --target-platform android-arm64; then
+              echo "构建成功（第 $attempt 次）"
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::第 $attempt 次构建失败，30 秒后重试"
+              sleep 30
+            fi
+          done
+          echo "::error::连续 3 次构建失败"
+          exit 1
 
       - name: Verify APK is signed with the release keystore
         # 兜底断言：即使上面的步骤被人改坏，也要在发布前发现「包是 debug 签名」。
