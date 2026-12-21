@@ -190,7 +190,10 @@ class KniephosApp extends StatelessWidget {
               return windowFrame(layered);
             },
             // 启动后检查 GitHub release，有新版本就弹窗（见 UpdateGate）。
-            home: UpdateGate(child: rootBuilder?.call() ?? const AppShell()),
+            home: UpdateGate(
+              enabled: state.playerSettings.checkUpdatesOnStartup,
+              child: rootBuilder?.call() ?? const AppShell(),
+            ),
           );
         },
       ),

@@ -448,6 +448,7 @@ class PlayerSettings {
     this.autoLandscape = true,
     this.useFfmpeg = true,
     this.miniWindowDragAnywhere = false,
+    this.checkUpdatesOnStartup = true,
     this.driveGuestLinks = false,
     this.audioNormalize = false,
   });
@@ -512,6 +513,7 @@ class PlayerSettings {
   /// 关掉保持现状：只有顶栏能拖窗口。开启后小窗里按住画面即可挪位置，
   /// 代价是小窗里画面上的左右滑动（调进度 / 音量）会被窗口拖动接管。
   final bool miniWindowDragAnywhere;
+  final bool checkUpdatesOnStartup;
 
   /// [popOutPlayer] 的实际生效值：沉浸观影模式是独占全屏的大屏布局，
   /// 此时独立窗口一律不弹（设置本身保留，退出沉浸后自动恢复）。
@@ -578,6 +580,7 @@ class PlayerSettings {
     double? holdToSpeedRate,
     bool? preloadNext,
     bool? miniWindowDragAnywhere,
+    bool? checkUpdatesOnStartup,
     String? tmdbApiKey,
     String? tmdbReadToken,
     String? bossKey,
@@ -623,6 +626,7 @@ class PlayerSettings {
     preloadNext: preloadNext ?? this.preloadNext,
     miniWindowDragAnywhere:
         miniWindowDragAnywhere ?? this.miniWindowDragAnywhere,
+    checkUpdatesOnStartup: checkUpdatesOnStartup ?? this.checkUpdatesOnStartup,
     tmdbApiKey: tmdbApiKey ?? this.tmdbApiKey,
     tmdbReadToken: tmdbReadToken ?? this.tmdbReadToken,
     bossKey: normalizeBossKey(bossKey ?? this.bossKey),
@@ -717,6 +721,7 @@ class PlayerSettings {
     'holdToSpeedRate': holdToSpeedRate,
     'preloadNext': preloadNext,
     'miniWindowDragAnywhere': miniWindowDragAnywhere,
+    'checkUpdatesOnStartup': checkUpdatesOnStartup,
     'tmdbApiKey': tmdbApiKey,
     'tmdbReadToken': tmdbReadToken,
     'bossKey': bossKey,
@@ -792,6 +797,7 @@ class PlayerSettings {
       preloadNext: (j['preloadNext'] as bool?) ?? false,
       // 默认关：保持「只有顶栏能拖窗口」的现状，避免误触。
       miniWindowDragAnywhere: (j['miniWindowDragAnywhere'] as bool?) ?? false,
+      checkUpdatesOnStartup: j['checkUpdatesOnStartup'] != false,
       tmdbApiKey: (j['tmdbApiKey'] ?? '').toString().trim(),
       tmdbReadToken: (j['tmdbReadToken'] ?? '').toString().trim(),
       bossKey: normalizeBossKey((j['bossKey'] ?? '').toString()),
