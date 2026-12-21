@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
 import 'package:kniephos/core/net/app_http.dart';
 import 'package:kniephos/models/site_config.dart';
+import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/services/cms_source.dart';
 import 'package:kniephos/services/jar_spider_service.dart';
 import 'package:kniephos/services/js_spider_service.dart';
@@ -36,6 +37,11 @@ class TestSource extends SourceService {
         PySpiderService(),
         JarSpiderService(http: http),
       );
+
+  @override
+  Future<CmsResult> home(SourceBean site) async => CmsResult(
+    items: [VodItem(id: '1', name: '测试影片', sourceKey: site.key)],
+  );
 }
 
 Future<AppState> buildTestApp() async {

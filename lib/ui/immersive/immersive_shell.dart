@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../core/platform/window_service.dart';
+import '../../services/tv_assist_host/tv_assist_navigation_intent.dart';
 import 'immersive_features_page.dart';
 import 'immersive_home_page.dart';
 import 'immersive_library_page.dart';
@@ -45,6 +46,9 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   /// 悬停是「看一眼就走」：离开后还按 4 秒空闲计时收起，侧边栏会一直压在内容区
   /// 上。留一点余量是为了手指划过图标栏边缘时不来回闪。
   static const _chromeLeave = Duration(milliseconds: 260);
+  final FocusScopeNode _contentFocus = FocusScopeNode(
+    debugLabel: 'immersive-content',
+  );
   final FocusNode _chromeFocus = FocusNode(debugLabel: 'immersive-chrome');
   final FocusNode _homeEntry = FocusNode(debugLabel: 'immersive-home-play');
   final FocusNode _railExit = FocusNode(debugLabel: 'immersive-rail-exit');
@@ -135,6 +139,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     }
     _chromeTimer?.cancel();
     _backConfirmation?.cancel();
+    _contentFocus.dispose();
     _chromeFocus.dispose();
     _railExit.dispose();
     _homeEntry.dispose();
@@ -266,6 +271,32 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     setState(() => _chromeVisible = false);
   }
 
+  // 手机没有硬件按键事件。只在本页的焦点链内复用卡片和侧栏的处理，
+  // 不向系统注入按键，也不触发外层快捷键或退出应用。
+  bool _remoteNavigation(TvAssistNavigationIntent intent) {
+    final focus = primaryFocus;
+    if (focus == null || ModalRoute.isCurrentOf(context) != true) return false;
+    if (!_chromeFocus.hasFocus && !_contentFocus.hasFocus) return false;
+    final event = intent.keyEvent;
+    if (event == null) {
+      if (_chromeFocus.hasFocus) return false;
+      _returnToRail();
+      return true;
+    }
+    for (final node in [focus, ...focus.ancestors]) {
+      final result = node.onKeyEvent?.call(node, event);
+      if (result != null && result != KeyEventResult.ignored) return true;
+      if (node == _chromeFocus || node == _contentFocus) break;
+    }
+    return false;
+  }
+
+  void _returnToRail() {
+    _backConfirmation?.cancel();
+    _tabNodes[_index].requestFocus();
+    _showChrome();
+  }
+
   // 侧栏与内容叠放，几何遍历会把上下键送到另一侧的卡片。
   KeyEventResult _railKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
@@ -310,7 +341,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
       return KeyEventResult.ignored;
     }
     if (!focus.focusInDirection(TraversalDirection.left)) {
-      _tabNodes[_index].requestFocus();
+      _returnToRail();
     }
     return KeyEventResult.handled;
   }
@@ -471,7 +502,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
             ),
           );
 
-    return MediaQuery(
+    final shell = MediaQuery(
       // 大屏字号：只放大沉浸模式的文字，播放器与标准界面不受影响。
       data: MediaQuery.of(context).copyWith(
         textScaler: TextScaler.linear(app.playerSettings.immersiveFontScale),
@@ -505,6 +536,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
                   Positioned.fill(
                     child: _directionalRail && metrics.useRail
                         ? FocusScope(
+                            node: _contentFocus,
                             skipTraversal: true,
                             onKeyEvent: _contentKey,
                             // 只平移绘制层，不让展开栏遮住片名与首张海报，
@@ -532,6 +564,15 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
           ),
         ),
       ),
+    );
+    return Actions(
+      actions: {
+        if (_directionalRail && metrics.useRail)
+          TvAssistNavigationIntent: CallbackAction<TvAssistNavigationIntent>(
+            onInvoke: _remoteNavigation,
+          ),
+      },
+      child: shell,
     );
   }
 }

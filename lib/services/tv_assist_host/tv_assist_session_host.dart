@@ -12,6 +12,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -28,6 +29,7 @@ import '../subtitle/subtitle_text.dart';
 import '../tv_assist/tv_assist_service.dart';
 import '../tv_assist/tv_assist_types.dart';
 import 'tv_assist_local_confirm_guard.dart';
+import 'tv_assist_navigation_intent.dart';
 
 /// 手机协助会话宿主（进程内单例）。
 class TvAssistSessionHost {
@@ -517,9 +519,19 @@ class TvAssistSessionHost {
     } catch (_) {}
   }
 
+  bool _emitScheduled = false;
+
   void _emit() {
-    if (_disposed && _service == null) {
-      // 关闭后仍允许最后一次状态刷新被界面读到。
+    // 面板在 didChangeDependencies / dispose 中开关，此时不能重建同级的控制条。
+    if (_emitScheduled) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      _emitScheduled = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        _emitScheduled = false;
+        _emit();
+      });
+      return;
     }
     revision.value = ++_revisionGeneration;
   }
@@ -576,6 +588,9 @@ class TvAssistSessionHost {
             message: '电视当前没有可用焦点',
           );
         }
+        if (TvAssistNavigationIntent.direction(direction).dispatch()) {
+          return TvAssistActionOutcome.done();
+        }
         focus.focusInDirection(switch (direction) {
           TvAssistDirection.up => TraversalDirection.up,
           TvAssistDirection.down => TraversalDirection.down,
@@ -598,7 +613,9 @@ class TvAssistSessionHost {
           );
         }
         try {
-          Actions.invoke(focus!.context!, const ActivateIntent());
+          if (!TvAssistNavigationIntent.confirm.dispatch()) {
+            Actions.invoke(focus!.context!, const ActivateIntent());
+          }
         } catch (_) {
           return TvAssistActionOutcome.reject(
             reason: TvAssistRejectReason.targetUnavailable,
@@ -617,6 +634,9 @@ class TvAssistSessionHost {
         if (navigator != null && navigator.canPop()) {
           navigator.maybePop();
           return TvAssistActionOutcome.done(message: '已返回');
+        }
+        if (TvAssistNavigationIntent.back.dispatch()) {
+          return TvAssistActionOutcome.done(message: '已返回分区导航');
         }
         return TvAssistActionOutcome.reject(
           reason: TvAssistRejectReason.targetUnavailable,
