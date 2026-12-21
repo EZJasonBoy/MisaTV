@@ -164,8 +164,14 @@ class _VideoDownloadsPageState extends State<VideoDownloadsPage> {
 
   Future<void> _loadSettings() async {
     try {
-      final loaded = await _settingsStore?.load(_memberId);
-      if (!mounted || loaded == null) return;
+      final member = _memberId;
+      final app = widget.manager == null && widget.settingsStore == null
+          ? AppScope.of(context)
+          : null;
+      final loaded = app != null && member == app.activeViewerId.value
+          ? app.downloadSettingsFor(app.activeViewerId)
+          : await _settingsStore?.load(member);
+      if (!mounted || loaded == null || member != _memberId) return;
       setState(() => _settings = loaded);
     } catch (_) {}
   }

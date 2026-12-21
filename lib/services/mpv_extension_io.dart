@@ -425,6 +425,7 @@ class MpvExtension {
     String url, {
     Map<String, String> headers = const {},
     int startSeconds = 0,
+    bool playlist = false,
   }) async {
     final exe = await executablePath;
     if (exe.isEmpty) {
@@ -450,7 +451,13 @@ class MpvExtension {
     } catch (_) {
       // 日志目录不可写时不影响播放
     }
-    args.add(url);
+    // 只对程序自己生成的本地多集 M3U 使用显式列表参数。网络 HLS 是
+    // 普通媒体输入，不能用 --playlist 做本地列表解析。
+    if (playlist) {
+      args.add('--playlist=$url');
+    } else {
+      args.addAll(['--', url]);
+    }
     AppLog.i(
       'mpv',
       '启动 exe=$exe url=${redactUrl(url)} urlLen=${url.length} '

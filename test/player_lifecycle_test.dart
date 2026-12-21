@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +18,7 @@ import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/player_page.dart';
+import 'package:kniephos/ui/pages/player/chrome_visibility.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -62,6 +64,8 @@ class _LifecycleVideoPlatform extends VideoPlayerPlatform {
   final List<StreamController<VideoEvent>> _events = [];
   final List<String?> openedUris = [];
   final List<String> callLog = [];
+  final Set<int> playing = {};
+  final Map<int, double> volumes = {};
 
   /// 平台层收到事件订阅取消（video_player 的 dispose 会取消订阅）。
   final List<int> subscriptionCancels = [];
@@ -69,6 +73,7 @@ class _LifecycleVideoPlatform extends VideoPlayerPlatform {
   /// 平台层收到 dispose 调用的记录，用以下断言「旧内核只释放一次」。
   final List<int> disposeCalls = [];
   final Map<int, Completer<void>> disposeGates = {};
+  final Map<int, Completer<void>> seekGates = {};
 
   @override
   Future<void> init() async {}
@@ -127,6 +132,7 @@ class _LifecycleVideoPlatform extends VideoPlayerPlatform {
   @override
   Future<void> setVolume(int playerId, double volume) async {
     callLog.add('volume:$playerId');
+    volumes[playerId] = volume;
   }
 
   @override
@@ -137,11 +143,20 @@ class _LifecycleVideoPlatform extends VideoPlayerPlatform {
   @override
   Future<void> play(int playerId) async {
     callLog.add('play:$playerId');
+    playing.add(playerId);
   }
 
   @override
   Future<void> pause(int playerId) async {
     callLog.add('pause:$playerId');
+    playing.remove(playerId);
+  }
+
+  @override
+  Future<void> seekTo(int playerId, Duration position) async {
+    callLog.add('seek:$playerId');
+    final gate = seekGates[playerId];
+    if (gate != null) await gate.future;
   }
 
   @override
@@ -165,18 +180,22 @@ Widget _wrap(AppState app, Widget home) => AppScope(
   child: MaterialApp(theme: ThemeData.dark(useMaterial3: true), home: home),
 );
 
-PlayerPage _page({PlayResult? initialPlay, bool ephemeral = false}) =>
-    PlayerPage(
-      session: PlayerSession(
-        detail: _detail,
-        site: _site,
-        flag: 'A',
-        episodeIndex: 0,
-        episodes: _detail.episodeList('A'),
-        initialPlay: initialPlay,
-        ephemeral: ephemeral,
-      ),
-    );
+PlayerPage _page({
+  PlayResult? initialPlay,
+  bool ephemeral = false,
+  int startPositionMs = 0,
+}) => PlayerPage(
+  session: PlayerSession(
+    detail: _detail,
+    site: _site,
+    flag: 'A',
+    episodeIndex: 0,
+    episodes: _detail.episodeList('A'),
+    initialPlay: initialPlay,
+    startPositionMs: startPositionMs,
+    ephemeral: ephemeral,
+  ),
+);
 
 Future<void> _pump(WidgetTester tester, [int frames = 8]) async {
   for (var i = 0; i < frames; i++) {
@@ -206,11 +225,8 @@ void main() {
 
   testWidgets('切集先释放旧控制器再创建新控制器', (tester) async {
     final http = AppHttp();
-    final source = _LifecycleSource(
-      http,
-      (raw) async =>
-          PlayResult(url: 'https://example.invalid/$raw.mp4', flag: 'A'),
-    );
+    final nextLink = Completer<PlayResult>();
+    final source = _LifecycleSource(http, (_) => nextLink.future);
     final app = await _app(source, http);
     final platform = _LifecycleVideoPlatform();
     final previous = VideoPlayerPlatform.instance;
@@ -236,13 +252,23 @@ void main() {
     platform.finishOpen(0);
     await _pump(tester);
     expect(source.resolveRequests, isEmpty);
+    expect(platform.playing, {0});
 
-    _tapNext(tester);
+    await tester.tap(find.byTooltip('下一集').first);
+    await tester.pump(const Duration(milliseconds: 400));
+    await _pump(tester);
+    // 即使下一集的取链请求尚未返回，旧控制器也已暂停且静音。
+    expect(platform.openedUris, hasLength(1));
+    expect(source.resolveRequests, ['A2']);
+    expect(platform.playing, isEmpty);
+    expect(platform.volumes[0], 0);
+    expect(platform.callLog, contains('dispose:0'));
+    nextLink.complete(
+      const PlayResult(url: 'https://example.invalid/A2.mp4', flag: 'A'),
+    );
     await _pump(tester);
     // 旧 controller 还没释放完，新 controller 不能创建。
     expect(platform.openedUris, hasLength(1));
-    expect(source.resolveRequests, ['A2']);
-    expect(platform.callLog, contains('dispose:0'));
 
     disposeGate.complete();
     await _pump(tester);
@@ -254,6 +280,8 @@ void main() {
 
     platform.finishOpen(1);
     await _pump(tester);
+    expect(platform.playing, {1});
+    expect(platform.callLog.where((call) => call == 'play:0'), hasLength(1));
     _expectNoPageException(tester);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 3));
@@ -346,6 +374,167 @@ void main() {
     await _pump(tester);
     expect(platform.openedUris, isEmpty);
     _expectNoPageException(tester);
+    await tester.pump(const Duration(seconds: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('Windows 真实播放页鼠标离开快速淡出，反复唤出仍保留语义节点', (tester) async {
+    final http = AppHttp();
+    final source = _LifecycleSource(
+      http,
+      (_) async =>
+          const PlayResult(url: 'https://example.invalid/A1.mp4', flag: 'A'),
+    );
+    final app = await _app(source, http);
+    final platform = _LifecycleVideoPlatform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    await tester.binding.setSurfaceSize(const Size(1280, 320));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_wrap(app, _page()));
+    await _pump(tester);
+    platform.finishOpen(0);
+    await _pump(tester);
+    final pin = find.byTooltip('窗口置顶（仅本次播放）');
+    final pointer = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await pointer.addPointer(location: const Offset(500, 160));
+    await pointer.moveTo(const Offset(501, 160));
+    await tester.pump(const Duration(milliseconds: 300));
+    final id = tester.getSemantics(pin).id;
+    for (var i = 0; i < 3; i++) {
+      await pointer.moveTo(const Offset(1300, 160));
+      await tester.pump(const Duration(milliseconds: 550));
+      await tester.pump(const Duration(milliseconds: 240));
+      expect(
+        tester
+            .widget<PlayerChromeVisibility>(find.byType(PlayerChromeVisibility))
+            .visible,
+        isFalse,
+      );
+      await pointer.moveTo(const Offset(500, 160));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        tester
+            .widget<PlayerChromeVisibility>(find.byType(PlayerChromeVisibility))
+            .visible,
+        isTrue,
+      );
+      expect(tester.getSemantics(pin).id, id);
+    }
+    await pointer.removePointer();
+    _expectNoPageException(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    semantics.dispose();
+    await tester.pump(const Duration(seconds: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('小窗和鼠标唤出控制栏同时开启时，按住画面后仍可拖窗', (tester) async {
+    final http = AppHttp();
+    final source = _LifecycleSource(
+      http,
+      (_) async =>
+          const PlayResult(url: 'https://example.invalid/A1.mp4', flag: 'A'),
+    );
+    final app = await _app(source, http);
+    await app.setPlayerSettings(
+      app.playerSettings.copyWith(
+        chromeOnMouseMove: true,
+        miniWindowDragAnywhere: true,
+      ),
+    );
+    final platform = _LifecycleVideoPlatform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    const channel = MethodChannel('window_manager');
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call.method);
+      return switch (call.method) {
+        'isMaximized' || 'isFullScreen' => false,
+        'getBounds' => <String, double>{
+          'x': 0,
+          'y': 0,
+          'width': 1280,
+          'height': 800,
+        },
+        _ => null,
+      };
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    const screenChannel = MethodChannel(
+      'dev.leanflutter.plugins/screen_retriever',
+    );
+    const display = {
+      'id': 'test-window',
+      'size': {'width': 1920.0, 'height': 1080.0},
+      'visiblePosition': {'dx': 0.0, 'dy': 0.0},
+      'visibleSize': {'width': 1920.0, 'height': 1040.0},
+    };
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      screenChannel,
+      (call) async {
+        return switch (call.method) {
+          'getPrimaryDisplay' => display,
+          'getAllDisplays' => {
+            'displays': [display],
+          },
+          'getCursorScreenPoint' => {'dx': 0.0, 'dy': 0.0},
+          _ => null,
+        };
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        screenChannel,
+        null,
+      ),
+    );
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_wrap(app, _page()));
+    await _pump(tester);
+    platform.finishOpen(0);
+    await _pump(tester);
+    expect(find.byTooltip('窗口置顶（仅本次播放）'), findsOneWidget);
+    expect(app.playerSettings.miniWindowDragAnywhere, isTrue);
+    await tester.tap(find.byTooltip('小窗播放（始终置顶）'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await _pump(tester);
+    expect(find.byTooltip('回归正常窗口'), findsOneWidget, reason: '$calls');
+    expect(find.byTooltip('取消窗口置顶'), findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(480, 292));
+    await tester.pump(const Duration(seconds: 3));
+    final pointer = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await pointer.addPointer(location: const Offset(230, 146));
+    await pointer.moveTo(const Offset(240, 146));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      tester
+          .widget<PlayerChromeVisibility>(find.byType(PlayerChromeVisibility))
+          .visible,
+      isTrue,
+    );
+    await pointer.down(const Offset(240, 146));
+    await tester.pump(const Duration(milliseconds: 700));
+    await pointer.moveBy(const Offset(55, 0));
+    await tester.pump();
+    await pointer.up();
+    expect(calls.where((call) => call == 'startDragging'), hasLength(1));
+    await pointer.removePointer();
+    await tester.tap(find.byTooltip('取消窗口置顶'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byTooltip('窗口置顶（仅本次播放）'), findsOneWidget);
+    _expectNoPageException(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 3));
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
@@ -497,6 +686,37 @@ void main() {
     expect(platform.openedUris, hasLength(1));
     expect(platform.disposeCalls, [0], reason: '旧控制器只释放一次');
     expect(platform.subscriptionCancels, [0]);
+    _expectNoPageException(tester);
+    await tester.pump(const Duration(seconds: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('续播定位尚未返回时退出，迟到回调不得重新开始播放', (tester) async {
+    final http = AppHttp();
+    final source = _LifecycleSource(
+      http,
+      (_) async =>
+          const PlayResult(url: 'https://example.invalid/A1.mp4', flag: 'A'),
+    );
+    final app = await _app(source, http);
+    final platform = _LifecycleVideoPlatform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    final seekGate = platform.seekGates[0] = Completer<void>();
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_wrap(app, _page(startPositionMs: 5000)));
+    await _pump(tester);
+    platform.finishOpen(0);
+    await _pump(tester);
+    expect(platform.callLog, contains('seek:0'));
+    expect(platform.callLog, isNot(contains('play:0')));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pump(tester);
+    seekGate.complete();
+    await _pump(tester);
+    expect(platform.callLog, isNot(contains('play:0')));
+    expect(platform.disposeCalls, [0]);
     _expectNoPageException(tester);
     await tester.pump(const Duration(seconds: 3));
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));

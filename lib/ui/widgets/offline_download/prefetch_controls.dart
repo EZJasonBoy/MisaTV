@@ -34,7 +34,7 @@ class PrefetchControls extends StatelessWidget {
         ),
         const SizedBox(height: 4),
         Text(
-          '仅支持 Windows 单码率 HLS 点播；只预取可信下一集的首个分片进入边播缓存，'
+          'Windows 上预取单码率 HLS 首片或预热同一网盘代理已提供的下一集 /chunk，'
           '不代表整集可离线观看。不会为预取触发登录、付费、网页嗅探或外部应用。',
           style: theme.textTheme.labelSmall?.copyWith(
             color: theme.colorScheme.onSurface.withValues(alpha: 0.65),

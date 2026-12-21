@@ -6,7 +6,7 @@ import 'package:kniephos/services/player/next_episode_preload.dart';
 import 'package:kniephos/services/relay/local_relay.dart';
 
 void main() {
-  test('预加载默认关闭，开启后在 80% 至播放结束前触发', () {
+  test('预加载默认关闭，开启后在 70% 至播放结束前触发', () {
     final settings = PlayerSettings.fromJson({});
     expect(settings.preloadNext, isFalse);
     expect(
@@ -18,10 +18,52 @@ void main() {
       Duration(seconds: pos),
       const Duration(seconds: 100),
     );
-    expect(due(79), isFalse);
-    expect(due(80), isTrue);
+    expect(due(69), isFalse);
+    expect(due(70), isTrue);
     expect(due(100), isFalse);
     expect(NextEpisodePreload.due(Duration.zero, Duration.zero), isFalse);
+  });
+
+  test('网盘预热仅允许同一回环服务的不同集，保留签名，只取范围且可取消', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final task = NextEpisodePreload();
+    addTearDown(() async {
+      task.cancel();
+      await server.close(force: true);
+    });
+    final base = 'http://127.0.0.1:${server.port}/chunk';
+    final current = '$base?id=a';
+    final target = '$base?id=b&sign=a/b+c=';
+    var count = 0;
+    server.listen((req) async {
+      count++;
+      expect(req.uri.query, 'id=b&sign=a/b+c=');
+      expect(req.headers.value('range'), 'bytes=0-1023');
+      req.response
+        ..statusCode = 206
+        ..headers.set('Content-Range', 'bytes 0-1023/8192')
+        ..contentLength = 1024
+        ..add(List.filled(1024, 1));
+      await req.response.close();
+    });
+    for (final url in [
+      current,
+      '$base?id=a&other=1',
+      '$base?id=b&id=a',
+      '$base?noid=1',
+      'http://127.0.0.1:9978/chunk?id=b',
+      'https://example.org/chunk?id=b',
+      target.replaceFirst('/chunk', '/other'),
+      'http://user@127.0.0.1:${server.port}/chunk?id=b',
+    ]) {
+      expect(NextEpisodePreload.canWarmChunk(current, url), isFalse);
+    }
+    final result = await task.prefetch(target, currentChunk: current);
+    expect(result.ok, true);
+    expect(result.bytesFetched, inInclusiveRange(1, 1024));
+    task.cancel();
+    expect((await task.prefetch(target, currentChunk: current)).started, false);
+    expect(count, 1);
   });
 
   test('经本机中继只预取首片一次，播放时命中磁盘缓存，跳过直播', () async {

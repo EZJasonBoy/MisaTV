@@ -641,7 +641,7 @@ void main() {
       find.byKey(const Key('player-progress-hover-line')),
     );
     final sliderRect = tester.getRect(find.byType(Slider));
-    expect(lineRect.height, lessThanOrEqualTo(48));
+    expect(lineRect.height, lessThanOrEqualTo(16));
     expect(lineRect.top, greaterThanOrEqualTo(sliderRect.top - 2));
     expect(lineRect.bottom, lessThanOrEqualTo(sliderRect.bottom + 2));
     expect(platform.seekCalls.length, baselineSeeks, reason: '悬停预览不触发 seek');
@@ -773,6 +773,11 @@ void main() {
       find.byKey(const Key('player-hover-time-bubble')),
     );
     expect(bubble.data, matches(RegExp(r'^00:1[01]$')), reason: '关闭预览后保留原时间提示');
+    final bubbleRect = tester.getRect(
+      find.byKey(const Key('player-hover-time-bubble')),
+    );
+    final trackCenter = tester.getCenter(find.byType(Slider));
+    expect(trackCenter.dy - bubbleRect.bottom, inInclusiveRange(8, 32));
     await offHover.removePointer();
     // 关闭预览后仍可键盘/滑块定位：模拟 Slider 提交。
     final slider = tester.widget<Slider>(find.byType(Slider));

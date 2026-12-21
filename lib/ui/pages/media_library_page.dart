@@ -69,6 +69,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
       repository: MediaLibraryRepository(app.store),
       libraryId: 'local',
       memberProvider: () => _currentMember(app),
+      incognitoProvider: () => app.playerSettings.incognito,
       directoriesProvider: () => app.localMedia.dirs,
       sourceFactory: (directory, {authorized}) =>
           LocalDirectoryScanSource(directory, authorized: authorized),
@@ -275,6 +276,14 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
       _toast(_local?.blockedReason ?? '当前档案无权访问媒体库');
       return;
     }
+    final memberId = app.activeViewerId.value;
+    bool stillAuthorized() =>
+        mounted &&
+        memberId == app.activeViewerId.value &&
+        _serverId == server.id &&
+        identical(app.mediaServers.byId(server.id), server) &&
+        (_local?.allowed ?? false);
+    if (!stillAuthorized()) return;
     final list = (siblings ?? [item]).where((e) => e.isPlayable).toList();
     if (list.isEmpty) {
       _toast('该条目没有可播放的媒体');
@@ -307,10 +316,10 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
         bindingId: binding.bindingId,
         itemId: item.id,
         expectedMemberId: app.activeViewerId.value,
-        stillAuthorized: () => _local?.allowed ?? false,
+        stillAuthorized: stillAuthorized,
         allowReport: !(_local?.incognito ?? false),
       );
-      if (!mounted) return;
+      if (!mounted || !stillAuthorized()) return;
       final decision = sync.decide(
         bindingId: binding.bindingId,
         itemId: item.id,
@@ -338,6 +347,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     } else if (local != null && local.hasProgress && !local.played) {
       startPositionMs = local.positionMs;
     }
+    if (!stillAuthorized()) return;
     final capture = _ServerPlayCapture(
       memberId: app.activeViewerId.value,
       serverId: server.id,
@@ -1139,9 +1149,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          work.episodeToken.isEmpty
-                              ? work.title
-                              : '${work.title} · ${work.episodeToken}',
+                          work.displayTitle,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             fontWeight: FontWeight.w600,
                           ),
@@ -1176,8 +1184,9 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                                     local,
                                     entry,
                                   );
-                                  if (message.isNotEmpty) {
+                                  if (mounted && message.isNotEmpty) {
                                     local.setMessage(message);
+                                    _toast(message);
                                   }
                                 },
                                 child: const Text('播放'),
@@ -1240,11 +1249,14 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     final url = TextEditingController(text: existing?.baseUrl ?? '');
     final key = TextEditingController(text: existing?.apiKey ?? '');
     final user = TextEditingController(text: existing?.userId ?? '');
+    final username = TextEditingController(text: existing?.userName ?? '');
+    final password = TextEditingController();
+    var useAccount = false;
     var kind = existing?.kind ?? MediaServerKind.jellyfin;
     String testResult = '';
     var testing = false;
 
-    final saved = await showDialog<bool>(
+    final route = DialogRoute<MediaServer>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setState) {
@@ -1253,8 +1265,14 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
             kind: kind,
             name: name.text.trim(),
             baseUrl: url.text.trim(),
-            apiKey: key.text.trim(),
-            userId: user.text.trim(),
+            apiKey: useAccount ? '' : key.text.trim(),
+            userId: useAccount ? '' : user.text.trim(),
+            userName:
+                !useAccount &&
+                    key.text.trim() == existing?.apiKey &&
+                    user.text.trim() == existing?.userId
+                ? existing?.userName ?? ''
+                : '',
           );
           return AlertDialog(
             title: Text(existing == null ? '添加媒体服务器' : '编辑媒体服务器'),
@@ -1271,70 +1289,126 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                           ButtonSegment(value: item, label: Text(item.label)),
                       ],
                       selected: {kind},
-                      onSelectionChanged: (value) =>
-                          setState(() => kind = value.first),
+                      onSelectionChanged: testing
+                          ? null
+                          : (value) => setState(() => kind = value.first),
                     ),
                     const SizedBox(height: 12),
                     TextField(
                       controller: name,
+                      enabled: !testing,
                       decoration: const InputDecoration(labelText: '名称（可留空）'),
                     ),
                     const SizedBox(height: 10),
                     TextField(
                       controller: url,
+                      enabled: !testing,
+                      onChanged: (_) {
+                        // 修改服务器地址后不向新主机发送旧访问令牌。
+                        key.clear();
+                        user.clear();
+                        password.clear();
+                      },
                       decoration: const InputDecoration(
                         labelText: '服务器地址',
                         hintText: 'http://192.168.1.10:8096',
                       ),
                     ),
                     const SizedBox(height: 10),
-                    TextField(
-                      controller: key,
-                      obscureText: false,
-                      decoration: const InputDecoration(
-                        labelText: 'API Key',
-                        hintText: '在服务器控制台创建的 API 密钥',
-                      ),
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(value: false, label: Text('API Key')),
+                        ButtonSegment(value: true, label: Text('账号登录')),
+                      ],
+                      selected: {useAccount},
+                      onSelectionChanged: testing
+                          ? null
+                          : (value) => setState(() {
+                              useAccount = value.first;
+                              password.clear();
+                              testResult = '';
+                            }),
                     ),
                     const SizedBox(height: 10),
-                    TextField(
-                      controller: user,
-                      decoration: const InputDecoration(
-                        labelText: '用户 ID（可选）',
-                        hintText: '填了才会按用户维度显示媒体库与已看进度',
+                    if (useAccount) ...[
+                      TextField(
+                        controller: username,
+                        enabled: !testing,
+                        decoration: const InputDecoration(labelText: '用户名'),
                       ),
-                    ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: password,
+                        enabled: !testing,
+                        obscureText: true,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: const InputDecoration(
+                          labelText: '密码',
+                          helperText: '需 HTTPS 或本机地址。仅保存令牌，不保存密码。',
+                          helperMaxLines: 2,
+                        ),
+                      ),
+                    ] else ...[
+                      TextField(
+                        controller: key,
+                        enabled: !testing,
+                        obscureText: true,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: const InputDecoration(
+                          labelText: 'API Key',
+                          hintText: '在服务器控制台创建的 API 密钥',
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: user,
+                        enabled: !testing,
+                        decoration: const InputDecoration(
+                          labelText: '用户 ID（可选）',
+                          hintText: '填了才会按用户维度显示媒体库与已看进度',
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     Row(
                       children: [
-                        FilledButton.tonal(
-                          onPressed: testing
-                              ? null
-                              : () async {
-                                  setState(() {
-                                    testing = true;
-                                    testResult = '正在连接…';
-                                  });
-                                  try {
-                                    final info = await app.mediaServers.test(
-                                      draft(),
-                                    );
+                        if (!useAccount) ...[
+                          FilledButton.tonal(
+                            onPressed: testing
+                                ? null
+                                : () async {
                                     setState(() {
-                                      testResult =
-                                          '连接成功：${info.name.isEmpty ? kind.label : info.name}'
-                                          '${info.version.isEmpty ? '' : ' · ${info.version}'}';
+                                      testing = true;
+                                      testResult = '正在连接…';
                                     });
-                                  } catch (e) {
-                                    setState(
-                                      () => testResult = '连接失败：${_describe(e)}',
-                                    );
-                                  } finally {
-                                    setState(() => testing = false);
-                                  }
-                                },
-                          child: const Text('测试连接'),
-                        ),
-                        const SizedBox(width: 12),
+                                    try {
+                                      final info = await app.mediaServers.test(
+                                        draft(),
+                                      );
+                                      if (!ctx.mounted) return;
+                                      setState(() {
+                                        testResult =
+                                            '连接成功：${info.name.isEmpty ? kind.label : info.name}'
+                                            '${info.version.isEmpty ? '' : ' · ${info.version}'}';
+                                      });
+                                    } catch (e) {
+                                      if (!ctx.mounted) return;
+                                      setState(
+                                        () =>
+                                            testResult = '连接失败：${_describe(e)}',
+                                      );
+                                    } finally {
+                                      if (ctx.mounted) {
+                                        setState(() => testing = false);
+                                      }
+                                    }
+                                  },
+                            child: const Text('测试连接'),
+                          ),
+                          const SizedBox(width: 12),
+                        ],
                         Expanded(
                           child: Text(
                             testResult,
@@ -1351,33 +1425,63 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
+                onPressed: () => Navigator.of(ctx).pop(),
                 child: const Text('取消'),
               ),
               FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('保存'),
+                onPressed: testing
+                    ? null
+                    : () async {
+                        final server = draft();
+                        if (!useAccount) {
+                          Navigator.of(ctx).pop(server);
+                          return;
+                        }
+                        setState(() {
+                          testing = true;
+                          testResult = '正在登录…';
+                        });
+                        try {
+                          final account = await app.mediaServers.signIn(
+                            server,
+                            username: username.text,
+                            password: password.text,
+                          );
+                          if (ctx.mounted &&
+                              ModalRoute.of(ctx)?.isCurrent == true) {
+                            Navigator.of(ctx).pop(account);
+                          }
+                        } catch (e) {
+                          if (!ctx.mounted ||
+                              ModalRoute.of(ctx)?.isCurrent != true) {
+                            return;
+                          }
+                          password.clear();
+                          setState(() {
+                            testing = false;
+                            testResult = _describe(e);
+                          });
+                        }
+                      },
+                child: Text(useAccount ? '登录并保存' : '保存'),
               ),
             ],
           );
         },
       ),
     );
-    final draft = MediaServer(
-      id: existing?.id ?? '',
-      kind: kind,
-      name: name.text.trim(),
-      baseUrl: url.text.trim(),
-      apiKey: key.text.trim(),
-      userId: user.text.trim(),
-    );
+    final saved = await Navigator.of(context, rootNavigator: true).push(route);
+    // 路由 pop 时输入框还在执行离场动画，须等到移除后再释放控制器。
+    await route.completed;
     name.dispose();
     url.dispose();
     key.dispose();
     user.dispose();
-    if (saved != true || !mounted) return;
+    username.dispose();
+    password.dispose();
+    if (saved == null || !mounted) return;
     try {
-      final server = await app.saveMediaServer(draft);
+      final server = await app.saveMediaServer(saved);
       if (!mounted) return;
       await _openServer(app, server);
     } catch (e) {

@@ -50,11 +50,9 @@ List<TvGroup> featuresGroups(AppState app) => [
         TvSwitchItem(
           icon: Icons.skip_next_rounded,
           title: '提前缓存下一集首个分片',
-          hint: '需开启自动连播和边播边缓存。播放到 80% 后开始预取，仅支持 CMS 单码率 HLS 点播直链。',
-          read: () => app.playerSettings.preloadNext,
-          write: (v) => app.setPlayerSettings(
-            app.playerSettings.copyWith(preloadNext: v),
-          ),
+          hint: '需自动连播和边播边缓存。进度达 70% 后预取 HLS 首片或预热同一代理已提供的下一集 /chunk。首次开启不限网络。',
+          read: () => app.preloadEnabled,
+          write: app.setPreloadEnabled,
         ),
       ],
     ),

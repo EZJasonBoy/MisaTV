@@ -3,11 +3,14 @@
 // 外来直链仍是临时会话。
 import 'dart:async';
 
+import 'package:http/http.dart' as net;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
 import 'package:kniephos/core/net/app_http.dart';
+import 'package:kniephos/models/media_server.dart';
 import 'package:kniephos/models/site_config.dart';
 import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/services/cms_source.dart';
@@ -21,6 +24,7 @@ import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/services/viewer/member_runtime.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/player_page.dart';
+import 'package:kniephos/ui/pages/media_library_page.dart';
 import 'package:kniephos/ui/raw_play.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
@@ -96,7 +100,29 @@ class _VideoPlatform extends VideoPlayerPlatform {
 }
 
 Future<AppState> _app() async {
-  final http = AppHttp();
+  final http = AppHttp(
+    client: MockClient((request) async {
+      switch (request.url.path) {
+        case '/Users/user/Views':
+          return net.Response(
+            '{"Items":[{"Id":"collection","Name":"Movies"}]}',
+            200,
+          );
+        case '/Users/user/Items':
+          return net.Response(
+            '{"Items":[{"Id":"item-42","Name":"Demo movie","Type":"Movie"}]}',
+            200,
+          );
+        case '/Items/item-42/PlaybackInfo':
+          return net.Response(
+            '{"MediaSources":[{"Id":"source-23","Container":"mp4"}],"PlaySessionId":"session-65"}',
+            200,
+          );
+        default:
+          return net.Response('{}', 404);
+      }
+    }),
+  );
   final source = _Source(http);
   final store = await LocalStore.create();
   final app = AppState(
@@ -111,6 +137,16 @@ Future<AppState> _app() async {
   app.viewerRuntime = runtime;
   app.activeViewerId = runtime.activeViewerId;
   app.debugSetConfig(const SiteConfig(sites: [_site]));
+  await app.saveMediaServer(
+    const MediaServer(
+      id: 'srv1',
+      kind: MediaServerKind.jellyfin,
+      name: '家里',
+      baseUrl: 'http://127.0.0.1:8096',
+      apiKey: 'dummy-token',
+      userId: 'user',
+    ),
+  );
   return app;
 }
 
@@ -169,6 +205,9 @@ void main() {
     final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
     expect(page.session.detail.id, 'item-42');
     expect(page.session.ephemeral, isFalse);
+    expect(platform.opened.single, contains('/Videos/item-42/stream.mp4'));
+    expect(platform.opened.single, contains('MediaSourceId=source-23'));
+    expect(platform.opened.single, contains('PlaySessionId=session-65'));
     platform.initialized();
     platform.position = const Duration(milliseconds: 60000);
     for (var i = 0; i < 14; i++) {
@@ -179,8 +218,74 @@ void main() {
     final history = app.historyFor('media:srv1', 'item-42');
     expect(history, isNotNull);
     expect(history!.positionMs, greaterThan(0));
+    expect(history.toJson().toString(), isNot(contains('dummy-token')));
     await tester.pump(const Duration(seconds: 26));
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('媒体库实际条目 → 播放器按条目取源', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 900);
+    addTearDown(tester.view.reset);
+    final app = await _app();
+    final platform = _VideoPlatform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: const MaterialApp(home: MediaLibraryPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(platform.opened, isEmpty);
+    await tester.tap(find.text('Demo movie'));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byType(PlayerPage), findsOneWidget);
+    final uri = Uri.parse(platform.opened.single!);
+    expect(uri.path, '/Videos/item-42/stream.mp4');
+    expect(uri.queryParameters['MediaSourceId'], 'source-23');
+    expect(uri.queryParameters['PlaySessionId'], 'session-65');
+    platform.initialized();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 26));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('添加媒体服务器展示账号登录，拒绝明文远端地址并清除密码', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 900);
+    addTearDown(tester.view.reset);
+    final app = await _app();
+    await app.removeMediaServer('srv1');
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: const MaterialApp(home: MediaLibraryPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('添加服务器'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('账号登录'));
+    await tester.pumpAndSettle();
+    Finder input(String label) => find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.labelText == label,
+    );
+    await tester.enterText(input('服务器地址'), 'http://example.invalid');
+    await tester.enterText(input('用户名'), 'user');
+    await tester.enterText(input('密码'), 'temporary');
+    expect(tester.widget<TextField>(input('密码')).obscureText, isTrue);
+    await tester.tap(find.text('登录并保存'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('账号登录需要 HTTPS'), findsOneWidget);
+    expect(tester.widget<TextField>(input('密码')).controller!.text, isEmpty);
+    expect(app.mediaServers.servers, isEmpty);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('WebDAV 直链仍是临时会话', (tester) async {
     final app = await _app();

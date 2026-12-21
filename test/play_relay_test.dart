@@ -4,6 +4,22 @@ import 'package:kniephos/state/app_state.dart';
 
 void main() {
   group('播放地址中继判定', () {
+    test('本机媒体服务器认证经中继，远程地址查询串中的 localhost 不能绕开中继', () {
+      for (final url in [
+        'http://127.0.0.1:8096/Videos/16/stream.mp4',
+        'http://[::1]:8096/Videos/16/stream.mp4',
+        'https://example.test/stream.mp4?source=localhost',
+      ]) {
+        expect(
+          AppState.needsRelayForPlay(
+            PlayResult(url: url, headers: const {'Authorization': 'test'}),
+            '',
+          ),
+          isTrue,
+        );
+      }
+    });
+
     test('网盘直链即使没有 header 也要走中继注入 Cookie', () {
       const play = PlayResult(url: 'https://pan.quark.cn/x.mp4');
       expect(AppState.needsRelayForPlay(play, 'quark'), isTrue);

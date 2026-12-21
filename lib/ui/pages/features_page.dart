@@ -105,17 +105,15 @@ class FeaturesPage extends StatelessWidget {
                     title: '预加载下一集',
                     icon: Icons.skip_next_rounded,
                     trailing: Text(
-                      app.playerSettings.preloadNext ? '已开启' : '已关闭',
+                      app.preloadEnabled ? '已开启' : '已关闭',
                       style: theme.textTheme.labelSmall,
                     ),
                     child: SwitchListTile.adaptive(
-                      value: app.playerSettings.preloadNext,
-                      onChanged: (v) => app.setPlayerSettings(
-                        app.playerSettings.copyWith(preloadNext: v),
-                      ),
+                      value: app.preloadEnabled,
+                      onChanged: app.setPreloadEnabled,
                       title: const Text('提前缓存下一集首个分片'),
                       subtitle: const Text(
-                        '需开启自动连播和边播边缓存。播放到 80% 后开始预取，仅支持 CMS 单码率 HLS 点播直链。',
+                        '需开启自动连播和边播边缓存。进度达 70% 后预取单码率 HLS 首片，或预热同一网盘代理已提供的下一集 /chunk。首次开启不限网络，下载页可设限制。',
                       ),
                       contentPadding: EdgeInsets.zero,
                     ),

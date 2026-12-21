@@ -4086,8 +4086,9 @@ class AppState extends ChangeNotifier {
     final url = play.url.trim();
     if (url.isEmpty) return false;
     final lower = url.toLowerCase();
+    final host = Uri.tryParse(url)?.host.toLowerCase();
     final localProxy =
-        lower.contains('127.0.0.1') || lower.contains('localhost');
+        host == '127.0.0.1' || host == 'localhost' || host == '::1';
     // 本机取流地址（加固壳 JVM 的 `/chunk`、宿主的 `/proxy`）由壳自己带
     // Cookie/UA，通常不需要再套中继；而且壳的取流服务会同时发两个
     // `Content-Length`（Java `HttpExchange` 的常见写法），dart:io 的 HTTP 解析器
@@ -4100,7 +4101,13 @@ class AppState extends ChangeNotifier {
     // 这类地址必须经中继，由中继改写 BaseURL 并注入 Referer（见 _rewriteMpd）。
     final shellDash =
         localProxy && lower.contains('/proxy') && lower.contains('type=mpd');
-    if (localProxy && !shellDash) return false;
+    if (localProxy && !shellDash) {
+      // 宿主 /chunk 和 /proxy 的普通防盗链头保持直连。媒体服务器的
+      // Authorization 需要通过中继发送，避免把口令传给外部进程。
+      return play.headers.keys.any(
+        (key) => key.toLowerCase() == 'authorization',
+      );
+    }
     if (shellDash) return true;
     // DASH 清单（`.mpd`）同样要经中继：它内部的 <BaseURL> 指向 CDN，
     // 少了中继注入的 Referer/UA 会 403。B 站课堂类源（wex 的 BiliGuard）
@@ -4164,9 +4171,9 @@ class AppState extends ChangeNotifier {
       );
     }
     final provider = _providerForPlay(url, play.flag);
-    final lower = url.toLowerCase();
+    final host = Uri.tryParse(url)?.host.toLowerCase();
     final localProxy =
-        lower.contains('127.0.0.1') || lower.contains('localhost');
+        host == '127.0.0.1' || host == 'localhost' || host == '::1';
     final needsRelay =
         (forceRelay && ProxyRuntime.instance.enabled && !localProxy) ||
         needsRelayForPlay(play, provider, purify: playerSettings.m3u8Purify);
@@ -5408,6 +5415,19 @@ class AppState extends ChangeNotifier {
   }) async {
     final key = '${detail.sourceKey}|${detail.id}';
     final episodeToken = '$flag|$episodeName|$episodeIndex';
+    if (detail.sourceKey.startsWith('media:')) {
+      // 播放会话与令牌只用于本次请求。历史保留能重新获取 PlaybackInfo 的条目路径。
+      final entry = Uri.tryParse(rawUrl.isNotEmpty ? rawUrl : url);
+      rawUrl =
+          entry != null &&
+              (entry.scheme == 'http' || entry.scheme == 'https') &&
+              entry.host.isNotEmpty &&
+              entry.userInfo.isEmpty
+          ? '${entry.origin}${entry.path}'
+          : '';
+      url = rawUrl;
+      headers = const {};
+    }
     final now = DateTime.now().millisecondsSinceEpoch;
     // 历史是明文落盘的，只记防盗链需要的头；Cookie / Authorization 属于
     // 账号凭据，不能跟着历史一起写出去（网盘线路也不复用历史地址）。
@@ -5812,6 +5832,55 @@ class AppState extends ChangeNotifier {
     contentFilter = settings;
     await store.saveContentFilterJson(settings.toJsonString());
     notifyListeners();
+  }
+
+  // 功能页快捷开关、下载页和实际播放统一读取当前成员的设置。旧版设备开关
+  // 只作为默认档案首次使用的兼容值，不能替其他成员开启流量消耗。
+  DownloadSettings downloadSettingsFor(ViewerId viewer) {
+    final raw = store.readRawMeta(DownloadSettingsStore.keyFor(viewer.value));
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        return DownloadSettings.fromJson(
+          jsonDecode(raw) as Map<String, dynamic>,
+        );
+      } catch (_) {
+        return const DownloadSettings();
+      }
+    }
+    if (viewer.isDefaultMember && playerSettings.preloadNext) {
+      return const DownloadSettings(
+        prefetch: PrefetchSettings(mode: PrefetchMode.next, wifiOnly: false),
+      );
+    }
+    return const DownloadSettings();
+  }
+
+  bool get preloadEnabled =>
+      downloadSettingsFor(activeViewerId).prefetch.enabled;
+
+  Future<void> setPreloadEnabled(bool value) async {
+    final member = activeViewerId;
+    final settings = downloadSettingsFor(member);
+    final existing = store.readRawMeta(
+      DownloadSettingsStore.keyFor(member.value),
+    );
+    final updated = settings.copyWith(
+      prefetch: settings.prefetch.copyWith(
+        mode: value
+            ? (settings.prefetch.enabled
+                  ? settings.prefetch.mode
+                  : PrefetchMode.next)
+            : PrefetchMode.off,
+        // 快捷开关沿用旧版的不限网络行为，已有的用户限制不能被覆盖。
+        wifiOnly: existing == null ? false : settings.prefetch.wifiOnly,
+      ),
+    );
+    if (!await DownloadSettingsStore().save(member.value, updated)) return;
+    if (member.isDefaultMember) {
+      await setPlayerSettings(playerSettings.copyWith(preloadNext: value));
+    } else {
+      notifyListeners();
+    }
   }
 
   Future<void> setPlayerSettings(PlayerSettings settings) async {

@@ -5,7 +5,11 @@ extension _PlayerCastExt on _PlayerPageState {
   /// 多集时生成 M3U 选集列表；单集或生成失败返回 null（回退单地址）。
   Future<String?> _externalPlaylistPath({String? currentUrl}) async {
     final service = _app.externalPlaylist;
-    if (service == null || _episodes.length < 2) return null;
+    if (service == null ||
+        _episodes.length < 2 ||
+        _detail.sourceKey.startsWith('media:')) {
+      return null;
+    }
     final path = await service.createPlaylist(
       site: _site,
       flag: _flag,

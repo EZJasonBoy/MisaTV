@@ -9,7 +9,6 @@ import 'package:file_selector/file_selector.dart' show XTypeGroup;
 import 'package:fvp/fvp.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:kniephos/ui/widgets/timeline_preview/timeline_preview.dart';
 import 'package:video_player/video_player.dart';
 
@@ -901,7 +900,6 @@ class _PlayerPageState extends State<PlayerPage>
   String _prefetchEpisodeKey = '';
   bool _prefetchTriggered = false;
   int? _prefetchFreeBytes;
-  final DownloadSettingsStore _downloadSettingsStore = DownloadSettingsStore();
   DownloadSettings _downloadSettings = const DownloadSettings();
 
   // 02A 播放诊断：请求/尝试句柄只用于记录相对耗时与固定枚举。
@@ -1246,20 +1244,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// 读取本成员的下载/预取设置（B 的存储，A 在播放器生命周期里使用）。
   Future<void> _loadDownloadSettings() async {
     try {
-      final member = _sessionViewerId.value;
-      var loaded = await _downloadSettingsStore.load(member);
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(DownloadSettingsStore.keyFor(member));
-      final configured = raw != null && raw.isNotEmpty;
-      if (!configured && _app.playerSettings.preloadNext) {
-        // 旧设备级开关迁移为成员级“下一集”，旧行为不限网络。
-        loaded = loaded.copyWith(
-          prefetch: const PrefetchSettings(
-            mode: PrefetchMode.next,
-            wifiOnly: false,
-          ),
-        );
-      }
+      final loaded = _app.downloadSettingsFor(_sessionViewerId);
       int? freeBytes;
       try {
         freeBytes = await _app.videoDownloads.remainingDiskBytes();
@@ -1347,17 +1332,23 @@ class _PlayerPageState extends State<PlayerPage>
       if (index >= _episodes.length) break;
       final targetToken = _prefetchTokenAt(index);
       final url = _episodes[index].url.trim();
-      if (targetToken.isEmpty || url.isEmpty) continue;
+      if (targetToken.isEmpty || url.isEmpty) break;
+      final currentChunk = _site.isJarSpider ? _cachedCurrentPlay?.url : null;
+      if (_site.isJarSpider &&
+          !NextEpisodePreload.canWarmChunk(currentChunk, url)) {
+        break;
+      }
       upcoming.add(
         PrefetchEpisodeTarget(
           workId: workId,
           episodeToken: targetToken,
           url: url,
+          currentChunk: currentChunk,
         ),
       );
     }
-    if (upcoming.isEmpty) return;
     _prefetchTriggered = true;
+    if (upcoming.isEmpty) return;
     try {
       await _prefetch.prefetchAhead(
         upcoming: upcoming,
@@ -1748,7 +1739,7 @@ class _PlayerPageState extends State<PlayerPage>
         _playing &&
         !_buffering &&
         !value.hasError &&
-        _site.isCms &&
+        (_site.isCms || _site.isJarSpider) &&
         _site.playUrl.isEmpty &&
         _index + 1 < _episodes.length &&
         NextEpisodePreload.due(_position, _duration) &&
@@ -1822,6 +1813,10 @@ class _PlayerPageState extends State<PlayerPage>
   }) async {
     final app = _app;
     if (!mounted || index < 0 || index >= _episodes.length) return false;
+    // 媒体库的 initialPlay 只携带条目标识。每次起播（含切集）都要向
+    // 对应服务器重新获取当前 MediaSourceId 和 PlaySessionId。
+    final mediaServer = _detail.sourceKey.startsWith('media:');
+    if (mediaServer) play = null;
     _cancelHoldRate();
     _cancelNextCountdown();
     // 新的打开会话作废尚未提交的拖动定位与预览值。
@@ -1853,8 +1848,6 @@ class _PlayerPageState extends State<PlayerPage>
     if (index != _index) {
       _directRetriedEpisode = -1;
       _serveRetriedEpisode = -1;
-      // 换集了：上一条「判死待释放」的标记与这一集无关，清掉。
-      _deadControllerPending = false;
     }
     // 同一集正在取链时重复点击直接忽略：否则会并发拉多个常驻取流进程、
     // 同时初始化多个 controller，最后真的会同时播放好几份。
@@ -1865,6 +1858,20 @@ class _PlayerPageState extends State<PlayerPage>
     PlaybackInUseRegistry.remove(_inUsePath);
     _inUsePath = '';
     final seq = retryOf ?? ++_openSeq;
+    // 取链可能需要数秒。收到切换请求后即停止旧画面和声音，同时释放旧内核，
+    // 不等新地址返回才停播。新内核仍需等待正常的释放完成。
+    if (_controller != null) {
+      if (_currentPlayIndex == _index) {
+        unawaited(_saveProgress().catchError((_) {}));
+      }
+      unawaited(_disposeControllerForSwitch(wait: const Duration(seconds: 8)));
+    }
+    _saveTimer?.cancel();
+    setState(() {
+      _playing = false;
+      _resolving = true;
+      _error = '';
+    });
     if (retryOf == null) {
       // 新的一次打开：旧播放会话的取消抑制不再适用于新会话。
       _autoAdvanceSuppressedKey = '';
@@ -1890,16 +1897,15 @@ class _PlayerPageState extends State<PlayerPage>
       _diagStageUnknown(diag, PlayStage.link);
       _diagStageUnknown(diag, PlayStage.resolve);
     }
-    if (play == null) {
-      _loadingIndex = index;
-      setState(() {
-        _resolving = true;
-        _error = '';
-      });
-    }
+    _loadingIndex = play == null ? index : null;
     PlayResult? resolved;
     try {
-      resolved = play ?? await _resolve(index);
+      resolved = mediaServer
+          ? await app.mediaServers.resolveEpisode(
+              _detail.sourceKey,
+              _episodes[index].url,
+            )
+          : play ?? await _resolve(index);
       if (play == null) _diagStageEnd(diag, PlayStage.link);
     } catch (e) {
       if (seq != _openSeq || !mounted) {
@@ -2200,53 +2206,9 @@ class _PlayerPageState extends State<PlayerPage>
     //   放在这里而不是 `_watchSequentialOnly()` 里，是因为后者每个实例都会
     //   调一次，连点几集时会互相清空（那正是上一版的 bug）。
     PlaySeekProbe.instance.reset();
-    final old = _controller;
-    _controller = null;
-    old?.removeListener(_onPlayerValue);
-    // 必须等旧 controller 释放完再建新的：fvp/libmdk 的销毁与初始化都在原生侧，
-    // 换集/换线路时并发会让播放内核在驱动/解析线程上崩溃（整进程闪退，没有 Dart 栈）。
-    //
-    // ★ 但要**限时**。`VideoPlayerController.dispose()` 里的第一件事是
-    //   `await _creatingCompleter!.future`（video_player.dart:707），而那个
-    //   completer 要等 `_videoPlayerPlatform.createWithOptions` 返回，也就是
-    //   fvp 的 `player.prepare()` 成功回来。上游卡住时 prepare 不返回，
-    //   dispose 就永远挂着 —— 用户侧看到的是「点了新的一集，画面一直黑」。
-    //   实测：玩偶「嫁金钗」夸克原画 5.7GB E13，12:44:22 开始打开 → 12:54:09
-    //   才报 timeout，中间 562 秒没有任何新动作，正是卡在这里。
-    //
-    // ★★ 但**已经判死的那个**不必等（见 _deadControllerPending 的说明）：
-    //   看门狗刚确认它卡在「顺序扫 Cues」上，dispose 必然满额超时。
-    //   实测 20:01:24 那次换路，取链只花 2.6 秒，却为 dispose 白等 8.0 秒
-    //   （20:01:32.9 → 20:01:40.9 才开始打开 chunk）。用户体感就是
-    //   「明明已经切过去了，还要再黑屏 8 秒」。
-    if (!_deadControllerPending) {
-      try {
-        await old?.dispose().timeout(const Duration(seconds: 8));
-      } catch (_) {
-        // 旧实例释放失败 / 超时都不影响新一集
-      }
-    } else {
-      // 判死的那只：后台放着释放，绝口不等它。
-      _deadControllerPending = false;
-      AppLog.i('player', '跳过已判死内核的释放等待（省 8s），直接打开新地址');
-      unawaited(
-        old?.dispose().timeout(const Duration(seconds: 60)).catchError((_) {}),
-      );
-    }
+    // 取链与正常旧内核释放并行，创建新内核前仍等待释放。
     final pendingDispose = _controllerDisposePending;
-    if (pendingDispose != null) {
-      try {
-        // ★ 必须限时：`VideoPlayerController.dispose()` 内部先
-        //   `await _creatingCompleter!.future`，而那个 completer 要等原生
-        //   `prepare()` 返回。上游被 CDN 压到 0.1MB/s 时它几分钟都不返回，
-        //   dispose 就会无限挂起（实测 12:44:22 → 12:54:09，562 秒）。
-        //   等不到就放弃等待，继续开下一集 —— 宁可多留一个僵尸内核，
-        //   也不能让整页黑屏。
-        await pendingDispose.timeout(const Duration(seconds: 5));
-      } catch (_) {
-        // 自动换线释放失败 / 超时都不阻断手动切换
-      }
-    }
+    if (pendingDispose != null) await pendingDispose;
     if (seq != _openSeq || !mounted) return false;
     AppLog.i(
       'player',
@@ -2274,6 +2236,8 @@ class _PlayerPageState extends State<PlayerPage>
                   : VideoViewType.textureView,
             );
       _controller = controller;
+      bool isCurrent() =>
+          mounted && seq == _openSeq && identical(_controller, controller);
       controller.addListener(_onPlayerValue);
       // 4K / HDR 线路经过本机中继时，个别清单会让 fvp 一直没首帧；
       // 25 秒没有初始化完成就放弃，后面会尝试绕过中继直连。
@@ -2292,6 +2256,7 @@ class _PlayerPageState extends State<PlayerPage>
           controller.initialize().timeout(const Duration(seconds: 25)),
           deathWatch.future,
         ]);
+        if (!isCurrent()) return false;
         if (deathWatch.fired()) {
           // 看门狗先到：抛一个带标记的超时，让下面的失败分支走「换路重取」。
           //
@@ -2355,16 +2320,14 @@ class _PlayerPageState extends State<PlayerPage>
             AttemptOutcome.cancelled,
             DiagnoseFailure.cancelled,
           );
-          _controller = null;
-          controller.removeListener(_onPlayerValue);
-          try {
-            await controller.dispose().timeout(const Duration(seconds: 5));
-          } catch (_) {}
+          await _disposeControllerForSwitch();
           return false;
         }
       }
       await controller.setPlaybackSpeed(_rate);
+      if (!isCurrent()) return false;
       await controller.setVolume(_volume);
+      if (!isCurrent()) return false;
       final durationMs = controller.value.duration.inMilliseconds;
       // 片头记录/续播位置可能超过片长：越界就不跳；匹配续播还必须在
       // 选中控制器初始化后校验真实时长（版本/时长证据不足时绝不盲目 seek）。
@@ -2394,11 +2357,7 @@ class _PlayerPageState extends State<PlayerPage>
             AttemptOutcome.cancelled,
             DiagnoseFailure.cancelled,
           );
-          _controller = null;
-          controller.removeListener(_onPlayerValue);
-          try {
-            await controller.dispose().timeout(const Duration(seconds: 5));
-          } catch (_) {}
+          await _disposeControllerForSwitch();
           if (mounted && seq == _openSeq) {
             setState(() {
               _resolving = false;
@@ -2435,10 +2394,11 @@ class _PlayerPageState extends State<PlayerPage>
       if (appliedStart > 0) {
         await controller.seekTo(Duration(milliseconds: appliedStart));
       }
+      if (!isCurrent()) return false;
       _requestedStartMs = appliedStart;
       _firstStablePositionLogged = false;
       await controller.play();
-      if (seq != _openSeq || !mounted) return false;
+      if (!isCurrent()) return false;
       _diagFreezeStartup(diag);
       AppLog.i(
         'player',
@@ -2489,6 +2449,7 @@ class _PlayerPageState extends State<PlayerPage>
           viewerSessionId: session.viewerSessionId,
         );
       }
+      if (!isCurrent()) return false;
       _startSaveTimer();
       _showControls();
       if (_danmakuEnabled && !live) unawaited(_loadDanmaku());
@@ -2610,16 +2571,7 @@ class _PlayerPageState extends State<PlayerPage>
           retryOf: seq,
         );
       }
-      final controller = _controller;
-      _controller = null;
-      controller?.removeListener(_onPlayerValue);
-      try {
-        // 同上：prepare 卡住时 dispose 会无限挂起，失败分支也必须限时，
-        // 否则后面「自动重新取链 / 换源」的重试永远不会开始。
-        await controller?.dispose().timeout(const Duration(seconds: 5));
-      } catch (_) {
-        // 释放失败不影响后续提示 / 重新取链
-      }
+      await _disposeControllerForSwitch();
       // ★ `await` 之后必须重新检查 mounted：dispose 释放内核可能要几百毫秒，
       //   这期间用户完全可能已经退出播放页（或切集把本页 pop 掉）。
       //   下面几处 `setState` 都在这条 await 之后 —— 漏检会在已销毁的
@@ -2925,6 +2877,12 @@ class _PlayerPageState extends State<PlayerPage>
   Future<PlayResult?> _resolve(int index) async {
     if (index < 0 || index >= _episodes.length) return null;
     final app = _app;
+    if (_detail.sourceKey.startsWith('media:')) {
+      return app.mediaServers.resolveEpisode(
+        _detail.sourceKey,
+        _episodes[index].url,
+      );
+    }
     HymsNative.captchaHandler = (url) {
       if (!mounted) return Future.value(null);
       return showHymsCaptchaDialog(context, url);
@@ -3654,22 +3612,46 @@ class _PlayerPageState extends State<PlayerPage>
     }
   }
 
-  Future<void> _disposeControllerForSwitch() async {
-    // 自动换线同理：旧线路的转发会话必须先掐掉，否则它会继续占着带宽。
-    LocalRelay.instance.releasePlaySessions();
-    // 换线路就是换片：探针窗口同样要清，理由见 _openEpisode 里的说明。
-    PlaySeekProbe.instance.reset();
+  Future<void> _disposeControllerForSwitch({
+    Duration wait = const Duration(seconds: 5),
+  }) async {
     final old = _controller;
     _controller = null;
-    old?.removeListener(_onPlayerValue);
-    final future = old?.dispose();
-    if (future == null) return;
+    if (old == null) return;
+    old.removeListener(_onPlayerValue);
+    final tracker = _viewingTracker;
+    if (tracker != null) {
+      tracker.pause();
+      _persistViewingEventsFrom(tracker);
+    }
+    // 先断开旧画面和声音，再释放其取流会话。即使原生销毁阻塞也不继续播放。
+    LocalRelay.instance.releasePlaySessions();
+    PlaySeekProbe.instance.reset();
+    final dead = _deadControllerPending;
+    _deadControllerPending = false;
+
+    Future<void> retire() async {
+      if (old.value.isInitialized) {
+        try {
+          await Future.wait<void>([old.pause(), old.setVolume(0)])
+              .timeout(const Duration(seconds: 1));
+        } catch (_) {
+          // 个别后端已经报错；仍继续请求销毁。
+        }
+      }
+      await old.dispose();
+    }
+
+    final retirement = retire();
+    if (dead) {
+      // 看门狗已确认 prepare 阻塞；沿用既有后台释放策略。
+      unawaited(retirement.catchError((_) {}));
+      return;
+    }
+    final future = retirement.timeout(wait).catchError((_) {});
     _controllerDisposePending = future;
     try {
-      // 自动换线也一样：prepare 卡住时 dispose 不会返回，最多等 5 秒。
-      await future.timeout(const Duration(seconds: 5));
-    } catch (_) {
-      // 释放失败不影响下一只初始化
+      await future;
     } finally {
       if (identical(_controllerDisposePending, future)) {
         _controllerDisposePending = null;
@@ -6217,9 +6199,16 @@ class _PlayerPageState extends State<PlayerPage>
             'index=$_index 原地址=${redactUrl(play.url)} '
             'MPV地址=${redactUrl(source.url)} len=${source.url.length}',
       );
-      final playlist = await _externalPlaylistPath(currentUrl: source.url);
+      if (_detail.sourceKey.startsWith('media:') && source.headers.isNotEmpty) {
+        _toast('本机中继未就绪，请继续使用内置播放器');
+        return;
+      }
+      final playlist = source.headers.isEmpty
+          ? await _externalPlaylistPath(currentUrl: source.url)
+          : null;
       await MpvExtension.instance.open(
         playlist ?? source.url,
+        playlist: playlist != null,
         headers: playlist == null ? source.headers : const {},
         startSeconds: playlist == null ? _position.inSeconds : 0,
       );
@@ -6300,6 +6289,8 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   Widget build(BuildContext context) {
+    final dragMini =
+        !_gestureLocked && _mini && _app.playerSettings.miniWindowDragAnywhere;
     return Scaffold(
       backgroundColor: Colors.black,
       body: AnimatedBuilder(
@@ -6350,7 +6341,13 @@ class _PlayerPageState extends State<PlayerPage>
               cursor: _cursorVisible
                   ? MouseCursor.defer
                   : SystemMouseCursors.none,
-              // 鼠标移动只维持光标可见，不唤出控制栏（单击才唤出）。
+              onEnter: (_) => _chromeAutoHide.setPointerOutside(false),
+              onExit: (_) {
+                // 普通桌面播放器里鼠标点击会使按钮获得焦点；离开画面时
+                // 将焦点交还画面，否则控制栏会因焦点保持而一直不收起。
+                if (_isDesktop && !_tvSemantics) _releaseChromeFocus();
+                _chromeAutoHide.setPointerOutside(true);
+              },
               onHover: (_) => _onPointerMove(),
               child: GestureDetector(
                 // 单击切换控制栏；双击执行设定动作。二者由 Flutter 手势仲裁区分：
@@ -6391,20 +6388,18 @@ class _PlayerPageState extends State<PlayerPage>
                 onVerticalDragCancel: _gestureLocked || !_isAndroid
                     ? null
                     : _onVerticalDragCancel,
-                onLongPressStart: _gestureLocked
+                onLongPressStart: _gestureLocked || dragMini
                     ? null
                     : (_) => _startHoldRate(),
-                onLongPressEnd: _gestureLocked ? null : (_) => _endHoldRate(),
-                onLongPressCancel: _gestureLocked ? null : _endHoldRate,
+                onLongPressEnd: _gestureLocked || dragMini
+                    ? null
+                    : (_) => _endHoldRate(),
+                onLongPressCancel: _gestureLocked || dragMini
+                    ? null
+                    : _endHoldRate,
                 // 小窗 + 「允许拖动小窗」开关打开：按住画面直接拖窗口。
-                // 桌面端拖动进度 / 音量是移动端专属（这里为 null），不冲突；
-                // 单击唤出控制栏、双击执行设定动作、长按倍速仍照常。
-                onPanStart:
-                    !_gestureLocked &&
-                        _mini &&
-                        _app.playerSettings.miniWindowDragAnywhere
-                    ? (_) => startWindowDrag()
-                    : null,
+                // 禁止长按倍速抢占拖动手势，按住后再移动也能拖动。
+                onPanStart: dragMini ? (_) => startWindowDrag() : null,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -6717,6 +6712,17 @@ class _PlayerPageState extends State<PlayerPage>
                   ),
                 if (_isDesktop)
                   IconButton(
+                    tooltip: _alwaysOnTop ? '取消窗口置顶' : '窗口置顶（仅本次播放）',
+                    onPressed: _toggleAlwaysOnTop,
+                    icon: Icon(
+                      _alwaysOnTop
+                          ? Icons.push_pin_rounded
+                          : Icons.push_pin_outlined,
+                      color: Colors.white,
+                    ),
+                  ),
+                if (_isDesktop)
+                  IconButton(
                     tooltip: _mini ? '回归正常窗口' : '小窗播放（始终置顶）',
                     onPressed: _toggleMini,
                     icon: _mini
@@ -6822,7 +6828,7 @@ class _PlayerPageState extends State<PlayerPage>
   }) {
     if (width <= 0 || _duration.inMilliseconds <= 0) return const [];
     final x = hoverX.clamp(0.0, width);
-    const bubbleWidth = 64.0;
+    final bubbleWidth = width.clamp(0.0, 90.0);
     final left = (x - bubbleWidth / 2).clamp(
       0.0,
       (width - bubbleWidth).clamp(0.0, double.infinity),
@@ -6833,8 +6839,8 @@ class _PlayerPageState extends State<PlayerPage>
         key: const ValueKey('player-progress-hover-line'),
         left: (x - 1).clamp(0.0, (width - 2).clamp(0.0, double.infinity)),
         width: 2,
-        top: 72,
-        height: 48,
+        top: 88,
+        height: 16,
         child: IgnorePointer(
           child: ColoredBox(color: Colors.white.withValues(alpha: 0.55)),
         ),
@@ -6843,12 +6849,11 @@ class _PlayerPageState extends State<PlayerPage>
         Positioned(
           left: left,
           width: bubbleWidth,
-          top: 0,
+          bottom: 108,
           child: IgnorePointer(
-            // 气泡画在轨道上方：不占布局，直接往上挪。
-            child: Transform.translate(
-              offset: const Offset(0, -30),
-              child: Center(
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 7,
@@ -6862,6 +6867,7 @@ class _PlayerPageState extends State<PlayerPage>
                   child: Text(
                     _fmt(_progressHoverTime(x, width)),
                     key: const ValueKey('player-hover-time-bubble'),
+                    maxLines: 1,
                     style: const TextStyle(color: Colors.white, fontSize: 12),
                   ),
                 ),

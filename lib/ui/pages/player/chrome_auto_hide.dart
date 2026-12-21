@@ -16,12 +16,14 @@ import 'dart:async';
 class PlayerChromeAutoHide {
   PlayerChromeAutoHide({
     required this.hideDelay,
+    this.pointerExitDelay = const Duration(milliseconds: 500),
     required this.onHide,
     required this.isPlaying,
   });
 
   /// 无操作多久后收起。
   final Duration hideDelay;
+  final Duration pointerExitDelay;
 
   /// 真正执行收起（把 `_controls` 置 false）。
   final void Function() onHide;
@@ -36,6 +38,7 @@ class PlayerChromeAutoHide {
 
   /// 焦点是否在顶栏 / 底栏里（遥控器正在里面移动）。
   bool focusHolding = false;
+  bool _pointerOutside = false;
 
   /// 倒计时是否在走（供测试断言）。
   bool get isPending => _timer?.isActive ?? false;
@@ -44,10 +47,18 @@ class PlayerChromeAutoHide {
   void schedule() {
     _timer?.cancel();
     if (hovering || focusHolding) return;
-    _timer = Timer(hideDelay, () {
+    _timer = Timer(_pointerOutside ? pointerExitDelay : hideDelay, () {
       if (hovering || focusHolding || !isPlaying()) return;
       onHide();
     });
+  }
+
+  /// 离开画面时更快收起；返回画面后恢复正常等待时间。
+  void setPointerOutside(bool value) {
+    if (_pointerOutside == value) return;
+    _pointerOutside = value;
+    if (value) hovering = false;
+    schedule();
   }
 
   /// 鼠标进入 / 离开顶栏与底栏。返回是否有状态变化。

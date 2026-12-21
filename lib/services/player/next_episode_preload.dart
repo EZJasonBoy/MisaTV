@@ -36,6 +36,8 @@ class NextEpisodePreloadResult {
 /// 只读本机中继重写过的点播清单。首片经同一中继进入边播缓存。
 class NextEpisodePreload {
   HttpClient? _client;
+  Socket? _chunkSocket;
+  int _generation = 0;
   bool _attempted = false;
   bool _canceled = false;
   int _requestCount = 0;
@@ -55,18 +57,113 @@ class NextEpisodePreload {
   static bool due(Duration position, Duration duration) =>
       duration > Duration.zero &&
       position < duration &&
-      position.inMilliseconds * 5 >= duration.inMilliseconds * 4;
+      position.inMilliseconds * 10 >= duration.inMilliseconds * 7;
 
-  /// 取消当前预取并禁止后续请求，直到 [reset]。
-  void cancel() {
-    _canceled = true;
+  // 不在后台解析任意 JAR 或网盘分享。只预热当前正在服务播放的
+  // 回环代理，要求已经有不同的下一集 id，且保留签名查询串原样。
+  static bool canWarmChunk(String? current, String next) {
+    final a = Uri.tryParse(current ?? '');
+    final b = Uri.tryParse(next);
+    bool valid(Uri? u) =>
+        u != null &&
+        u.scheme == 'http' &&
+        u.userInfo.isEmpty &&
+        (u.host == '127.0.0.1' || u.host == 'localhost') &&
+        u.hasPort &&
+        u.port > 1023 &&
+        u.port <= 65535 &&
+        u.path == '/chunk' &&
+        !u.hasFragment &&
+        u.queryParametersAll['id']?.length == 1 &&
+        u.queryParameters['id']!.trim().isNotEmpty;
+    return valid(a) &&
+        valid(b) &&
+        a!.origin == b!.origin &&
+        a.queryParameters['id'] != b.queryParameters['id'];
+  }
+
+  void _closeRequests() {
+    _generation++;
+    _chunkSocket?.destroy();
+    _chunkSocket = null;
     _client?.close(force: true);
     _client = null;
   }
 
+  Future<NextEpisodePreloadResult> _warmChunk(Uri uri) async {
+    final generation = _generation;
+    Socket? socket;
+    try {
+      socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        uri.port,
+        timeout: const Duration(seconds: 2),
+      );
+      if (generation != _generation || _canceled) {
+        return const NextEpisodePreloadResult(failure: 'canceled');
+      }
+      _chunkSocket = socket;
+      _requestCount++;
+      // 部分宿主重复发送 Content-Length，沿用本机 /chunk 探针的原始
+      // HTTP 方式，限制首段范围、响应头大小与总等待时间，不跟随重定向。
+      socket.write(
+        'GET /chunk?${uri.query} HTTP/1.1\r\n'
+        'Host: ${uri.host}:${uri.port}\r\nUser-Agent: MisaTV\r\n'
+        'Range: bytes=0-1023\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n',
+      );
+      final input = socket;
+      Future<int> firstBytes() async {
+        final data = <int>[];
+        await for (final block in input) {
+          data.addAll(block.take(17408 - data.length));
+          final text = latin1.decode(data);
+          final end = text.indexOf('\r\n\r\n');
+          if (end >= 0) {
+            if (!RegExp(r'^HTTP/1\.[01] 206\b').hasMatch(text) ||
+                !RegExp(
+                  r'\r\ncontent-range:\s*bytes 0-',
+                  caseSensitive: false,
+                ).hasMatch(text.substring(0, end))) {
+              return 0;
+            }
+            final size = data.length - end - 4;
+            if (size > 0) return math.min(size, 1024);
+          }
+          if (data.length >= 16384) return 0;
+        }
+        return 0;
+      }
+
+      final size = await firstBytes().timeout(const Duration(seconds: 5));
+      if (generation != _generation || _canceled) {
+        return const NextEpisodePreloadResult(failure: 'canceled');
+      }
+      _bytesFetched += size;
+      return NextEpisodePreloadResult(
+        started: true,
+        requests: 1,
+        bytesFetched: size,
+        firstSegmentFetched: size > 0,
+        failure: size > 0 ? '' : 'rangeFailed',
+      );
+    } catch (_) {
+      return NextEpisodePreloadResult(
+        failure: generation == _generation ? 'fetchFailed' : 'canceled',
+      );
+    } finally {
+      socket?.destroy();
+      if (identical(_chunkSocket, socket)) _chunkSocket = null;
+    }
+  }
+
+  /// 取消当前预取并禁止后续请求，直到 [reset]。
+  void cancel() {
+    _canceled = true;
+    _closeRequests();
+  }
+
   void reset() {
-    _client?.close(force: true);
-    _client = null;
+    _closeRequests();
     _attempted = false;
     _canceled = false;
   }
@@ -74,8 +171,7 @@ class NextEpisodePreload {
   /// 解除取消状态但保留累计计数与尝试标记：用于同一集重新进入播放时
   /// 恢复预取能力；是否重复请求由上层 [PrefetchController] 的尝试记录决定。
   void resume() {
-    _client?.close(force: true);
-    _client = null;
+    _closeRequests();
     _canceled = false;
   }
 
@@ -87,9 +183,18 @@ class NextEpisodePreload {
   }
 
   /// 预取指定点播清单对应的首片（不做登录、付费、网页嗅探或外部应用）。
-  Future<NextEpisodePreloadResult> prefetch(String url) async {
+  Future<NextEpisodePreloadResult> prefetch(
+    String url, {
+    String? currentChunk,
+  }) async {
     if (_canceled) {
       return const NextEpisodePreloadResult(failure: 'canceled');
+    }
+    if (currentChunk != null) {
+      if (!canWarmChunk(currentChunk, url)) {
+        return const NextEpisodePreloadResult(failure: 'invalidUrl');
+      }
+      return _warmChunk(Uri.parse(url));
     }
     final requestsBefore = _requestCount;
     final bytesBefore = _bytesFetched;
@@ -327,11 +432,13 @@ class PrefetchEpisodeTarget {
     required this.workId,
     required this.episodeToken,
     required this.url,
+    this.currentChunk,
   });
 
   final String workId;
   final String episodeToken;
   final String url;
+  final String? currentChunk;
 }
 
 class PrefetchEpisodeOutcome {
@@ -715,7 +822,10 @@ class PrefetchController {
     if (urlKey.isNotEmpty) _attemptedUrls.add(urlKey);
     final requestsBefore = _preload.requestCount;
     final bytesBefore = _preload.bytesFetched;
-    final result = await _preload.prefetch(target.url);
+    final result = await _preload.prefetch(
+      target.url,
+      currentChunk: target.currentChunk,
+    );
     final requests = _preload.requestCount - requestsBefore;
     final bytes = _preload.bytesFetched - bytesBefore;
     final hit = result.firstSegmentFetched;

@@ -1,8 +1,16 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
 import 'package:kniephos/core/net/app_http.dart';
+import 'package:kniephos/models/site_config.dart';
+import 'package:kniephos/models/viewer_identity.dart';
+import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/services/cms_source.dart';
+import 'package:kniephos/services/download/download_settings.dart';
+import 'package:kniephos/services/drive/baidu_native.dart';
+import 'package:kniephos/services/drive/quark_native.dart';
+import 'package:kniephos/services/drive/uc_native.dart';
 import 'package:kniephos/services/jar_spider_service.dart';
 import 'package:kniephos/services/js_spider_service.dart';
 import 'package:kniephos/services/live_service.dart';
@@ -12,9 +20,54 @@ import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/features_page.dart';
+import 'package:kniephos/ui/pages/home_page.dart';
+import 'package:kniephos/ui/pages/player_page.dart';
 import 'package:kniephos/ui/widgets/glass.dart';
 import 'package:kniephos/ui/widgets/drive_share_push.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_player_platform_interface/video_player_platform_interface.dart';
+
+/// 只替换视频平台，输入、剪贴板、路由和 PlayerPage 均走应用本身。
+class _PushPlatform extends VideoPlayerPlatform {
+  final opened = <String?>[];
+  final played = <int>[];
+
+  @override
+  Future<void> init() async {}
+  @override
+  Future<int> createWithOptions(VideoCreationOptions options) async {
+    opened.add(options.dataSource.uri);
+    return opened.length;
+  }
+
+  @override
+  Stream<VideoEvent> videoEventsFor(int playerId) => Stream.value(
+    VideoEvent(
+      eventType: VideoEventType.initialized,
+      duration: const Duration(minutes: 2),
+      size: const Size(640, 360),
+    ),
+  );
+  @override
+  Future<void> dispose(int playerId) async {}
+  @override
+  Future<void> setLooping(int playerId, bool looping) async {}
+  @override
+  Future<void> setVolume(int playerId, double volume) async {}
+  @override
+  Future<void> setPlaybackSpeed(int playerId, double speed) async {}
+  @override
+  Future<void> play(int playerId) async => played.add(playerId);
+  @override
+  Future<void> pause(int playerId) async {}
+  @override
+  Future<void> seekTo(int playerId, Duration position) async {}
+  @override
+  Future<Duration> getPosition(int playerId) async =>
+      const Duration(milliseconds: 125);
+  @override
+  Widget buildViewWithOptions(VideoViewOptions options) => const SizedBox();
+}
 
 Future<AppState> _app() async {
   final http = AppHttp();
@@ -63,6 +116,126 @@ void main() {
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test('预取快捷开关与下载页共享设置，保留限制且不影响其他成员', () async {
+    final app = await _app();
+    final owner = app.activeViewerId;
+    const other = ViewerId('other');
+    final store = DownloadSettingsStore();
+    await store.save(
+      owner.value,
+      const DownloadSettings(
+        cacheQuotaMb: 768,
+        prefetch: PrefetchSettings(
+          mode: PrefetchMode.nextTwo,
+          trafficLimitMb: 128,
+        ),
+      ),
+    );
+    expect(app.preloadEnabled, isTrue);
+    await app.setPreloadEnabled(true);
+    expect((await store.load(owner.value)).prefetch.mode, PrefetchMode.nextTwo);
+    expect(app.downloadSettingsFor(other).prefetch.enabled, isFalse);
+    await app.setPreloadEnabled(false);
+    expect(app.preloadEnabled, isFalse);
+    await app.setPreloadEnabled(true);
+    final saved = await store.load(owner.value);
+    expect(saved.prefetch.wifiOnly, isTrue);
+    expect(saved.prefetch.trafficLimitMb, 128);
+    expect(saved.cacheQuotaMb, 768);
+  });
+
+  test('媒体服务器历史只保留可重新取源的条目路径', () async {
+    final app = await _app();
+    const entry = 'https://media.example.test/Videos/16/stream';
+    await app.recordHistory(
+      detail: const VodDetail(id: '16', name: 'movie', sourceKey: 'media:srv'),
+      site: null,
+      flag: 'direct',
+      episodeName: '正片',
+      episodeIndex: 0,
+      url: '$entry.mp4?PlaySessionId=transient',
+      rawUrl: '$entry?api_key=transient',
+      headers: const {'Authorization': 'secret', 'Referer': 'transient'},
+    );
+    final saved = app.historyFor('media:srv', '16')!;
+    expect(saved.url, entry);
+    expect(saved.rawUrl, entry);
+    expect(saved.headers, isEmpty);
+  });
+
+  test('推送只提取一条链接，保留签名和分享文案中的提取码', () {
+    const signed = 'https://cdn.example.org/file.mp4?sign=aa%2Bb&part=1';
+    expect(parsePushInput('视频地址：\u200b$signed\n请用播放器打开')?.link, signed);
+    expect(parsePushInput('视频 $signed\n$signed'), isNull);
+    expect(parsePushInput('链接 https://a:b@example.org/test.mp4'), isNull);
+    expect(parsePushInput('链接 https://v.qq.com/x/cover/test.html'), isNull);
+    final quark = parsePushInput(
+      '夸克网盘分享\nhttps://pan.quark.cn/s/testabc\n提取码：Ab12',
+    );
+    expect(quark?.provider, 'quark');
+    expect(extractQuarkShare(quark!.link)?.passcode, 'Ab12');
+    final uc = parsePushInput(
+      '链接：https://drive.uc.cn/s/testabc?x=1#folder\n密码 ab12',
+    );
+    expect(uc?.provider, 'uc');
+    expect(extractUcShare(uc!.link)?.passcode, 'ab12');
+    final baidu = parsePushInput(
+      '百度网盘链接：https://pan.baidu.com/s/1testabcdef?pwd=0012 提取码 9999',
+    );
+    expect(baidu?.provider, 'baidu');
+    expect(extractBaiduShare(baidu!.link)?.pwd, '0012');
+  });
+
+  testWidgets('空订阅时首页即可推送，出错可原地改正，网盘未绑定时提示登录', (tester) async {
+    final app = await _app();
+    await tester.pumpWidget(_wrap(app, const HomePage()));
+    await tester.ensureVisible(find.text('推送播放'));
+    await tester.tap(find.text('推送播放'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '无效');
+    await tester.tap(find.text('播放'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请提供一条 HTTP(S)'), findsOneWidget);
+    await tester.enterText(
+      find.byType(TextFormField),
+      '链接：https://pan.quark.cn/s/testabc 提取码：Ab12',
+    );
+    await tester.tap(find.text('播放'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('未绑定夸克账号'), findsOneWidget);
+    expect(find.byType(PlayerPage), findsNothing);
+  });
+
+  for (final quotes in [true, false]) {
+    testWidgets('首页台词开关 $quotes 时推送入口在订阅加号左边', (tester) async {
+      final app = await _app();
+      app.showMovieQuotes = quotes;
+      app.debugSetConfig(
+        const SiteConfig(
+          sites: [
+            SourceBean(
+              key: 'fixture',
+              name: '测试',
+              type: 1,
+              api: 'https://site.invalid/cms',
+            ),
+          ],
+        ),
+      );
+      await tester.pumpWidget(_wrap(app, const HomePage()));
+      await tester.pump();
+      final push = find.byTooltip('推送播放');
+      final add = find.byTooltip('导入配置');
+      expect(tester.getCenter(push).dx, lessThan(tester.getCenter(add).dx));
+      expect(tester.getCenter(push).dy, tester.getCenter(add).dy);
+      await tester.tap(push);
+      await tester.pumpAndSettle();
+      expect(find.text('粘贴并播放'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 30));
+    });
+  }
+
   /// 点开某张卡片的标题栏（功能区默认折叠）。
   Future<void> expandCard(WidgetTester tester, String cardTitle) async {
     final title = find.text(cardTitle);
@@ -74,6 +247,44 @@ void main() {
     await tester.pump();
     await tester.tap(title);
     await tester.pumpAndSettle();
+  }
+
+  for (final paste in [false, true]) {
+    testWidgets('Windows 推送：${paste ? '粘贴' : '手输'} HTTP MP4 进入播放器并发出播放指令', (
+      tester,
+    ) async {
+      const url = 'http://127.0.0.1:8127/test.mp4?x=a%2Bb&part=1';
+      final app = await _app();
+      final previous = VideoPlayerPlatform.instance;
+      final platform = _PushPlatform();
+      VideoPlayerPlatform.instance = platform;
+      addTearDown(() => VideoPlayerPlatform.instance = previous);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const window = MethodChannel('window_manager');
+      messenger.setMockMethodCallHandler(window, (call) async => false);
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') return {'text': url};
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(window, null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+      await tester.pumpWidget(_wrap(app, const FeaturesPage()));
+      await expandCard(tester, '推送');
+      await tester.tap(find.text('推送播放'));
+      await tester.pumpAndSettle();
+      if (!paste) await tester.enterText(find.byType(TextFormField), url);
+      await tester.tap(find.text(paste ? '粘贴并播放' : '播放'));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byType(PlayerPage), findsOneWidget);
+      expect(platform.opened, [url]);
+      expect(platform.played, contains(1));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 26));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
   }
 
   /// 展开某张卡片再按标题定位它里面的开关。

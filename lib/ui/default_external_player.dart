@@ -49,6 +49,23 @@ class DefaultExternalPlayer {
       AppLog.i('external', '设置为内置播放器，跳过外部播放器');
       return false;
     }
+    final serverMedia = detail.sourceKey.startsWith('media:');
+    if (serverMedia) {
+      if (index < 0 || index >= episodes.length) return false;
+      try {
+        play = await app.mediaServers.resolveEpisode(
+          detail.sourceKey,
+          episodes[index].url,
+        );
+      } catch (_) {
+        onMessage?.call('媒体服务器取流失败，改用内置播放器');
+        return false;
+      }
+    }
+    // 未解析的播放页需要内置页面的嗅探/交互，不能直接当作视频交给 MPV。
+    if (!play.playable || play.parse != 0 || !(isAlive?.call() ?? true)) {
+      return false;
+    }
 
     final resource = '${detail.sourceKey}|${detail.id}';
     final rawName = index >= 0 && index < episodes.length
@@ -62,6 +79,7 @@ class DefaultExternalPlayer {
     final effectiveStart = startMs > 0 ? startMs : (skip?.intro ?? 0) * 1000;
     final seconds = effectiveStart ~/ 1000;
     final source = app.preparePlay(play, forceRelay: true);
+    if (serverMedia && source.headers.isNotEmpty) return false;
     AppLog.i(
       'external',
       '准备交给外部播放器 playable=${play.playable} '
@@ -81,7 +99,7 @@ class DefaultExternalPlayer {
       return false;
     }
 
-    final isMpv = setting == kDefaultPlayerYaozhiMpv;
+    final isMpv = normalized == kDefaultPlayerYaozhiMpv;
     final customPath = app.playerSettings.defaultCustomPlayerPathValue;
     var playerName = isMpv
         ? 'Yaozhi MPV'
@@ -89,7 +107,11 @@ class DefaultExternalPlayer {
 
     // 多集时把整份选集列表交给外部播放器（M3U 每项回指本机中继）。
     final service = app.externalPlaylist;
-    final playlist = service == null || episodes.length < 2
+    final playlist =
+        service == null ||
+            episodes.length < 2 ||
+            serverMedia ||
+            source.headers.isNotEmpty
         ? null
         : await service.createPlaylist(
             site: site,
@@ -104,6 +126,7 @@ class DefaultExternalPlayer {
       '选集列表=$playlistLabel 集数=${episodes.length} 起播秒=$seconds',
     );
 
+    if (!(isAlive?.call() ?? true)) return false;
     try {
       if (isMpv) {
         final exe = await MpvExtension.instance.executablePath;
@@ -115,6 +138,7 @@ class DefaultExternalPlayer {
         }
         await MpvExtension.instance.open(
           playlist ?? source.url,
+          playlist: playlist != null,
           headers: playlist == null ? source.headers : const {},
           startSeconds: playlist == null ? seconds : 0,
         );

@@ -7,18 +7,26 @@ String mediaServerItemIdFromUrl(String url) {
   final text = url.trim();
   if (text.isEmpty) return '';
   final uri = Uri.tryParse(text);
-  if (uri == null || !uri.hasAuthority) return '';
-  final segments = uri.pathSegments;
-  for (var i = 0; i + 1 < segments.length; i++) {
-    final marker = segments[i].trim().toLowerCase();
-    if (marker != 'videos' && marker != 'items') continue;
-    final id = segments[i + 1].trim();
-    if (id.isEmpty) return '';
-    final lower = id.toLowerCase();
-    if (lower == 'stream' || lower == 'download' || lower == 'original') {
-      return '';
-    }
-    return id;
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    return '';
   }
-  return '';
+  final segments = uri.pathSegments;
+  if (segments.length < 3) return '';
+  // 反向代理前缀也可能叫 Videos。只认尾部的取流路径，忽略图片和元数据端点。
+  final marker = segments[segments.length - 3].toLowerCase();
+  final resource = segments.last.toLowerCase();
+  final stream =
+      marker == 'videos' &&
+      RegExp(r'^(stream|original)(\.[a-z0-9]{1,12})?$').hasMatch(resource);
+  final download = marker == 'items' && resource == 'download';
+  if (!stream && !download) return '';
+  final id = segments[segments.length - 2];
+  if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id)) return '';
+  if (const {'stream', 'download', 'original'}.contains(id.toLowerCase())) {
+    return '';
+  }
+  return id;
 }
