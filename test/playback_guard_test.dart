@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kniephos/core/utils/text_utils.dart';
 import 'package:kniephos/models/site_config.dart';
 import 'package:kniephos/models/source_health.dart';
 import 'package:kniephos/models/vod.dart';
@@ -30,6 +31,32 @@ void main() {
   });
 
   group('蜘蛛播放结果归一化', () {
+    test('中文域名归一化只改主机，签名与 @token= 的参数原样保留', () {
+      const raw = 'https://例子.test/a.mp4?sign=a%2Bb&x=x@y=z&x=%2f';
+      const expected =
+          'https://xn--fsqu00a.test/a.mp4?sign=a%2Bb&x=x@y=z&x=%2f';
+      final direct = directPlay(raw, 'flag');
+      expect(direct.url, expected);
+      expect(direct.headers, isEmpty);
+      final spider = normalizeSpiderPlay('{"parse":0,"url":"$raw"}', 'flag');
+      expect(spider.url, expected);
+      expect(spider.headers, isEmpty);
+    });
+
+    test('签名后接 TVBox 头，保留用户名、签名和 Referer 中的 @ 字符', () {
+      const url = 'https://user:p%40ss@cdn.example.test/v.mp4?sig=a@token=b';
+      const raw =
+          '$url@Referer=https://origin.test/@other=value@User-Agent=Demo UA';
+      expect(splitUrlHeadersClean(raw), url);
+      expect(splitUrlHeaders(raw), {
+        'Referer': 'https://origin.test/@other=value',
+        'User-Agent': 'Demo UA',
+      });
+      final play = normalizeSpiderPlay('{"parse":0,"url":"$raw"}', 'flag');
+      expect(play.url, url);
+      expect(play.headers, splitUrlHeaders(raw));
+    });
+
     test('正常直链可播', () {
       final play = normalizeSpiderPlay(
         '{"parse":0,"url":"https://a.com/1.m3u8"}',

@@ -15,6 +15,7 @@ import '../detail_opener.dart';
 import '../pages/detail_page.dart';
 import '../spider_action_opener.dart';
 import '../widgets/drive_config_sheet.dart';
+import '../widgets/drive_share_push.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/glass.dart';
 import '../widgets/import_sheet.dart';
@@ -1361,6 +1362,11 @@ class _HeaderState extends State<_Header> {
                 ),
               ),
               IconButton(
+                tooltip: '推送播放',
+                onPressed: () => showDriveSharePushDialog(context, app),
+                icon: const Icon(Icons.send_rounded, size: 20),
+              ),
+              IconButton(
                 tooltip: '导入配置',
                 onPressed: widget.onImport,
                 icon: const Icon(Icons.add_circle_outline_rounded),
@@ -1484,6 +1490,17 @@ class _HeaderState extends State<_Header> {
             // 台词轮换关掉后导入按钮留在这条站点行，靠右和下面的筛选按钮同列。
             if (!app.showMovieQuotes) ...[
               const SizedBox(width: 8),
+              IconButton(
+                tooltip: '推送播放',
+                onPressed: () => showDriveSharePushDialog(context, app),
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(
+                  width: 36,
+                  height: 36,
+                ),
+                padding: EdgeInsets.zero,
+                icon: const Icon(Icons.send_rounded, size: 20),
+              ),
               IconButton(
                 tooltip: '导入配置',
                 onPressed: widget.onImport,
@@ -2003,6 +2020,12 @@ class _OnboardingView extends StatelessWidget {
                   },
                   icon: const Icon(Icons.add_rounded),
                   label: const Text('导入订阅'),
+                ),
+                TextButton.icon(
+                  onPressed: () =>
+                      showDriveSharePushDialog(context, AppScope.of(context)),
+                  icon: const Icon(Icons.send_rounded),
+                  label: const Text('推送播放'),
                 ),
                 const SizedBox(height: 18),
                 Row(

@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/logging/app_log.dart';
+import '../../core/net/url_utils.dart';
 import '../../models/vod.dart';
 import '../../services/drive/baidu_native.dart';
 import '../../services/drive/drive_descriptor.dart';
@@ -22,56 +23,77 @@ Future<void> showDriveSharePushDialog(
   AppState app,
 ) async {
   var draft = '';
+  String? error;
   final text = await showDialog<String>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      title: const Text('推送播放'),
-      scrollable: true,
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          TextFormField(
-            autofocus: true,
-            maxLines: 3,
-            minLines: 1,
-            decoration: const InputDecoration(
-              labelText: '视频直链或网盘分享链接',
-              hintText: 'https://example.com/video.m3u8',
-            ),
-            onChanged: (value) => draft = value,
-            onFieldSubmitted: (value) => Navigator.of(ctx).pop(value),
+    builder: (_) => StatefulBuilder(
+      builder: (ctx, refresh) {
+        void submit(String input) {
+          if (!ctx.mounted || ModalRoute.of(ctx)?.isCurrent != true) return;
+          if (parsePushInput(input) == null) {
+            refresh(
+              () => error = input.trim().isEmpty
+                  ? '请先输入或复制链接'
+                  : '请提供一条 HTTP(S) 视频直链或支持的网盘分享链接',
+            );
+            return;
+          }
+          Navigator.of(ctx).pop(input);
+        }
+
+        return AlertDialog(
+          title: const Text('推送播放'),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextFormField(
+                autofocus: true,
+                maxLines: 3,
+                minLines: 1,
+                textInputAction: TextInputAction.done,
+                decoration: InputDecoration(
+                  labelText: '视频直链或网盘分享链接',
+                  hintText: 'https://example.com/video.m3u8',
+                  errorText: error,
+                  errorMaxLines: 2,
+                ),
+                onChanged: (value) {
+                  draft = value;
+                  if (error != null) refresh(() => error = null);
+                },
+                onFieldSubmitted: submit,
+              ),
+              const SizedBox(height: 14),
+              // 账号绑定状态：粘贴之前就知道哪家能用、哪家要先登录。
+              DriveBindStatus(app: app),
+            ],
           ),
-          const SizedBox(height: 14),
-          // 账号绑定状态：粘贴之前就知道哪家能用、哪家要先登录。
-          DriveBindStatus(app: app),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('取消'),
-        ),
-        TextButton.icon(
-          onPressed: () async {
-            final data = await Clipboard.getData(Clipboard.kTextPlain);
-            if (!ctx.mounted || ModalRoute.of(ctx)?.isCurrent != true) return;
-            final value = data?.text?.trim() ?? '';
-            if (value.isEmpty) {
-              ScaffoldMessenger.of(ctx)
-                  .showSnackBar(const SnackBar(content: Text('剪贴板中没有链接')));
-              return;
-            }
-            Navigator.of(ctx).pop(value);
-          },
-          icon: const Icon(Icons.content_paste_rounded),
-          label: const Text('粘贴并播放'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(ctx).pop(draft),
-          child: const Text('播放'),
-        ),
-      ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+            TextButton.icon(
+              onPressed: () async {
+                try {
+                  final data = await Clipboard.getData(Clipboard.kTextPlain);
+                  submit(data?.text ?? '');
+                } on PlatformException {
+                  if (ctx.mounted) refresh(() => error = '无法读取剪贴板，请手动粘贴');
+                }
+              },
+              icon: const Icon(Icons.content_paste_rounded),
+              label: const Text('粘贴并播放'),
+            ),
+            FilledButton(
+              onPressed: () => submit(draft),
+              child: const Text('播放'),
+            ),
+          ],
+        );
+      },
     ),
   );
   final link = (text ?? '').trim();
@@ -165,7 +187,7 @@ class DriveBindStatus extends StatelessWidget {
 
 /// 保留原始签名查询串。支持没有扩展名的流地址，不接收本地路径或带账号的地址。
 String? directPushUrl(String input) {
-  final text = input.trim();
+  final text = normalizeHostUrl(input.trim());
   if (RegExp(r'[\s\x00-\x1F\\]').hasMatch(text)) return null;
   final uri = Uri.tryParse(text);
   if (uri == null ||
@@ -179,6 +201,55 @@ String? directPushUrl(String input) {
   return text;
 }
 
+/// 手输和剪贴板共用。提取单链接分享文案，不改写媒体地址的签名参数。
+({String link, String? provider})? parsePushInput(String input) {
+  final text = input
+      .trim()
+      .replaceAll(RegExp(r'^[\u200B\u2060]+|[\u200B\u2060]+$'), '')
+      .trim();
+  if (text.isEmpty) return null;
+  final direct = directPushUrl(text);
+  if (direct != null) return (link: direct, provider: null);
+
+  final links = RegExp(
+    r'''https?://[^\s<>"'“”【】]+''',
+    caseSensitive: false,
+  ).allMatches(text).take(2).toList();
+  if (links.length > 1) return null;
+  if (links.isEmpty) {
+    // 兼容无协议分享、已有的网盘描述符。
+    final provider = _providerOf(text);
+    return provider == null ? null : (link: text, provider: provider);
+  }
+  final match = links.single;
+  var link = match.group(0)!.replaceFirst(RegExp(r'[。；，！、]+$'), '');
+  final uri = Uri.tryParse(normalizeHostUrl(link));
+  if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
+  final provider = _providerOf(link);
+  if (provider == null) {
+    final url = directPushUrl(link);
+    return url == null ? null : (link: url, provider: null);
+  }
+  // 分享文案常把四位提取码放在下一行。不要覆盖链接自带的提取码。
+  final passcode = RegExp(
+    r'(?:提取码|访问码|密码)\s*[:：]?\s*([a-zA-Z0-9]{4})(?![a-zA-Z0-9])',
+  ).firstMatch(text.replaceRange(match.start, match.end, ' '))?.group(1);
+  if (passcode != null &&
+      !RegExp(
+        r'[?&](?:pwd|password|passcode)=',
+        caseSensitive: false,
+      ).hasMatch(link)) {
+    final fragment = link.indexOf('#');
+    final end = fragment < 0 ? link.length : fragment;
+    link = link.replaceRange(
+      end,
+      end,
+      '${uri.hasQuery ? '&' : '?'}pwd=$passcode',
+    );
+  }
+  return (link: link, provider: provider);
+}
+
 /// 解析分享链接并播放；失败时把原因告诉用户。返回是否成功起播。
 Future<bool> playDriveShare(
   BuildContext context,
@@ -186,25 +257,25 @@ Future<bool> playDriveShare(
   String text,
 ) async {
   final messenger = ScaffoldMessenger.of(context);
-  final provider = _providerOf(text);
-  if (provider == null) {
-    final direct = directPushUrl(text);
-    if (direct != null) {
-      await openRawPlayback(
-        context,
-        title: '直链播放',
-        subtitle: '推送',
-        episodes: [Episode(name: '视频', url: direct)],
-        sourceKey: 'direct-push',
-        flag: '推送',
-        forceEmbedded: true,
-      );
-      return true;
-    }
+  final target = parsePushInput(text);
+  if (target == null) {
     messenger.showSnackBar(
       const SnackBar(content: Text('请提供 HTTP(S) 视频直链或夸克、UC、百度网盘分享链接')),
     );
     return false;
+  }
+  final provider = target.provider;
+  if (provider == null) {
+    await openRawPlayback(
+      context,
+      title: '直链播放',
+      subtitle: '推送',
+      episodes: [Episode(name: '视频', url: target.link)],
+      sourceKey: 'direct-push',
+      flag: '推送',
+      forceEmbedded: true,
+    );
+    return true;
   }
   final cookie = (app.driveTokens[provider] ?? '').trim();
   // 免登录直链：功能页开关打开时，未绑定的夸克 / UC 走游客取链（百度不支持）。
@@ -221,26 +292,31 @@ Future<bool> playDriveShare(
 
   // 解链要几秒（要向网盘申请分享令牌再列目录）：给一个不可取消的进度弹窗，
   // 否则用户会以为点了没反应。
-  showDialog<void>(
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final progress = DialogRoute<void>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => const Center(child: CircularProgressIndicator()),
+    builder: (_) => const PopScope(
+      canPop: false,
+      child: Center(child: CircularProgressIndicator()),
+    ),
   );
+  navigator.push(progress);
   late final NativeDriveLink link;
   try {
     link = switch (provider) {
-      'baidu' => await resolveBaiduDirect(text, cookie: cookie),
+      'baidu' => await resolveBaiduDirect(target.link, cookie: cookie),
       'uc' =>
         guest
-            ? await resolveUcGuest(text)
-            : await resolveUcDirect(text, cookie: cookie),
+            ? await resolveUcGuest(target.link)
+            : await resolveUcDirect(target.link, cookie: cookie),
       _ =>
         guest
-            ? await resolveQuarkGuest(text)
-            : await resolveQuarkDirect(text, cookie: cookie),
+            ? await resolveQuarkGuest(target.link)
+            : await resolveQuarkDirect(target.link, cookie: cookie),
     };
   } finally {
-    if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
+    if (navigator.mounted && progress.isActive) navigator.removeRoute(progress);
   }
   if (!context.mounted) return false;
   if (!link.ok || link.url.trim().isEmpty) {
