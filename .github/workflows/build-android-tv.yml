@@ -88,6 +88,7 @@ jobs:
       - name: Install pinned NDK and CMake for curl runtime
         # ADR 003 §16：TV 端同样会执行 type=3 JS 源，curl 运行时放 main 源集，
         # full/tv 共用。需要固定 NDK 28.2.13676358 与 SDK CMake 3.22.1。
+        if: matrix.abi == 'arm64-v8a'
         run: |
           sdkmanager="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
@@ -96,6 +97,7 @@ jobs:
       - name: Build and stage Android ARM64 curl runtime
         # 必须在 pub get / flutter build 前就位：pubspec 声明了
         # assets/curl_runtime/，且 CA/许可证/manifest 要在构建时打进 APK。
+        if: matrix.abi == 'arm64-v8a'
         run: python3 tool/prepare_android_curl.py
 
       - name: Install dependencies
@@ -105,13 +107,17 @@ jobs:
         run: flutter analyze --no-fatal-infos || true
 
       - name: Decode Android release keystore
+        id: signing
         # 与全功能版共用同一个 keystore：TV 版是独立包名，但签名一致，
         # 以后若要改名/合并也不会出现「签名冲突」。
+        # 非发布场景缺 secret 时与全功能版一致降级为 debug 签名（ADR 003 §16.15）。
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           missing=""
           [ -z "$KEYSTORE_B64" ]  && missing="$missing ANDROID_KEYSTORE_BASE64"
@@ -119,8 +125,14 @@ jobs:
           [ -z "$KEY_ALIAS" ]      && missing="$missing ANDROID_KEY_ALIAS"
           [ -z "$KEY_PASSWORD" ]   && missing="$missing ANDROID_KEY_PASSWORD"
           if [ -n "$missing" ]; then
-            echo "::error::缺少签名 secret:$missing"
-            exit 1
+            if [ "$EVENT_NAME" = "release" ] || [ -n "$RELEASE_TAG" ]; then
+              echo "::error::发布构建缺少签名 secret:$missing"
+              exit 1
+            fi
+            echo "::warning::缺少签名 secret:$missing，降级为 debug 签名（仅限真机验证，不可发布）"
+            echo "MISA_ALLOW_DEBUG_SIGNING=true" >> "$GITHUB_ENV"
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           dest="$RUNNER_TEMP/release.jks"
           printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$dest"
@@ -135,6 +147,7 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
             echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
           } >> "$GITHUB_ENV"
+          echo "mode=release" >> "$GITHUB_OUTPUT"
 
       - name: Trim fonts for TV
         # TV 版只保留 MiSans-Regular：远看分辨不出字重，省约 26 MB。
@@ -215,11 +228,19 @@ jobs:
           [ -n "$APKSIGNER_CMD" ] || { echo "::error::未找到 apksigner"; exit 1; }
           info=$(eval "$APKSIGNER_CMD verify --print-certs '$apk'" 2>&1)
           echo "$info"
-          if echo "$info" | grep -qi "Android Debug"; then
-            echo "::error::APK 是 debug 签名"
-            exit 1
+          if [ "${{ steps.signing.outputs.mode }}" = "debug" ]; then
+            if ! echo "$info" | grep -qi "Android Debug"; then
+              echo "::error::降级模式要求 debug 签名，但 apksigner 未看到 Android Debug 证书"
+              exit 1
+            fi
+            echo "签名校验通过（debug 签名，仅限真机验证，不可发布）"
+          else
+            if echo "$info" | grep -qi "Android Debug"; then
+              echo "::error::APK 是 debug 签名"
+              exit 1
+            fi
+            echo "签名校验通过"
           fi
-          echo "签名校验通过"
 
       - name: Verify TV native libraries
         run: |
@@ -249,6 +270,7 @@ jobs:
       - name: Verify bundled Android curl runtime
         # ADR 003：TV 包也必须带 main 源集的 libcurl.so 与 curl_runtime 资产。
         # 只做 ELF 结构与 zip 条目校验，不运行 arm64 二进制。
+        if: matrix.abi == 'arm64-v8a'
         run: |
           apk=build/app/outputs/flutter-apk/app-tv-release.apk
           work=$(mktemp -d)
@@ -292,20 +314,28 @@ jobs:
           echo "TV Android curl 运行时 ELF/资产校验通过"
 
       - name: Rename APK
+        id: rename
         run: |
+          # 上游 #96 matrix 架构下文件名由 plan job 的 matrix.filename/APK_NAME 决定；
+          # fork 无 release secret 的验证构建追加 -debugsigned 后缀（ADR 003 §16.15）。
+          final_name="$APK_NAME"
+          if [ "${{ steps.signing.outputs.mode }}" = "debug" ]; then
+            final_name="${APK_NAME%.apk}-debugsigned.apk"
+          fi
           cp build/app/outputs/flutter-apk/app-tv-release.apk \
-             "build/app/outputs/flutter-apk/$APK_NAME"
+             "build/app/outputs/flutter-apk/$final_name"
+          echo "apk_name=$final_name" >> "$GITHUB_OUTPUT"
 
       - name: Upload TV APK
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: build/app/outputs/flutter-apk/${{ matrix.filename }}
+          name: ${{ matrix.artifact }}${{ steps.signing.outputs.mode == 'debug' && '-debugsigned' || '' }}
+          path: build/app/outputs/flutter-apk/${{ steps.rename.outputs.apk_name }}
           if-no-files-found: error
           retention-days: 30
 
       - name: 挂到 Release 资产
-        if: github.event_name == 'release' || inputs.release_tag != ''
+        if: (github.event_name == 'release' || inputs.release_tag != '') && steps.signing.outputs.mode != 'debug'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
