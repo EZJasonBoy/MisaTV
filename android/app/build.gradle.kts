@@ -5,21 +5,21 @@ plugins {
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
-    // .py 蜘蛛的 CPython 运行时（3.12，随 APK 内置；Android 禁止执行数据目录里的下载文件）。
+    // .py 蜘蛛的 CPython 运行时随 APK 内置。
     id("com.chaquo.python")
 }
 
-// Chaquopy 只为 abiFilters 中的 ABI 打包 Python，而 Python 3.12 只有 64 位。
-// Flutter 默认会把 armeabi-v7a 也加进 abiFilters，必须在脚本体里覆盖掉，
-// 否则 APK 会声明支持 32 位 ARM，安装后加载 libpython 直接崩溃。
-// `target-platform` 是 Flutter 工具传给 Gradle 的属性；没有传时按 64 位通用包处理。
+// 仅单独指定 android-arm 时启用 TV 兼容版。Flutter 默认的多架构列表也含有
+// android-arm，必须继续过滤它，避免将不完整的 32 位库混入 Python 3.12 包。
 val flutterTargetPlatforms =
     (project.findProperty("target-platform") as? String)
         ?.split(",")
         ?.map { it.trim() }
         ?.filter { it.isNotEmpty() }
         ?: emptyList()
+val tvArm32 = flutterTargetPlatforms == listOf("android-arm")
 val pythonAbis = buildList {
+    if (tvArm32) add("armeabi-v7a")
     if (flutterTargetPlatforms.isEmpty() ||
         flutterTargetPlatforms.any { it == "android-arm64" }
     ) {
@@ -33,8 +33,15 @@ val pythonAbis = buildList {
 }
 if (pythonAbis.isEmpty()) {
     throw GradleException(
-        "Python 运行时仅支持 64 位 Android；请使用 --target-platform android-arm64 或 android-x64",
+        "请选择 android-arm64、android-x64，或为 TV 单独指定 android-arm",
     )
+}
+
+// 全功能版依赖 ARM64 Node 运行时，不能跟随 TV 切换到 32 位。
+androidComponents {
+    if (tvArm32) {
+        beforeVariants(selector().withFlavor("edition" to "full")) { it.enable = false }
+    }
 }
 
 android {
@@ -57,7 +64,7 @@ android {
         // Chaquopy 17 要求 minSdk ≥ 24；Flutter 3.47 的默认值也是 24。
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
-        // 只保留本次构建实际需要的 64 位 ABI：Chaquopy 会按这个列表裁剪 Python 运行库。
+        // Chaquopy 会按这个列表裁剪 Python 运行库。
         ndk {
             abiFilters.clear()
             abiFilters.addAll(pythonAbis)
@@ -197,9 +204,8 @@ android {
 // Android wheel 仓库（chaquo.com/pypi-13.1）提供。
 chaquopy {
     defaultConfig {
-        // Chaquopy 的 buildPython 需要同主次版本（3.12）：Windows 上会自动找
-        // `py -3.12`，CI 由 setup-python 提供。
-        version = "3.12"
+        // Chaquopy 从 Python 3.12 起仅支持 64 位。构建机的 Python 主次版本需一致。
+        version = if (tvArm32) "3.11" else "3.12"
         pip {
             install("requests")
             install("urllib3")

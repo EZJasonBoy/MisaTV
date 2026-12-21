@@ -263,7 +263,7 @@ JVM 里的 jar 蜘蛛（自带 OkHttp）与 JS 蜘蛛的 curl 子进程——这
 | --- | --- |
 | `.js` | QuickJS 在独立 isolate 执行，`req()` 由 curl 子进程提供同步语义；脚本落盘缓存 6 小时，断网回退旧缓存。超时**不能**用 `Isolate.immediate` 强杀（会把原生 runtime 拆掉，之后 native 代码访问已释放内存 → `quickjs_c_bridge.dll` 里 c0000409 闪退），要用 `beforeNextEvent` 等当前原生调用回到事件循环后再终止 |
 | `.js.md5` 猫源 | 不是 QuickJS 脚本，而是 CatVodOpen 的 Node 服务包；先校验 32 位 MD5，再启动 Node，通过 stdio NDJSON 调用 bundle 内的 Fastify `inject()`。Windows 使用随包 Node，macOS 已接入准备脚本但发布 CI 未启用，普通 Android 使用 APK 内 arm64 Node，TV 版不包含 |
-| `.py` | Windows / macOS：发布包内置 Python 3.11 与 requests/lxml 等依赖，安装目录可写时直连随包目录、否则复制到用户目录，`assets/python_runner/runner.py` 是桥；Android：Chaquopy 内置 CPython 3.12，进程内跑同一份 runner（见下） |
+| `.py` | Windows / macOS 发布包内置 Python 3.11 与 requests/lxml 等依赖。Android 通过 Chaquopy 内置 CPython，64 位用 3.12，32 位电视用 3.11。各平台共用 `assets/python_runner/runner.py`。 |
 | `jar` / DEX | 桌面：随包 JRE 17 + dex2jar，若含 `classes.dex` 先转换，再反射调用 `stubs.jar` 里的 `SpiderRunner`；Android：ART / DexClassLoader，不需要 JRE。dex2jar 对 R8「去掉构造器」的 `NEW` 误译由 `DexJarRepair` 修正 |
 | 加固壳 | Windows / macOS：首次用 unidbg ARM 桥解包，缓存到 `jvm_cache/payloads/<jar>/`；之后用 shell-shim（纯 Java 影子 `DexNative`）加载缓存，不再启动模拟器 |
 
@@ -273,15 +273,15 @@ Android 10（API 29）起，targetSdk ≥ 29 的应用不能 `exec()` 应用数�
 （Termux 为此长期停在 targetSdk 28），所以 Windows 的「复制内置 python.exe 再
 `Process.run`」在 Android 上必然失败。Android 端改为 Chaquopy：
 
-- CPython 3.12 与 pip 依赖在构建期打进 APK（`android/app/build.gradle.kts` 的
+- CPython 与 pip 依赖在构建期打进 APK（`android/app/build.gradle.kts` 的
   `chaquopy` 块），运行时不下载；
 - `PythonHostPlugin.kt` 通过 MethodChannel `com.kniephos.kniephos/python` 在应用进程内
   调用 `runner.py` 的 `inproc_*` 入口，信封格式与桌面进程版一致；
 - `PyRuntime` 在 Android 上只负责把 `runner.py` / `base/spider.py` 落到
   应用私有目录 `python/android`，`installed()` 恒为 true；
-- **只支持 64 位 ABI**：Python 3.12 没有 armeabi-v7a。Gradle 按 Flutter 的
-  `target-platform` 只保留 arm64-v8a / x86_64，显式指定 `android-arm` 会构建失败；
-- 构建机需要 Python 3.12（Chaquopy 的 `buildPython` 要求同主次版本），CI 已配置。
+- 默认构建只保留 64 位 ABI，使用 Python 3.12。TV 单独指定 `android-arm` 时只保留
+  `armeabi-v7a`，使用 Python 3.11，并禁用全功能变体。两种构建均要求 Android 7.0（API 24）及以上。
+- 构建机 Python 主次版本须与目标一致。TV 工作流分开构建，校验 APK 内各原生库的 ABI 和 ELF 头。
 
 进程内模式的两个限制，改代码时不要假设桌面端那套隔离仍然存在：
 
@@ -483,7 +483,7 @@ FlowReceiver（启动时全局安装，走 appNavigatorKey）
 启动后 `UpdateGate` 会请求 GitHub 的 `/releases/latest`，只有远端版本高于
 `kAppVersion`（`lib/core/app_version.dart`，与 `pubspec.yaml` 的 `version` 保持一致，
 有测试守护）才弹窗，三个按钮分别是【下载】（按当前平台精确挑选 Release 资产：安卓全功能版
-选 `MisaTV-1.6.0-android-arm64.apk`，TV 版选 `MisaTV-1.6.0-TV-arm64.apk`，Windows 选
+选 `MisaTV-1.6.0-android-arm64.apk`，TV 按进程架构选 `TV-arm64.apk` 或 `TV32-armeabi-v7a.apk`，Windows 选
 `MisaTV-1.6.0-windows-x64.zip`，macOS 选 `MisaTV-1.6.0-macos-arm64.zip`；Linux 仅选择明确标注
 Linux 的资产。没有匹配资产就打开发布页，绝不回退下载其他平台的包）、【网盘下载】
 （123 云盘固定地址）、【稍后提醒】（什么都不持久化，所以下次启动还会再弹）。安卓下载完成后
@@ -527,15 +527,16 @@ Flutter 3.47 在 Windows 默认走 Impeller OpenGLESSDF 后端，本项目的圆
 
 ## TV 精简版（MISA_TV）
 
-同一套 Flutter 工程出两个安卓包：
+同一套 Flutter 工程有全功能版和 TV 版两个变体。TV 版按架构单独构建。
 
 | 变体 | 命令 | applicationId | 界面 |
 | --- | --- | --- | --- |
 | 全功能 | `flutter build apk --release --flavor full --target-platform android-arm64` | `com.kniephos.kniephos` | 沉浸 + 常规 |
 | TV 精简 | `flutter build apk --release --flavor tv --target lib/main_tv.dart --target-platform android-arm64 --dart-define=MISA_TV=true` | `com.kniephos.kniephos.tv` | **只有沉浸** |
+| TV 兼容 | `flutter build apk --release --flavor tv --target lib/main_tv.dart --target-platform android-arm --dart-define=MISA_TV=true` | `com.kniephos.kniephos.tv` | 沉浸，禁用 ARM64 TVBus |
 
-两个包**独立 applicationId**，可并存安装；签名用同一个 keystore（以后要合并
-包名也不会出现签名冲突）。
+全功能版和 TV 版可并存。两种 TV 架构共用包名和签名。TV 工作流从 pubspec 读取版本，
+1.7.0 仅保留原 ARM64 资产，后续版本增加 TV32。发布草稿已有某个架构时只补缺少的包。
 
 ### 用 `--dart-define` 而不是 productFlavors 的原因
 
@@ -614,9 +615,9 @@ GPU 管线，与 UI 合成不同步 —— 帧率被 UI 渲染拖低，画面还
 
 两条约束，改动前先看：
 
-1. **Android 只发 64 位 arm64**。`android/app/build.gradle.kts` 按 Flutter 的
-   `target-platform` 清空并重设 `ndk.abiFilters`；CI 会断言 APK 的 `lib/` 下
-   没有 `armeabi-v7a` / `x86_64`，出现即失败。新增原生插件后如果体积突然变大，
+1. **每个发布包只带一个 ABI**。`android/app/build.gradle.kts` 按 Flutter 的
+   `target-platform` 清空并重设 `ndk.abiFilters`。全功能版和 TV 标准版用
+   `arm64-v8a`，TV 兼容版用 `armeabi-v7a`。新增原生插件后如果体积突然变大，
    先检查它是否又带进了别的 ABI。
 2. **MiSans 只随包 400 / 500 / 700 三个字重**。Demibold / Heavy 文件仍在
    `assets/fonts/`，但不在 `pubspec.yaml` 的 fonts 列表里；需要时再加回去，
