@@ -318,7 +318,7 @@ class MediaLibraryController extends ChangeNotifier {
     }
     if (entry.path.trim().isEmpty) return '没有可播放的资源';
     final directory = _directoryForRoot(entry.rootKey);
-    if (directory != null && !localMediaPathWithin(directory, entry.path)) {
+    if (directory == null || !localMediaPathWithin(directory, entry.path)) {
       return '资源路径不在授权目录内，已拒绝播放';
     }
     if (!localMediaFileReadable(entry.path)) return '文件缺失、被移动或暂时不可读';

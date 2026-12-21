@@ -40,6 +40,7 @@ class _MediaLibraryIndexPageState extends State<MediaLibraryIndexPage> {
       repository: MediaLibraryRepository(app.store, libraryId: _libraryId),
       libraryId: _libraryId,
       memberProvider: () => _currentMember(app),
+      incognitoProvider: () => app.playerSettings.incognito,
       directoriesProvider: () => app.localMedia.dirs,
       sourceFactory: (directory, {authorized}) =>
           LocalDirectoryScanSource(directory, authorized: authorized),
@@ -79,6 +80,8 @@ class _MediaLibraryIndexPageState extends State<MediaLibraryIndexPage> {
     final message = await playLocalMediaEntry(context, app, controller, entry);
     if (!mounted || message.isEmpty) return;
     controller.setMessage(message);
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _rename(String workId) async {

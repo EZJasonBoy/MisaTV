@@ -199,6 +199,14 @@ bool allowsPersistentPlayback(
       request.workId.length <= prefix.length) {
     return false;
   }
+  // 本地索引解析得到真实标题后，单片和剧集仍需通过同一档案与内容过滤检查。
+  if (scope == 'mediaLibrary' &&
+      workTitle != null &&
+      !allowsVod(
+        VodItem(id: request.workId, name: workTitle, sourceKey: 'media'),
+      )) {
+    return false;
+  }
   if (allowsScope != null) {
     return allowsScope(scope, scopeId, request.workId, request.resourceRef);
   }

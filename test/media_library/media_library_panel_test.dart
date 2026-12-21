@@ -1,5 +1,5 @@
 // 05C 媒体库面板：进度、同名多版本、播放入口与手动纠错回调。
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/services/media/media_library_index.dart';
 import 'package:kniephos/ui/widgets/media_library/media_library_panel.dart';

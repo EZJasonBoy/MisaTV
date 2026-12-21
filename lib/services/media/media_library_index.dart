@@ -12,6 +12,8 @@
 
 import 'dart:async';
 
+import '../download/download_identity.dart' show kMovieEpisodeToken;
+
 /// 单个扫描根的最终状态。只有 [scanned] 与 [empty] 表示完整成功。
 enum MediaRootState {
   scanned,
@@ -277,7 +279,7 @@ class RetiredMediaIdentity {
       year: (map['year'] as num?)?.toInt() ?? 0,
       season: (map['season'] as num?)?.toInt() ?? 0,
       episode: (map['episode'] as num?)?.toInt() ?? 0,
-      episodeToken: (map['episodeToken'] ?? '').toString(),
+      episodeToken: _readEpisodeToken(map),
       versionLabel: (map['versionLabel'] ?? '').toString(),
       removedAtMs: (map['removedAtMs'] as num?)?.toInt() ?? 0,
     );
@@ -498,6 +500,9 @@ class LocalMediaEntry {
 
   String get fingerprint => '$size|$modifiedMs';
 
+  bool get isMovie =>
+      season == 0 && episode == 0 && episodeToken == kMovieEpisodeToken;
+
   LocalMediaEntry copyWith({
     String? fileKey,
     String? path,
@@ -589,7 +594,7 @@ class LocalMediaEntry {
       year: (map['year'] as num?)?.toInt() ?? 0,
       season: (map['season'] as num?)?.toInt() ?? 0,
       episode: (map['episode'] as num?)?.toInt() ?? 0,
-      episodeToken: (map['episodeToken'] ?? '').toString(),
+      episodeToken: _readEpisodeToken(map),
       size: (map['size'] as num?)?.toInt() ?? 0,
       modifiedMs: (map['modifiedMs'] as num?)?.toInt() ?? 0,
       subtitlePath: (map['subtitlePath'] ?? '').toString(),
@@ -616,6 +621,9 @@ class LocalMediaWork {
   int get season => versions.first.season;
   int get episode => versions.first.episode;
   String get episodeToken => versions.first.episodeToken;
+  String get displayTitle => versions.first.isMovie || episodeToken.isEmpty
+      ? title
+      : '$title · $episodeToken';
   String get versionLabel => versions.first.versionLabel;
   bool get multiRoot =>
       versions.map((entry) => entry.rootKey).toSet().length > 1;
@@ -1474,7 +1482,7 @@ applyCorrections({
                   libraryId: libraryId,
                   resourceRef: correction.resourceRef,
                 ),
-                episodeToken: '',
+                episodeToken: kMovieEpisodeToken,
                 season: 0,
                 episode: 0,
               )
@@ -1639,9 +1647,21 @@ String buildStandaloneWorkId({
 }) => 'library:$libraryId:s:${_stableId('s', resourceRef)}';
 
 String buildEpisodeToken(int season, int episode) {
+  if (season == 0 && episode == 0) return kMovieEpisodeToken;
   if (season <= 0 || episode <= 0) return '';
   return 'S${season.toString().padLeft(2, '0')}'
       'E${episode.toString().padLeft(2, '0')}';
+}
+
+// 旧索引中单片的集标识为空。读取时兼容，避免增量扫描复用旧条目后仍无法播放。
+// 不替换显式标识，也不把缺少季或集编号的剧集当成电影。
+String _readEpisodeToken(Map<String, dynamic> map) {
+  final token = (map['episodeToken'] ?? '').toString().trim();
+  if (token.isNotEmpty) return token;
+  return buildEpisodeToken(
+    (map['season'] as num?)?.toInt() ?? 0,
+    (map['episode'] as num?)?.toInt() ?? 0,
+  );
 }
 
 /// 版本与资源 id 都由完整文件身份（根+相对路径）派生，跨根不共用。

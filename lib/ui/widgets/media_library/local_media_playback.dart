@@ -16,11 +16,24 @@ Future<String> playLocalMediaEntry(
 ) async {
   final blocked = controller.playBlockedReason(entry);
   if (blocked.isNotEmpty) return blocked;
-  final resume = resolveMediaLibraryResume(
-    app.history,
-    workId: entry.workId,
-    episodeToken: entry.episodeToken,
-  );
+  if (controller.memberId != app.activeViewerId.value) return '档案已切换，请重新选择';
+  if (entry.episodeToken.isEmpty) return '无法确认季集编号，请先修正条目信息';
+  // 旧历史不含版本标识。新支持的单片及多版本资源仅按成员和版本读取持久化进度。
+  final resume =
+      controller.incognito ||
+          entry.isMovie ||
+          controller.entries.any(
+            (other) =>
+                other.workId == entry.workId &&
+                other.episodeToken == entry.episodeToken &&
+                other.versionId != entry.versionId,
+          )
+      ? null
+      : resolveMediaLibraryResume(
+          app.history,
+          workId: entry.workId,
+          episodeToken: entry.episodeToken,
+        );
   final started = DateTime.now().millisecondsSinceEpoch;
   final intent = buildMediaPlaybackIntent(
     entry: entry,
@@ -28,6 +41,7 @@ Future<String> playLocalMediaEntry(
     memberId: app.activeViewerId.value,
     requestId: 'media-$started-${entry.resourceRef}',
     launchedAtMs: started,
+    allowRecord: !controller.incognito,
     startPositionMs: resume?.positionMs ?? 0,
     expectedDurationMs: resume?.durationMs,
   );
@@ -58,9 +72,7 @@ Future<String> playLocalMediaEntry(
       return PersistentPlaybackResource(
         localPath: entry.path,
         workTitle: entry.title,
-        episodeLabel: entry.episodeToken.isEmpty
-            ? entry.title
-            : entry.episodeToken,
+        episodeLabel: entry.isMovie ? '正片' : entry.episodeToken,
         sourceKey: 'media',
         vodId: entry.workId,
         versionId: entry.versionId,

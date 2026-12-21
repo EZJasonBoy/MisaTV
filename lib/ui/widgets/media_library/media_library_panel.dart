@@ -1,7 +1,7 @@
 // 05C 私人媒体库面板：根目录状态、扫描进度、同片多版本、疑似移动与手动纠错。
 //
 // 受控组件：所有索引、播放与纠错动作由宿主回调；模块不读目录、不写原片。
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../services/media/media_library_index.dart';
 
@@ -277,9 +277,7 @@ class _WorkRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final title = work.episodeToken.isEmpty
-        ? work.title
-        : '${work.title} · ${work.episodeToken}';
+    final title = work.displayTitle;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Column(
@@ -316,7 +314,8 @@ class _WorkRow extends StatelessWidget {
                     child: Text(
                       [
                         entry.versionLabel,
-                        if (entry.episodeToken.isNotEmpty) entry.episodeToken,
+                        if (!entry.isMovie && entry.episodeToken.isNotEmpty)
+                          entry.episodeToken,
                         if (entry.rootLabel.isNotEmpty) entry.rootLabel,
                         entry.resourceRef,
                       ].join(' · '),
