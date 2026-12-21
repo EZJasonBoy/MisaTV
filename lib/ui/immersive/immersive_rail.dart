@@ -29,6 +29,7 @@ class ImmersiveRail extends StatelessWidget {
     required this.onSelect,
     required this.onExpandedChanged,
     required this.onExit,
+    this.exitFocusNode,
     this.tvMode = false,
   });
 
@@ -41,6 +42,7 @@ class ImmersiveRail extends StatelessWidget {
   final ValueChanged<int> onSelect;
   final ValueChanged<bool> onExpandedChanged;
   final VoidCallback onExit;
+  final FocusNode? exitFocusNode;
   final bool tvMode;
 
   /// 宽度达到这个值才显示文字。
@@ -115,6 +117,7 @@ class ImmersiveRail extends StatelessWidget {
                 if (!tvMode) ...[
                   const SizedBox(height: 12),
                   IconButton(
+                    focusNode: exitFocusNode,
                     tooltip: '退出沉浸观影',
                     onPressed: onExit,
                     style: IconButton.styleFrom(

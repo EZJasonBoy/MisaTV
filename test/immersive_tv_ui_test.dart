@@ -365,6 +365,60 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final ok in [LogicalKeyboardKey.enter, LogicalKeyboardKey.select]) {
+    testWidgets(
+      'Windows 沉浸侧栏隔离和失焦恢复 · ${ok.keyLabel}',
+      (tester) async {
+        await _surface(tester, const Size(1920, 1080));
+        await tester.pumpWidget(_wrap(await _app(), const ImmersiveShell()));
+        await tester.pump();
+        Future<void> press(LogicalKeyboardKey key) async {
+          if (key == LogicalKeyboardKey.select) {
+            // Windows 测试映射缺少 VK_SELECT，用 DPAD_CENTER 模拟遥控器发出的
+            // 确认键。应用仍按 Windows 平台和同一分辨率布局。
+            await tester.sendKeyEvent(
+              key,
+              platform: 'android',
+              physicalKey: PhysicalKeyboardKey.gameButtonA,
+            );
+          } else {
+            await tester.sendKeyEvent(key, platform: 'windows');
+          }
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+        }
+
+        await press(LogicalKeyboardKey.arrowUp);
+        expect(primaryFocus?.debugLabel, 'immersive-tab-0');
+        for (int i = 1; i < 6; i++) {
+          await press(LogicalKeyboardKey.arrowDown);
+          expect(primaryFocus?.debugLabel, 'immersive-tab-$i');
+        }
+        await press(LogicalKeyboardKey.arrowDown);
+        expect(primaryFocus?.debugLabel, 'immersive-rail-exit');
+        await press(LogicalKeyboardKey.arrowUp);
+        await press(ok);
+        expect(find.text('订阅配置'), findsOneWidget);
+        await press(LogicalKeyboardKey.arrowRight);
+        await press(LogicalKeyboardKey.arrowUp);
+        expect(primaryFocus, isNot(isA<FocusScopeNode>()));
+        expect(
+          primaryFocus?.ancestors.any(
+            (n) => n.debugLabel == 'immersive-chrome',
+          ),
+          false,
+        );
+        primaryFocus?.unfocus();
+        await tester.pump();
+        await press(LogicalKeyboardKey.arrowLeft);
+        expect(primaryFocus?.debugLabel, 'immersive-tab-5');
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+      skip: kMisaTv,
+    );
+  }
+
   testWidgets('TV 侧栏上下不越界，向右进入内容，上下不跳回侧栏', (tester) async {
     await _surface(tester, const Size(1920, 1080));
     await tester.pumpWidget(_wrap(await _app(), const ImmersiveShell()));

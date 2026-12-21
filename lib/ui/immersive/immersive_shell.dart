@@ -45,6 +45,10 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   /// 上。留一点余量是为了手指划过图标栏边缘时不来回闪。
   static const _chromeLeave = Duration(milliseconds: 260);
   final FocusNode _chromeFocus = FocusNode(debugLabel: 'immersive-chrome');
+  final FocusNode _railExit = FocusNode(debugLabel: 'immersive-rail-exit');
+  bool get _windows =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+  bool get _directionalRail => kMisaTv || _windows;
 
   /// 已经访问过的 Tab：没打开过的页面不构建，
   /// 避免启动时同时拉首页、直播频道 + EPG、设置页整棵树。
@@ -113,6 +117,9 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     });
     _showChrome();
     HardwareKeyboard.instance.addHandler(_onAnyKey);
+    if (_windows) {
+      FocusManager.instance.addEarlyKeyEventHandler(_recoverNavigation);
+    }
     _tick();
     _clock = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
   }
@@ -121,9 +128,13 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   void dispose() {
     immersiveBackRequests.removeListener(_onBackRequest);
     HardwareKeyboard.instance.removeHandler(_onAnyKey);
+    if (_windows) {
+      FocusManager.instance.removeEarlyKeyEventHandler(_recoverNavigation);
+    }
     _chromeTimer?.cancel();
     _backConfirmation?.cancel();
     _chromeFocus.dispose();
+    _railExit.dispose();
     for (final node in _tabNodes) {
       node.dispose();
     }
@@ -191,6 +202,25 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     _chromeTimer = Timer(_chromeIdle, () => _hideChrome());
   }
 
+  KeyEventResult _recoverNavigation(KeyEvent event) {
+    final focused = primaryFocus;
+    if (mounted &&
+        event is KeyDownEvent &&
+        (focused == null || focused is FocusScopeNode) &&
+        (ModalRoute.of(context)?.isCurrent ?? false) &&
+        const [
+          LogicalKeyboardKey.arrowUp,
+          LogicalKeyboardKey.arrowDown,
+          LogicalKeyboardKey.arrowLeft,
+          LogicalKeyboardKey.arrowRight,
+        ].contains(event.logicalKey)) {
+      _tabNodes[_index].requestFocus();
+      _showChrome();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   bool _onAnyKey(KeyEvent event) {
     // 播放器 / 详情页压在上面时不打扰底层页面。
     if (event is KeyDownEvent &&
@@ -221,6 +251,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   }
 
   void _hideChrome({bool force = false}) {
+    _chromeTimer?.cancel();
     _chromeTimer = null;
     if (!mounted || !_chromeVisible) return;
     // 鼠标停在导航上、或焦点还在导航里时不要收起来，避免刚要点就消失。
@@ -232,7 +263,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     setState(() => _chromeVisible = false);
   }
 
-  // TV 侧栏与内容叠放，几何遍历会把上下键送到另一侧的卡片。
+  // 侧栏与内容叠放，几何遍历会把上下键送到另一侧的卡片。
   KeyEventResult _railKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
@@ -240,10 +271,12 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
         key != LogicalKeyboardKey.arrowDown) {
       return KeyEventResult.ignored;
     }
-    final current = _tabNodes.indexWhere((n) => n.hasPrimaryFocus);
+    final nodes = kMisaTv ? _tabNodes : [..._tabNodes, _railExit];
+    final current = nodes.indexWhere((n) => n.hasPrimaryFocus);
     if (current < 0) return KeyEventResult.ignored;
     final next = current + (key == LogicalKeyboardKey.arrowDown ? 1 : -1);
-    if (next >= 0 && next < _tabNodes.length) _tabNodes[next].requestFocus();
+    if (next >= 0 && next < nodes.length) nodes[next].requestFocus();
+    _showChrome();
     return KeyEventResult.handled;
   }
 
@@ -327,7 +360,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
             child: Focus(
               // 焦点进入导航栏就展开，离开后收起成图标栏。
               focusNode: _chromeFocus,
-              onKeyEvent: kMisaTv ? _railKey : null,
+              onKeyEvent: _directionalRail ? _railKey : null,
               skipTraversal: true,
               onFocusChange: (focused) {
                 if (focused) {
@@ -346,6 +379,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
                   _hideChromeSoon();
                 },
                 child: ImmersiveRail(
+                  exitFocusNode: _railExit,
                   items: _items,
                   index: _index,
                   time: _time,
@@ -479,7 +513,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
                     ),
                   ),
                   Positioned.fill(
-                    child: kMisaTv && metrics.useRail
+                    child: _directionalRail && metrics.useRail
                         ? FocusScope(
                             skipTraversal: true,
                             onKeyEvent: _contentKey,
