@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../core/net/url_utils.dart';
 import '../core/utils/text_utils.dart';
 import '../models/vod.dart';
 
@@ -14,7 +15,7 @@ PlayResult normalizeSpiderPlay(String text, String flag) {
   if (decoded == null) {
     if (isLikelyVideoPage(t)) {
       return PlayResult(
-        url: splitUrlHeadersClean(t),
+        url: normalizeHostUrl(splitUrlHeadersClean(t)),
         parse: 1,
         flag: flag,
         message: '该线路是网页播放页，正在尝试解析',
@@ -35,7 +36,7 @@ PlayResult normalizeSpiderPlay(String text, String flag) {
       final url = item.toString().trim();
       if (isLikelyVideoPage(url)) {
         return PlayResult(
-          url: splitUrlHeadersClean(url),
+          url: normalizeHostUrl(splitUrlHeadersClean(url)),
           parse: 1,
           flag: flag,
           message: '该线路是网页播放页，正在尝试解析',
@@ -48,7 +49,7 @@ PlayResult normalizeSpiderPlay(String text, String flag) {
   if (decoded is! Map) {
     if (decoded is String && isLikelyVideoPage(decoded)) {
       return PlayResult(
-        url: splitUrlHeadersClean(decoded),
+        url: normalizeHostUrl(splitUrlHeadersClean(decoded)),
         parse: 1,
         flag: flag,
         message: '该线路是网页播放页，正在尝试解析',
@@ -133,14 +134,14 @@ PlayResult normalizeSpiderPlay(String text, String flag) {
     // headers 必须一并保留：网页嗅探会用它带源内 UA / Referer，丢了就容易被
     // PandaLive 这类站点判定为桌面访客/验证页。
     return PlayResult(
-      url: splitUrlHeadersClean(url),
+      url: normalizeHostUrl(splitUrlHeadersClean(url)),
       parse: parse,
       flag: flag,
       headers: headers,
       message: msg.isEmpty ? '该资源需要 VIP/第三方解析（$parse）' : msg,
     );
   }
-  final clean = splitUrlHeadersClean(url);
+  final clean = normalizeHostUrl(splitUrlHeadersClean(url));
   if (isLikelyVideoPage(clean)) {
     // 网页播放页（腾讯/爱奇艺/优酷…）即使蜘蛛写了 parse=0 也不能直连播放器，
     // 改走解析接口 / 网页嗅探。
@@ -169,7 +170,7 @@ PlayResult normalizeSpiderPlay(String text, String flag) {
 PlayResult directPlay(String raw, String flag) {
   final headers = splitUrlHeaders(raw);
   return PlayResult(
-    url: splitUrlHeadersClean(raw),
+    url: normalizeHostUrl(splitUrlHeadersClean(raw)),
     flag: flag,
     headers: headers,
   );

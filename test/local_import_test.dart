@@ -5,6 +5,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/core/utils/file_url.dart';
+import 'package:kniephos/services/config_parser.dart';
 import 'package:kniephos/services/local_import_service.dart';
 import 'package:path/path.dart' as p;
 
@@ -286,6 +287,46 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(pathProviderChannel, null);
       await support.delete(recursive: true);
+    });
+
+    test('独立 JS 多选导入、去重、过滤非 JS 并保留托管副本', () async {
+      final original = File(p.join(support.path, '自建脚本.JS'))
+        ..writeAsStringSync('export default { homeContent: () => ({}) };');
+      final second = File(p.join(support.path, 'second.js'))
+        ..writeAsStringSync(
+          'export default { homeContent: () => ({list: []}) };',
+        );
+      final invalid = File(p.join(support.path, 'not-js.py'))
+        ..writeAsStringSync('pass');
+      final empty = File(p.join(support.path, 'empty.js'))..createSync();
+      final sites = await LocalImportService.jsSites([
+        original.path,
+        original.path,
+        second.path,
+        invalid.path,
+        empty.path,
+      ]);
+      expect(sites, hasLength(2));
+      final again = await LocalImportService.jsSites([original.path]);
+      expect(again.single, sites.first);
+      final config = ConfigParser.parse(jsonEncode({'sites': sites})).config;
+      expect(config.sites.every((site) => site.isJsSpider), isTrue);
+      final first = config.sites.first;
+      expect(first.name, '自建脚本');
+      final imported = File(filePathOf(first.api));
+      expect(
+        p.isWithin(p.join(support.path, 'local_js'), imported.path),
+        isTrue,
+      );
+      original.deleteSync();
+      expect(
+        imported.readAsStringSync(),
+        'export default { homeContent: () => ({}) };',
+      );
+      await expectLater(
+        LocalImportService.jsSites([invalid.path, empty.path]),
+        throwsException,
+      );
     });
 
     test('SAF 已托管目录直接接管，不重复复制且保留同级相对 JAR', () async {

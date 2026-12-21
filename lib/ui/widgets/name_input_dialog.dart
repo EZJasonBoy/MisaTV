@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../models/site_config.dart';
 
-/// PY 源导入目标：已有订阅 id 为空表示创建新订阅。
+/// 脚本源导入目标：已有订阅 id 为空表示创建新订阅。
 class PyImportTarget {
   const PyImportTarget({this.profileId, required this.name});
 
@@ -10,13 +10,14 @@ class PyImportTarget {
   final String name;
 }
 
-/// 导入本地 PY 源：单选 / 多选都弹窗，可选择并入已有订阅或新建订阅。
+/// 导入本地脚本源：单选 / 多选都弹窗，可选择并入已有订阅或新建订阅。
 Future<PyImportTarget?> showPyImportTargetDialog(
   BuildContext context, {
   required List<ConfigProfile> profiles,
   String? initialProfileId,
   required String suggestedName,
   required int fileCount,
+  String scriptLabel = 'PY',
 }) {
   return showDialog<PyImportTarget>(
     context: context,
@@ -25,6 +26,7 @@ Future<PyImportTarget?> showPyImportTargetDialog(
       initialProfileId: initialProfileId,
       suggestedName: suggestedName,
       fileCount: fileCount,
+      scriptLabel: scriptLabel,
     ),
   );
 }
@@ -35,12 +37,14 @@ class _PyImportTargetDialog extends StatefulWidget {
     required this.initialProfileId,
     required this.suggestedName,
     required this.fileCount,
+    required this.scriptLabel,
   });
 
   final List<ConfigProfile> profiles;
   final String? initialProfileId;
   final String suggestedName;
   final int fileCount;
+  final String scriptLabel;
 
   @override
   State<_PyImportTargetDialog> createState() => _PyImportTargetDialogState();
@@ -93,7 +97,7 @@ class _PyImportTargetDialogState extends State<_PyImportTargetDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return AlertDialog(
-      title: const Text('导入 PY 源'),
+      title: Text('导入 ${widget.scriptLabel} 源'),
       content: SizedBox(
         width: 440,
         child: Column(
@@ -101,9 +105,13 @@ class _PyImportTargetDialogState extends State<_PyImportTargetDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '已选择 ${widget.fileCount} 个 PY 源。',
+              '已选择 ${widget.fileCount} 个 ${widget.scriptLabel} 源。',
               style: theme.textTheme.bodySmall,
             ),
+            if (widget.scriptLabel == 'JS')
+              const Text(
+                '仅导入可信的独立 QuickJS 蜘蛛。加载站点时会运行脚本，Node 服务包请使用 .js.md5 订阅地址。',
+              ),
             const SizedBox(height: 12),
             InputDecorator(
               decoration: const InputDecoration(labelText: '导入到'),

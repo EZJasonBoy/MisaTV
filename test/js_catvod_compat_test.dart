@@ -2,8 +2,12 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_js/flutter_js.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kniephos/services/config_parser.dart';
+import 'package:kniephos/services/local_import_service.dart';
+import 'package:kniephos/services/js_spider_service.dart';
 import 'package:kniephos/services/js_spider/esm_transform.dart';
 import 'package:kniephos/services/js_spider/js_bootstrap.dart';
 
@@ -329,6 +333,7 @@ String _warnModuleSource() {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   final bridge = _preloadQuickJsBridge();
   final skipReason = bridge == null
       ? '未找到 quickjs_c_bridge.dll（flutter_js 原生库缺失）'
@@ -347,6 +352,53 @@ void main() {
       );
     }
   });
+
+  test('自建独立 JS 文件导入后实际通过 QuickJS 浏览与解析播放', () async {
+    final support = await Directory.systemTemp.createTemp('misatv-js-import-');
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => support.path);
+    final js = JsSpiderService();
+    addTearDown(() async {
+      await js.dispose();
+      messenger.setMockMethodCallHandler(channel, null);
+      await support.delete(recursive: true);
+    });
+    final input = File.fromUri(support.uri.resolve('demo.js'))
+      ..writeAsStringSync(r'''
+export default {
+  homeContent() {
+    return {class: [{type_id: 'movie', type_name: 'Movie'}],
+            list: [{vod_id: 'demo', vod_name: 'Demo'}]};
+  },
+  detailContent(ids) {
+    return {list: [{vod_id: 'demo', vod_name: 'Demo',
+                   vod_play_from: 'Demo', vod_play_url: 'Feature$demo'}]};
+  },
+  playerContent() {
+    return {parse: 0, url: 'https://例子.test/video.mp4?sig=a@token=b@Referer=https://ref.example/'};
+  }
+};
+''');
+    final sites = await LocalImportService.jsSites([input.path]);
+    await input.delete();
+    final site = ConfigParser.parse(jsonEncode({'sites': sites}))
+        .config
+        .sites
+        .single;
+    final home = await js.home(site);
+    expect(home.classes.single.id, 'movie');
+    expect(home.items.single.id, 'demo');
+    final detail = (await js.detail(site, 'demo'))!;
+    final result = (await js.play(
+      site,
+      'Demo',
+      detail.episodes.values.single.single.url,
+    ))!;
+    expect(result.url, 'https://xn--fsqu00a.test/video.mp4?sig=a@token=b');
+    expect(result.headers, {'Referer': 'https://ref.example/'});
+  }, skip: skipReason);
 
   // 与 worker 的 _createRuntime 一致：注册 __net / __module / __b64d / __b64e，
   // 让脚本真的走宿主桥（buffer:2 的 base64 解码依赖 __b64d）。

@@ -257,20 +257,23 @@ class _ImportSheetState extends State<_ImportSheet>
     );
   }
 
-  Future<void> _importLocal({required bool py}) async {
+  Future<void> _importLocal({String? script}) async {
     if (_loading) return;
     final app = AppScope.of(context);
     try {
-      if (py) {
+      if (script != null) {
+        final js = script == 'JS';
         final paths = await FileDialogService.pickFiles(
-          types: [FileDialogService.pyType],
+          types: [js ? FileDialogService.jsType : FileDialogService.pyType],
         );
-        if (paths == null || paths.isEmpty) return;
+        if (!mounted || paths == null || paths.isEmpty) return;
         setState(() {
           _loading = true;
           _error = null;
         });
-        final sites = await LocalImportService.pySites(paths);
+        final sites = await (js
+            ? LocalImportService.jsSites(paths)
+            : LocalImportService.pySites(paths));
         if (!mounted) return;
         final target = await showPyImportTargetDialog(
           context,
@@ -281,8 +284,11 @@ class _ImportSheetState extends State<_ImportSheet>
           initialProfileId: app.activeProfile?.id,
           suggestedName: sites.length == 1
               ? sites.first['name'].toString()
-              : (_name.text.trim().isEmpty ? '本地 PY 源' : _name.text.trim()),
+              : (_name.text.trim().isEmpty
+                    ? '本地 $script 源'
+                    : _name.text.trim()),
           fileCount: sites.length,
+          scriptLabel: script,
         );
         if (target == null || !mounted) {
           if (mounted) setState(() => _loading = false);
@@ -300,7 +306,9 @@ class _ImportSheetState extends State<_ImportSheet>
           }
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('已把 ${sites.length} 个 PY 源加入订阅「${target.name}」'),
+              content: Text(
+                '已把 ${sites.length} 个 $script 源加入订阅「${target.name}」',
+              ),
             ),
           );
           Navigator.of(context).pop();
@@ -501,9 +509,7 @@ class _ImportSheetState extends State<_ImportSheet>
                           spacing: 6,
                           children: [
                             TextButton.icon(
-                              onPressed: _loading
-                                  ? null
-                                  : () => _importLocal(py: false),
+                              onPressed: _loading ? null : () => _importLocal(),
                               icon: const Icon(
                                 Icons.file_open_outlined,
                                 size: 17,
@@ -519,9 +525,16 @@ class _ImportSheetState extends State<_ImportSheet>
                             TextButton.icon(
                               onPressed: _loading
                                   ? null
-                                  : () => _importLocal(py: true),
+                                  : () => _importLocal(script: 'PY'),
                               icon: const Icon(Icons.code_rounded, size: 17),
                               label: const Text('导入本地 PY（可多选）'),
+                            ),
+                            TextButton.icon(
+                              onPressed: _loading
+                                  ? null
+                                  : () => _importLocal(script: 'JS'),
+                              icon: const Icon(Icons.javascript, size: 18),
+                              label: const Text('导入本地 JS（可多选）'),
                             ),
                             TextButton.icon(
                               onPressed: _loading

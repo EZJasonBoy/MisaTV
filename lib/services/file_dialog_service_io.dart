@@ -31,6 +31,7 @@ class FileDialogService {
     extensions: ['json', 'txt'],
   );
   static const pyType = XTypeGroup(label: 'Python 蜘蛛', extensions: ['py']);
+  static const jsType = XTypeGroup(label: 'JavaScript 蜘蛛', extensions: ['js']);
   static const backupType = XTypeGroup(
     label: 'MisaTV / Win-Box 备份',
     extensions: ['json'],

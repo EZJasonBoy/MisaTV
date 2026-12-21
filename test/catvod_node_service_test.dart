@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/models/site_config.dart';
 import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/services/js_spider/node_cat_vod.dart';
+import 'package:kniephos/services/play_result_parser.dart';
 import 'package:kniephos/services/relay/local_relay.dart';
 import 'package:path/path.dart' as p;
 
@@ -46,6 +47,11 @@ http.createServer((req, res) => {
   // 只有子路由才算命中：POST /spider/demo/3 本身必须 404，防止宿主漏拼 /home。
   if (req.url === '/spider/demo/3/home') {
     res.end(JSON.stringify({class: classes, list: []}));
+    return;
+  }
+  if (req.url === '/spider/demo/3/play') {
+    res.end(JSON.stringify({parse: 0,
+      url:'https://cdn.example.test/demo.mp4?sig=a%2Bb@Referer=https://ref.example/'}));
     return;
   }
   res.statusCode = 404;
@@ -90,6 +96,12 @@ http.createServer((req, res) => {
 
     final home = jsonDecode(await service.invoke(site, 'home', const []));
     expect((home as Map)['class'], hasLength(1));
+    final play = normalizeSpiderPlay(
+      await service.invoke(site, 'play', const ['demo', 'item', []]),
+      'demo',
+    );
+    expect(play.url, 'https://cdn.example.test/demo.mp4?sig=a%2Bb');
+    expect(play.headers, {'Referer': 'https://ref.example/'});
 
     // 可选动作的子路由不存在（404）时返回空串，不抛错：真实猫源 bundle 大量
     // 不注册 homeVod / search，抛错会把首页 / 搜索整页拖垮。

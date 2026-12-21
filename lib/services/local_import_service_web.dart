@@ -22,5 +22,8 @@ class LocalImportService {
   static Future<List<Map<String, dynamic>>> pySites(List<String> paths) async =>
       throw UnsupportedError('Web 版不支持导入本地 Python 蜘蛛');
 
+  static Future<List<Map<String, dynamic>>> jsSites(List<String> paths) async =>
+      throw UnsupportedError('Web 版不支持导入本地 JavaScript 蜘蛛');
+
   static String rewriteLocalPaths(String text, String packageRoot) => text;
 }

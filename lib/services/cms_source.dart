@@ -1,4 +1,5 @@
 import '../core/net/app_http.dart';
+import '../core/net/url_utils.dart';
 import '../models/site_config.dart';
 import '../models/vod.dart';
 import 'movie_parser.dart';
@@ -18,9 +19,27 @@ class CmsSource {
   }
 
   Uri _buildUri(String api, Map<String, String> params) {
-    final base = Uri.parse(api);
-    final query = <String, String>{...base.queryParameters, ...params};
-    return base.replace(queryParameters: query);
+    final base = Uri.parse(normalizeHostUrl(api));
+    // 只更新 CMS 自己的查询参数。其他参数可能重复出现或含签名，
+    // 不能把整个查询串拆成 Map 后重新编码。
+    final pending = Map<String, String>.of(params);
+    final query = <String>[];
+    String encode(String key, String value) =>
+        '${Uri.encodeQueryComponent(key)}=${Uri.encodeQueryComponent(value)}';
+    if (base.hasQuery && base.query.isNotEmpty) {
+      for (final part in base.query.split('&')) {
+        final key = Uri.decodeQueryComponent(part.split('=').first);
+        if (!params.containsKey(key)) {
+          query.add(part);
+        } else if (pending.containsKey(key)) {
+          query.add(encode(key, pending.remove(key)!));
+        }
+      }
+    }
+    for (final entry in pending.entries) {
+      query.add(encode(entry.key, entry.value));
+    }
+    return base.replace(query: query.join('&'));
   }
 
   Future<CmsResult> home(SourceBean site) async {

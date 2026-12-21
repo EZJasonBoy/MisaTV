@@ -143,6 +143,31 @@ void main() {
       );
     });
 
+    test('无路径的中文订阅域名和含斜杠的查询串均按真实 URI 目录解析', () {
+      const json =
+          '{"sites":[{"key":"demo","type":3,"api":"./a.js",'
+          '"ext":"../config.json"}]}';
+      final root = ConfigParser.parse(json, baseUrl: 'https://例子.test');
+      expect(root.config.sites.single.api, 'https://xn--fsqu00a.test/a.js');
+      expect(
+        root.config.sites.single.ext,
+        'https://xn--fsqu00a.test/config.json',
+      );
+      final nested = ConfigParser.parse(
+        json,
+        baseUrl:
+            'https://例子.test/sub/index?proxy=https://other.test/sub/path#x/y',
+      );
+      expect(
+        nested.config.sites.single.api,
+        'https://xn--fsqu00a.test/sub/a.js',
+      );
+      expect(
+        nested.config.sites.single.ext,
+        'https://xn--fsqu00a.test/config.json',
+      );
+    });
+
     test('宽松 JSON：注释与尾随逗号', () {
       const json = '''
       {

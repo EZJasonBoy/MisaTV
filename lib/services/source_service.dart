@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import '../core/logging/app_log.dart';
 import '../core/logging/log_redact.dart';
-import '../core/utils/text_utils.dart';
 import '../models/site_config.dart';
 import '../models/spider_action.dart';
 import '../models/vod.dart';
@@ -10,6 +9,7 @@ import 'cms_source.dart';
 import 'jar_spider_service.dart';
 import 'js_spider_service.dart';
 import 'kazumi/kazumi_source.dart';
+import 'play_result_parser.dart' show directPlay;
 import 'py_spider_service.dart';
 import 'search_round.dart';
 import 'source/source_adapter.dart';
@@ -354,8 +354,9 @@ class SourceService {
       );
     }
     if (RegExp(r'^https?://', caseSensitive: false).hasMatch(target)) {
-      final headers = splitUrlHeaders(target);
-      return PlayResult(url: target, flag: flag, headers: headers, message: '');
+      // 和蜘蛛一致，将 TVBox 的 @Referer / @User-Agent 放进请求头，
+      // 不能把它们也拼进传给播放器的路径或签名参数。
+      return directPlay(target, flag);
     }
     if (RegExp(r'^(rtmp|rtsp|mms)', caseSensitive: false).hasMatch(target)) {
       return PlayResult(url: target, flag: flag);

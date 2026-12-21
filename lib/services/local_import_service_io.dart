@@ -52,21 +52,32 @@ class LocalImportService {
   /// 导入一组 `.py` 蜘蛛：复制到托管目录，返回可直接并入订阅的站点条目。
   ///
   /// key 用「文件名 + 内容 md5」：同一个文件重复导入会更新原站点而不是重复添加。
-  static Future<List<Map<String, dynamic>>> pySites(List<String> paths) async {
-    final root = await _managedDir('local_py');
+  static Future<List<Map<String, dynamic>>> pySites(List<String> paths) =>
+      _scriptSites(paths, 'py');
+
+  /// 只接收用户明确选中的独立脚本。目录/ZIP 中的辅助 JS 不自动注册为站点。
+  static Future<List<Map<String, dynamic>>> jsSites(List<String> paths) =>
+      _scriptSites(paths, 'js');
+
+  static Future<List<Map<String, dynamic>>> _scriptSites(
+    List<String> paths,
+    String extension,
+  ) async {
+    final root = await _managedDir('local_$extension');
     final sites = <Map<String, dynamic>>[];
     final seenKeys = <String>{};
     for (final path in paths) {
       final source = File(path);
+      if (p.extension(path).toLowerCase() != '.$extension') continue;
       if (!source.existsSync()) continue;
       final bytes = await source.readAsBytes();
       if (bytes.isEmpty) continue;
       final base = p.basenameWithoutExtension(source.path);
       final safe = _safeName(base);
       final digest = md5.convert(bytes).toString();
-      final key = 'py_${safe}_$digest';
+      final key = '${extension}_${safe}_$digest';
       if (!seenKeys.add(key)) continue;
-      final target = File(p.join(root.path, '${safe}_$digest.py'));
+      final target = File(p.join(root.path, '${safe}_$digest.$extension'));
       if (!target.existsSync()) await source.copy(target.path);
       sites.add({
         'key': key,
@@ -75,7 +86,7 @@ class LocalImportService {
         'api': fileUrlOf(target.path),
       });
     }
-    if (sites.isEmpty) throw Exception('没有可导入的 .py 文件');
+    if (sites.isEmpty) throw Exception('没有可导入的 .$extension 文件');
     return sites;
   }
 

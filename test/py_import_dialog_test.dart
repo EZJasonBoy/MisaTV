@@ -16,6 +16,39 @@ ConfigProfile _profile(String id, String name, int sites) => ConfigProfile(
 );
 
 void main() {
+  testWidgets('JS 导入显示脚本运行提示并支持创建新订阅', (tester) async {
+    PyImportTarget? target;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) {
+            return TextButton(
+              onPressed: () async {
+                target = await showPyImportTargetDialog(
+                  context,
+                  profiles: const [],
+                  suggestedName: '本地 JS 源',
+                  fileCount: 2,
+                  scriptLabel: 'JS',
+                );
+              },
+              child: const Text('打开'),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(find.text('导入 JS 源'), findsOneWidget);
+    expect(find.text('已选择 2 个 JS 源。'), findsOneWidget);
+    expect(find.textContaining('加载站点时会运行脚本'), findsOneWidget);
+    await tester.tap(find.text('创建并导入'));
+    await tester.pumpAndSettle();
+    expect(target?.profileId, isNull);
+    expect(target?.name, '本地 JS 源');
+  });
+
   testWidgets('PY 导入弹窗单选也会出现，可导入到已有订阅', (tester) async {
     final profiles = [_profile('p1', '订阅A', 2)];
     PyImportTarget? target;
