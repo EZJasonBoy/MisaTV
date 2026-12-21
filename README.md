@@ -12,7 +12,7 @@
 [![下载次数](https://img.shields.io/github/downloads/yagami-hue/MisaTV/total?style=flat-square&color=147d70&label=Downloads)](https://github.com/yagami-hue/MisaTV/releases)
 [![更新通知](https://img.shields.io/badge/Telegram-更新通知-2787c4?style=flat-square&logo=telegram)](https://t.me/MisaTV1)
 
-[**下载安装**](#下载安装)　·　[**快速上手**](#快速上手)　·　[**1.7.0 新功能**](#170-新功能)　·　[**常见问题**](#常见问题)　·　[**反馈问题**](https://github.com/yagami-hue/MisaTV/issues)
+[**下载安装**](#下载安装)　·　[**快速上手**](#快速上手)　·　[**1.7.1 新功能**](#171-新功能)　·　[**常见问题**](#常见问题)　·　[**反馈问题**](https://github.com/yagami-hue/MisaTV/issues)
 
 <img src="docs/screenshots/immersive-spotlight.png" width="96%" alt="MisaTV 沉浸观影首页，聚光卡片与海报列表">
 
@@ -20,7 +20,7 @@
 
 ## 下载安装
 
-下表提供 **v1.7.0** 的直接下载。其他版本和更新记录见 [全部发行版](https://github.com/yagami-hue/MisaTV/releases)。
+下表提供 **v1.7.1** 的直接下载。其他版本和更新记录见 [全部发行版](https://github.com/yagami-hue/MisaTV/releases)。
 
 | 设备 | 安装包 | 怎么用 |
 | :-- | :-- | :-- |
@@ -28,11 +28,13 @@
 | Mac · Apple Silicon | [**macOS ZIP**][macos] | macOS 12 及以上，解压后打开应用。部分运行时需另行准备 |
 | Android 手机、平板 · arm64 | [**全功能 APK**][android] | 建议 Android 10 及以上，保留完整界面和 Node.js 运行时 |
 | Android TV、电视盒子 · arm64 | [**电视版 APK**][tv] | 遥控器操作，直接进入沉浸模式。可与全功能版并存 |
+| Android TV、电视盒子 · 32 位 ARM | [**TV32 兼容版 APK**][tv32] | Android 7.0 及以上，适用于运行 32 位系统的 ARM 电视和盒子 |
 
-[windows]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.0/MisaTV-1.7.0-windows-x64.zip
-[macos]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.0/MisaTV-1.7.0-macos-arm64.zip
-[android]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.0/MisaTV-1.7.0-android-arm64.apk
-[tv]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.0/MisaTV-1.7.0-TV-arm64.apk
+[windows]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.1/MisaTV-1.7.1-windows-x64.zip
+[macos]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.1/MisaTV-1.7.1-macos-arm64.zip
+[android]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.1/MisaTV-1.7.1-android-arm64.apk
+[tv]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.1/MisaTV-1.7.1-TV-arm64.apk
+[tv32]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.1/MisaTV-1.7.1-TV32-armeabi-v7a.apk
 
 > [!TIP]
 > **从旧版升级**　先在设置中导出备份。Windows 用户请退出程序，保留原目录里的 `userdata`，再解压覆盖程序文件。Android 请沿用之前的包类型，全功能版和电视版各自保存数据。
@@ -45,26 +47,33 @@ MisaTV 不内置影视源、直播源或解析接口。首次启动阅读使用�
 2. **自有影片**　在媒体库添加本地目录或配置 Emby、Jellyfin、WebDAV。手头只有一条视频直链时，也可以用「功能 → 推送播放」。
 3. **在电视上输入**　让手机和电视连到同一个可信局域网。在电视的「设置 → 订阅配置 → 手机协助」开启会话，用手机浏览器扫码配对。提交订阅、字幕或播放地址后，在电视上核对并确认。
 
-## 1.7.0 新功能
+## 1.7.1 新功能
 
-### 换条线路，接着刚才的进度看
+### 打开首页就能接着看
 
-按画质偏好和近期播放表现选源，也能手动屏蔽不合适的线路。切换来源时会核对作品、季集和版本，匹配后再恢复进度。遇到黑屏或卡顿，打开「本次播放诊断」查看失败环节。
+桌面、手机和电视重新排了首页、搜索、详情和追片页。Windows 的导航栏可以放在底部、左侧或右侧。用手机遥控 TV 时，按返回可以从内容区回到当前分区。
 
-### 长按加速，画面中间不再盖一条黑框
+### 播放中切换清晰度
 
-在「设置 → 播放与外观 → 播放行为」直接调整长按快进倍率，也可以在播放器的「更多 → 播放设置」里调整。可选 **1.25×、1.5×、1.75×、2×、2.5× 或 3×**，也可以关闭。默认 1.5×，松手恢复原速。
+片源提供多个清晰度时，可以在播放器控制栏直接切换。打开「更多」可以复制当前播放直链、查看播放诊断或调整播放设置。部分链接有时效或需要原站授权。
 
-| 想做什么 | 这一版可以怎么做 |
+### 32 位电视也有安装包了
+
+运行 32 位 ARM 系统的电视和盒子请选择 [TV32 兼容版][tv32]。64 位系统继续使用 [TV 版][tv]。两个版本都需要 Android 7.0 或更高版本。
+
+[查看 1.7.1 完整更新记录](https://github.com/yagami-hue/MisaTV/releases/tag/v1.7.1) · [与 1.7.0 对比](https://github.com/yagami-hue/MisaTV/compare/v1.7.0...v1.7.1)
+
+### 常用功能
+
+| 想做什么 | 操作说明 |
 | :-- | :-- |
+| 调整长按快进 | 在设置或播放器的「更多 → 播放设置」中选择 1.25× 至 3×，也可关闭。默认 1.5×，松手恢复原速 |
 | 家人分开追剧 | 切换本地成员或儿童档案，各自保存历史和收藏。用分组、追剧日历、更新提醒和逐集标记管理进度，还能查看年度报告 |
 | 找回一个镜头 | 添加视频书签、按剧记住倍速、调整字幕时间或保存当前画面。支持的内核可显示时间轴预览、选择内嵌字幕或开启音量标准化 |
 | 提前缓存下一集 | Windows 内置播放器开启自动连播和预取后，播放到 70% 时在内存中预存下一集的单码率 HLS 清单和首片，或支持分段读取的视频直链、同一网盘代理已给出的下一集开头。每集最多预存 4 MB 媒体，无需开启边播边缓存。无痕播放不预取 |
 | 管理自己的片库 | 增量扫描目录，识别电影和季集，读取 NFO、海报与字幕。Jellyfin 可按条目同步播放进度，服务端提供章节和 Trickplay 时可用来定位片段 |
 | 少用遥控器打字 | 用手机搜索、选片和遥控，也能发送直播源、EPG 节目单和字幕。电视确认后生效，可随时结束会话 |
 | 少找一次源 | 跨订阅收藏站点，直播按频道记住上次线路。支持直接导入苹果 CMS JSON 接口、选择性同步 WebDAV 订阅链接 |
-
-[查看 1.7.0 完整更新记录](https://github.com/yagami-hue/MisaTV/releases/tag/v1.7.0) · [与 1.6.0 对比](https://github.com/yagami-hue/MisaTV/compare/v1.6.0...v1.7.0)
 
 ## 界面预览
 
@@ -147,9 +156,11 @@ MisaTV 不内置影视源、直播源或解析接口。首次启动阅读使用�
 <details>
 <summary>电视版和全功能版该怎么选？</summary>
 
-只用遥控器看电视，优先选电视版。需要一起看、普通界面或依赖 Node.js 的猫源时，选全功能版。**1.7.0 的两个 APK 都需要 ARM64 系统**。部分电视的芯片是 64 位，安装的安卓系统却是 32 位，这类设备也需要 32 位包。
+只用遥控器看电视，优先选电视版。需要一起看、普通界面或依赖 Node.js 的猫源时，选全功能版。全功能版需要 ARM64 系统。
 
-下一版计划为 Android 7.0 及以上的 32 位 ARM 电视增加 `TV32-armeabi-v7a.apk` 兼容包。普通直播和点播保留，依赖 ARM64 原生库的 TVBus 线路不可用。Web 仅用于界面预览，暂无 Linux 或 Intel Mac 官方包。
+电视版按安卓系统架构选择。部分电视虽然使用 64 位芯片，却运行 32 位系统，请安装 [TV32 兼容版][tv32]。该版本支持普通直播和点播，依赖 ARM64 原生库的 TVBus 线路不可用。
+
+Web 仅用于界面预览，暂无 Linux 或 Intel Mac 官方包。
 
 </details>
 

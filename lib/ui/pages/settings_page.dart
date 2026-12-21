@@ -2223,7 +2223,7 @@ class SettingsPageState extends State<SettingsPage> {
                                   ),
                                 ),
                                 Text(
-                                  'v$kAppVersion · Flutter 轻量重构',
+                                  'v$kAppVersion · 多平台影音播放器',
                                   style: theme.textTheme.labelSmall?.copyWith(
                                     color: theme.colorScheme.onSurface
                                         .withValues(alpha: 0.70),
@@ -2235,13 +2235,20 @@ class SettingsPageState extends State<SettingsPage> {
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          '基于 TVBox / CatVod 生态的本地优先客户端。不提供、不分发任何影视内容，所有源由用户自行配置。'
-                          '请遵守所在地法律法规，仅用于个人学习与研究。',
+                          '在首页继续上次的播放，或从搜索、追片和私人片库找片。'
+                          'MisaTV 支持 TVBox 和 CatVod 生态，不提供或分发影视内容。'
+                          '请自行配置有权使用的来源，仅用于个人学习与研究。',
                           style: theme.textTheme.bodySmall?.copyWith(
                             height: 1.6,
                           ),
                         ),
                         const SizedBox(height: 8),
+                        _ActionRow(
+                          icon: Icons.article_outlined,
+                          title: '本版更新',
+                          subtitle: '新版首页与详情页、清晰度切换、复制播放直链和网盘选集',
+                          onTap: () => launchUrl(Uri.parse(kVersionNotesUrl)),
+                        ),
                         SwitchListTile.adaptive(
                           contentPadding: EdgeInsets.zero,
                           title: const Text('启动时自动检查更新'),

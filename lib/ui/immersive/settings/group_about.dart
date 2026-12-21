@@ -24,6 +24,14 @@ TvGroup aboutGroup(AppState app) => TvGroup(
       hint: 'MisaTV · 基于 TVBox / CatVod 生态的本地优先客户端',
       value: () => 'v$kAppVersion',
     ),
+    TvActionItem(
+      icon: Icons.article_outlined,
+      title: '本版更新',
+      hint: '新版首页与详情页，手机遥控按返回可回到当前分区',
+      run: (context) async {
+        await launchUrl(Uri.parse(kVersionNotesUrl));
+      },
+    ),
     TvSwitchItem(
       icon: Icons.notifications_active_outlined,
       title: '启动时自动检查更新',
