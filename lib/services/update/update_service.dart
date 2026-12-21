@@ -7,6 +7,7 @@ import '../../core/app_version.dart';
 import '../../core/logging/app_log.dart';
 import '../../core/net/app_http.dart';
 import '../../core/net/github_proxy.dart';
+import 'android_abi_stub.dart' if (dart.library.ffi) 'android_abi_io.dart';
 
 /// 一次 GitHub release 的解析结果。
 class AppRelease {
@@ -159,6 +160,7 @@ class UpdateService {
     Map<String, Object?> json, {
     TargetPlatform? platform,
     bool? isTv,
+    bool? androidArm32,
   }) {
     final tag = (json['tag_name'] ?? json['name'] ?? '').toString();
     final assets = json['assets'];
@@ -170,6 +172,7 @@ class UpdateService {
             ],
             platform: platform,
             isTv: isTv,
+            androidArm32: androidArm32,
           )
         : null;
     return AppRelease(
@@ -193,6 +196,7 @@ class UpdateService {
     List<Map<String, Object?>> assets, {
     TargetPlatform? platform,
     bool? isTv,
+    bool? androidArm32,
   }) {
     final usable = [
       for (final item in assets)
@@ -209,7 +213,11 @@ class UpdateService {
     final target = platform ?? defaultTargetPlatform;
     switch (target) {
       case TargetPlatform.android:
-        return _pickAndroidAsset(usable, tv: isTv ?? kMisaTv);
+        return _pickAndroidAsset(
+          usable,
+          tv: isTv ?? kMisaTv,
+          arm32: androidArm32 ?? isAndroidArm32,
+        );
       case TargetPlatform.windows:
         return _pickWindowsAsset(usable);
       case TargetPlatform.macOS:
@@ -313,15 +321,31 @@ class UpdateService {
   _pickAndroidAsset(
     List<({String name, String url, int size, String digest})> assets, {
     required bool tv,
+    required bool arm32,
   }) {
+    // 旧版只认独立的 TV 标记，新包用 TV32，让已有 ARM64 安装优先找到原 TV 包。
+    bool isTvAsset(String name) => _hasPlatformToken(name, ['tv', 'tv32']);
+    bool compatible(String name) {
+      if (_hasPlatformToken(name, ['x86', 'x64', 'x86_64'])) return false;
+      final v7 = _hasPlatformToken(name, [
+        'tv32',
+        'armeabi-v7a',
+        'armv7',
+        'armv7a',
+        'arm32',
+      ]);
+      if (!arm32) return !v7;
+      // 未标 ABI 的历史包也可能仅支持 64 位，不能推送给 32 位设备。
+      return v7 && !_hasPlatformToken(name, ['arm64', 'aarch64']);
+    }
+
     final apks = [
       for (final asset in assets)
-        if (asset.name.toLowerCase().endsWith('.apk')) asset,
+        if (asset.name.toLowerCase().endsWith('.apk') && compatible(asset.name))
+          asset,
     ];
     if (apks.isEmpty) return null;
 
-    bool isTvAsset(String name) =>
-        RegExp(r'(^|[-_.])tv([-_.]|$)', caseSensitive: false).hasMatch(name);
     bool isExplicitFullAsset(String name) {
       final lower = name.toLowerCase();
       return lower.contains('android') ||
@@ -335,6 +359,7 @@ class UpdateService {
       for (final asset in apks) {
         if (isTvAsset(asset.name)) return asset;
       }
+      if (arm32) return null;
       // 未标注版本的通用 APK 可用；明确标注为全功能版的 APK 包名不同，不能给 TV 版升级。
       for (final asset in apks) {
         if (!isExplicitFullAsset(asset.name)) return asset;

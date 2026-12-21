@@ -31,12 +31,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test TV release selection and ABI checks
+        run: python3 -m unittest discover -s test -p test_tv_apk.py
+      - id: targets
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          EXISTING: ${{ github.event_name == 'release' && toJSON(github.event.release.assets.*.name) || '[]' }}
+        run: python3 tool/tv_apk.py plan >> "$GITHUB_OUTPUT"
+
   build-tv:
-    # Skip a duplicate build when the draft was published with this asset.
-    if: github.event_name != 'release' || !contains(github.event.release.assets.*.name, 'MisaTV-1.7.0-TV-arm64.apk')
-    name: Build MisaTV TV APK
+    needs: plan
+    if: needs.plan.outputs.targets != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.targets) }}
+    name: Build MisaTV TV APK (${{ matrix.abi }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      APK_NAME: ${{ matrix.filename }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,11 +68,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Python 3.12
-        # TV 版保留 Python 蜘蛛，Chaquopy 的 buildPython 要求 3.12。
+      - name: Set up Python ${{ matrix.python }}
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -147,7 +168,7 @@ jobs:
             if flutter build apk --release \
                  --flavor tv \
                  --target lib/main_tv.dart \
-                 --target-platform android-arm64 \
+                 --target-platform "${{ matrix.platform }}" \
                  --dart-define=MISA_TV=true; then
               echo "构建成功（第 $attempt 次）"
               exit 0
@@ -187,6 +208,11 @@ jobs:
           fi
           echo "签名校验通过"
 
+      - name: Verify TV native libraries
+        run: |
+          python3 tool/tv_apk.py verify "${{ matrix.abi }}" \
+            build/app/outputs/flutter-apk/app-tv-release.apk
+
       - name: Report APK size
         run: |
           apk=build/app/outputs/flutter-apk/app-tv-release.apk
@@ -210,13 +236,13 @@ jobs:
       - name: Rename APK
         run: |
           cp build/app/outputs/flutter-apk/app-tv-release.apk \
-             build/app/outputs/flutter-apk/MisaTV-1.7.0-TV-arm64.apk
+             "build/app/outputs/flutter-apk/$APK_NAME"
 
       - name: Upload TV APK
         uses: actions/upload-artifact@v4
         with:
-          name: misatv-android-tv
-          path: build/app/outputs/flutter-apk/MisaTV-1.7.0-TV-arm64.apk
+          name: ${{ matrix.artifact }}
+          path: build/app/outputs/flutter-apk/${{ matrix.filename }}
           if-no-files-found: error
           retention-days: 30
 
@@ -228,5 +254,5 @@ jobs:
           TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
           gh release upload "$TAG" \
-            build/app/outputs/flutter-apk/MisaTV-1.7.0-TV-arm64.apk \
+            "build/app/outputs/flutter-apk/$APK_NAME" \
             --repo "${{ github.repository }}" --clobber

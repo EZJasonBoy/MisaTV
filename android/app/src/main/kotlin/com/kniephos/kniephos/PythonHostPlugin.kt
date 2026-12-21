@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
  *
  * 桌面端是「按需下载 CPython embed 包 → 外部 python.exe 进程执行 runner.py」；
  * Android 10+ 的应用被禁止 exec 应用数据目录里的文件（targetSdk ≥ 29），
- * 无法照搬。这里改用 Chaquopy 把 CPython 3.12 随 APK 内置，并在应用进程内
+ * 无法照搬。这里改用 Chaquopy 把 CPython 随 APK 内置，并在应用进程内
  * 通过 JNI 调用同一份 `runner.py` 的 inproc 入口：
  *
  *   call       {runnerDir, script, className, method, ext, argsJson} -> 信封 JSON

@@ -141,7 +141,9 @@ MisaTV 不内置影视源、直播源或解析接口。首次启动阅读使用�
 <details>
 <summary>电视版和全功能版该怎么选？</summary>
 
-只用遥控器看电视，优先选电视版。需要一起看、普通界面或依赖 Node.js 的猫源时，选全功能版。两者都需要 arm64 系统。Web 仅用于界面预览，暂无 Linux 或 Intel Mac 官方包。
+只用遥控器看电视，优先选电视版。需要一起看、普通界面或依赖 Node.js 的猫源时，选全功能版。**1.7.0 的两个 APK 都需要 ARM64 系统**。部分电视的芯片是 64 位，安装的安卓系统却是 32 位，这类设备也需要 32 位包。
+
+下一版计划为 Android 7.0 及以上的 32 位 ARM 电视增加 `TV32-armeabi-v7a.apk` 兼容包。普通直播和点播保留，依赖 ARM64 原生库的 TVBus 线路不可用。Web 仅用于界面预览，暂无 Linux 或 Intel Mac 官方包。
 
 </details>
 
@@ -255,6 +257,10 @@ flutter build apk --release --flavor full --target-platform android-arm64
 ```bash
 flutter build apk --release --flavor tv --target lib/main_tv.dart \
   --target-platform android-arm64 --dart-define=MISA_TV=true
+
+# 32 位电视兼容版需要 Python 3.11，单独构建
+flutter build apk --release --flavor tv --target lib/main_tv.dart \
+  --target-platform android-arm --dart-define=MISA_TV=true
 ```
 
 正式 TV 包还会裁剪字体和桌面资源，完整流程见 [TV CI](.github/workflows/build-android-tv.yml)。请在专门的构建工作副本执行裁剪脚本，因为它们会修改资源配置。APK 正式签名使用固定 keystore，签名配置见 [Android CI](.github/workflows/build-android.yml)，不要提交私钥或密码。

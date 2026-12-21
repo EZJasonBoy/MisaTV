@@ -1,8 +1,29 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/core/utils/text_utils.dart';
 import 'package:kniephos/models/site_config.dart';
+import 'package:kniephos/models/vod.dart';
+import 'package:kniephos/services/live/tvbus.dart';
 
 void main() {
+  test(
+    '非 ARM64 安卓环境在取引擎之前提示切换线路',
+    () async {
+      final service = TvBusService.instance;
+      await expectLater(
+        service.resolve(url: 'tvbus://test', core: const TvBusCore()),
+        throwsA(
+          isA<SourceException>().having(
+            (e) => e.message,
+            'message',
+            contains('ARM64'),
+          ),
+        ),
+      );
+    },
+    testOn: 'vm',
+    skip: TvBusService.instance.supported,
+  );
+
   group('TVBus core 解析', () {
     test('LiveBean 保留 core 的引擎与选项', () {
       final bean = LiveBean.fromJson(const {

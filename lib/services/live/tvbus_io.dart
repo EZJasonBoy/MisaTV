@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -29,7 +29,7 @@ class TvBusService {
   String _currentResp = '';
   Future<void> _tail = Future.value();
 
-  bool get supported => !kIsWeb && Platform.isAndroid;
+  bool get supported => Abi.current() == Abi.androidArm64;
 
   /// 串行化：同一时间只允许一次引擎启动（切换线路时避免并发 System.load）。
   Future<T> _serialized<T>(Future<T> Function() action) {
@@ -51,7 +51,7 @@ class TvBusService {
     String? baseUrl,
   }) => _serialized(() async {
     if (!supported) {
-      throw SourceException('TVBus 仅支持 Android');
+      throw SourceException('当前 TVBus 引擎仅支持 ARM64 安卓设备，请选择其他直播线路');
     }
     if (!core.hasEngine) {
       throw SourceException('该直播源没有配置 TVBus 引擎（core.so）');
