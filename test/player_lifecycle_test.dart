@@ -377,7 +377,7 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
-  testWidgets('Windows 真实播放页鼠标离开快速淡出，反复唤出仍保留语义节点', (tester) async {
+  testWidgets('Windows 控制栏淡出和长时间播放、暂停后单击均保留语义节点', (tester) async {
     final http = AppHttp();
     final source = _LifecycleSource(
       http,
@@ -421,6 +421,31 @@ void main() {
         isTrue,
       );
       expect(tester.getSemantics(pin).id, id);
+    }
+    // #70：用测试时钟跨过反馈中的六分钟。鼠标保持静止，避免 hover
+    // 唤出控制栏掩盖单击行为。间隔超过双击判定窗口及淡入淡出时间。
+    final chrome = find.byType(PlayerChromeVisibility);
+    bool visible() => tester.widget<PlayerChromeVisibility>(chrome).visible;
+    const point = Offset(300, 150);
+    await pointer.moveTo(point);
+    for (final paused in [false, true]) {
+      if (paused) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await _pump(tester);
+      }
+      await tester.pump(const Duration(minutes: 6));
+      await tester.pump(const Duration(milliseconds: 250));
+      for (var i = 0; i < 4; i++) {
+        final wasVisible = visible();
+        await pointer.down(point);
+        await pointer.up();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(visible(), !wasVisible);
+        if (visible()) expect(tester.getSemantics(pin).id, id);
+        expect(platform.playing.contains(0), !paused);
+        expect(platform.disposeCalls, isEmpty);
+      }
     }
     await pointer.removePointer();
     _expectNoPageException(tester);

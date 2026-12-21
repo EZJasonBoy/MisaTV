@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 class _Binding extends AutomatedTestWidgetsFlutterBinding {
   final children = <int, List<int>>{};
   final orphans = <int>{};
+  final missingChildren = <int>{};
   int updates = 0;
 
   @override
@@ -43,12 +44,18 @@ class _Batch implements ui.SemanticsUpdateBuilder {
     final seen = <int>{};
     void visit(int id) {
       if (!seen.add(id)) return;
-      for (final child in tree[id] ?? const <int>[]) {
+      final children = tree[id];
+      if (children == null) {
+        // 父节点仍引用已被移除的子节点时，Windows 命中测试会找不到它。
+        binding.missingChildren.add(id);
+        return;
+      }
+      for (final child in children) {
         visit(child);
       }
     }
 
-    visit(0);
+    if (tree.isNotEmpty) visit(0);
     binding.orphans.addAll(dirty.difference(seen));
     tree.removeWhere((id, _) => !seen.contains(id));
     binding.updates += dirty.length;
@@ -101,5 +108,6 @@ void main() {
     expect(find.text('详情'), findsOneWidget);
     expect(binding.updates, greaterThan(before));
     expect(binding.orphans, isEmpty);
+    expect(binding.missingChildren, isEmpty);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }
