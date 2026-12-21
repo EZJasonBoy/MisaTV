@@ -152,6 +152,10 @@ jobs:
         shell: pwsh
         run: ./tool/prepare_windows_runtimes.ps1
 
+      - name: JVM 随包校验回归
+        shell: pwsh
+        run: ./test/windows_jvm_shims_test.ps1
+
       - name: 构建 Windows Release
         run: flutter build windows --release
 
@@ -206,6 +210,7 @@ jobs:
           if ($rtOk.Count -eq 0) { throw '发布包缺少随包运行时 runtime/jre/bin/java.exe' }
           if ($pyOk.Count -eq 0) { throw '发布包缺少随包 Python 依赖 requests' }
           if ($nodeOk.Count -eq 0) { throw '发布包缺少猫源 Node.js 运行时' }
+          ./tool/verify_windows_jvm_shims.ps1 -Zip $zip
           Write-Host "随包运行时条目=$rtCount"
           Write-Host "文件数=$count 体积=$((Get-Item $zip).Length) 字节"
 

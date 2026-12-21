@@ -71,13 +71,20 @@ function Expand-Zip([string]$Zip, [string]$Dest) {
 }
 
 # ---------------------------------------------------------------- JRE (jlink)
+# A full JDK is required on every packaging run, even when the JRE is cached.
+$JdkStage = Join-Path $CacheDir "jdk"
+$Javac = Get-ChildItem -Path $JdkStage -Filter "javac.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $Javac) {
+    $JdkZip = Get-Cached $JdkUrl "jdk17.zip"
+    Expand-Zip $JdkZip $JdkStage
+    $Javac = Get-ChildItem -Path $JdkStage -Filter "javac.exe" -Recurse | Select-Object -First 1
+}
+if (-not $Javac) { throw "javac.exe not found in JDK" }
+$JdkHome = Split-Path $Javac.DirectoryName -Parent
 $JreDir = Join-Path $Runtime "jre"
 if ($Force -or -not (Test-Path (Join-Path $JreDir "bin/java.exe"))) {
-    $JdkZip = Get-Cached $JdkUrl "jdk17.zip"
-    $JdkStage = Join-Path $CacheDir "jdk"
-    if (-not (Test-Path $JdkStage)) { Expand-Zip $JdkZip $JdkStage }
-    $JLink = (Get-ChildItem -Path $JdkStage -Filter "jlink.exe" -Recurse | Select-Object -First 1).FullName
-    if (-not $JLink) { throw "jlink.exe not found in JDK" }
+    $JLink = Join-Path $JdkHome "bin/jlink.exe"
+    if (-not (Test-Path -LiteralPath $JLink)) { throw "jlink.exe not found in JDK" }
 
     # 模块清单的取舍（每条都曾造成过「静默失效」，不是拍脑袋）：
     #   jdk.crypto.ec —— ECDHE 密钥交换。缺了 HTTPS 大面积握手失败，上游返回空，
@@ -247,6 +254,9 @@ if ($Force -or -not (Test-Path (Join-Path $NodeDir "node.exe"))) {
 & (Join-Path $NodeDir "node.exe") --version
 if ($LASTEXITCODE -ne 0) { throw "随包 Node.js 冒烟失败" }
 
+# 从当前源码重建，不复用缓存中的旧 JAR。必须在 Flutter 构建前完成，
+# 这样内置 assets 和 exe 旁的 runtime/shims 都使用同一份字节。
+& (Join-Path $PSScriptRoot "build_windows_jvm_shims.ps1") -Root $Root -JdkHome $JdkHome
 # 桌面取流从 exe 旁的 runtime/shims 加载宿主，覆盖运行时缓存中的旧 JAR。
 $ShimDir = Join-Path $Runtime "shims"
 New-Item -ItemType Directory -Force -Path $ShimDir | Out-Null

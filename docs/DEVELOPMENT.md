@@ -643,7 +643,9 @@ Windows 发布包的 JRE / dex2jar / Maven 宿主库 / Python 依赖 / Node / un
 
 ### Windows 蜘蛛兼容层发布
 
-修改 `assets/jvm/src/` 后，用 Java 17 重新生成 `assets/jvm/` 下的四个兼容层 JAR。
+Windows 打包前运行 `tool/prepare_windows_runtimes.ps1`，脚本会调用
+`tool/build_windows_jvm_shims.ps1`，每次从当前 `assets/jvm/src/` 用 Java 17
+重新生成 `assets/jvm/` 下的四个兼容层 JAR（即使运行时已经缓存）。
 
 | JAR | 要更新的类 |
 |---|---|
@@ -655,8 +657,10 @@ Windows 发布包的 JRE / dex2jar / Maven 宿主库 / Python 依赖 / Node / un
 布局兼容签名已在 Android stub 源码中提供，编译时一并生成。打包时保留
 `stubs.jar` 原有的 `SharedPreferences` 类和内部类。
 
-重编后运行 `tool/prepare_windows_runtimes.ps1`，脚本会把四个 JAR 从 `assets/jvm/`
-同步到 `runtime/shims/`。发布包须把这一份 `runtime/` 复制到 `MisaTV.exe` 旁。
+脚本随后把四个 JAR 从 `assets/jvm/` 同步到 `runtime/shims/`，再执行 Flutter 构建。
+发布包须把这一份 `runtime/` 复制到 `MisaTV.exe` 旁。CI 在 ZIP 上传之前调用
+`tool/verify_windows_jvm_shims.ps1 -Zip <发布包.zip>`，核对 ZIP 中 `runtime/shims/`
+和 `data/flutter_assets/assets/jvm/` 两处的四个 JAR 与新生成的资产的 SHA-256。
 验证旧安装时，也要检查 exe 旁实际加载的 `runtime/shims/` 与新 JAR 内容一致。
 
 Windows JAR 线路匹配夸克、夸父或 UC「优汐智」，且当前窗口已注册扫码入口时，
