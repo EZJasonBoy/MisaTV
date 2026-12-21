@@ -1,5 +1,7 @@
 gradle-wrapper.jar
 /.gradle
+/build
+/app/build
 /captures/
 /gradlew
 /gradlew.bat
@@ -9,6 +11,9 @@ GeneratedPluginRegistrant.java
 
 # Build-time Node.js runtime for the full Android flavor (large prebuilt .so files).
 /app/src/full/jniLibs/
+
+# Build-time curl runtime for JS spiders, shared by full + tv main source set (ADR 003).
+/app/src/main/jniLibs/
 
 # Remember to never publicly share your keystore.
 # See https://flutter.dev/to/reference-keystore

@@ -45,6 +45,17 @@ class NodeHostPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        // ADR 003 §8.2：JS 蜘蛛的内置 curl 复用同一 channel，仅查询系统解压
+        // jniLibs 的目录（libcurl.so 与 Node 的 .so 一样由包管理器释放到此处）。
+        if (call.method == "nativeLibraryDir") {
+            val context = appContext
+            if (context == null) {
+                result.error("NATIVE_DIR_UNAVAILABLE", "Android 宿主尚未初始化", null)
+                return
+            }
+            result.success(context.applicationInfo.nativeLibraryDir)
+            return
+        }
         if (call.method != "nodeRuntime") {
             result.notImplemented()
             return

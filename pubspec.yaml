@@ -80,3 +80,5 @@ flutter:
     - assets/jvm/
     - assets/jvm/shell-real/
     - assets/aria2/
+    # ADR 003：安卓 JS 蜘蛛的 cacert.pem / 许可证 / manifest（构建期生成，目录常驻）。
+    - assets/curl_runtime/

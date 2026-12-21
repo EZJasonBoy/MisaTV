@@ -3,15 +3,18 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+// GBK/GB2312/GB18030 用 charset 的常量映射字节解码器（与字幕解码同一已验证方案）；
+// 不使用 gbk_codec：其顶层 gbk 是合并码模型，gbk_bytes 又在首次使用时惰性构造大表。
+import 'package:charset/charset.dart' show gbk;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_js/flutter_js.dart';
-import 'package:gbk_codec/gbk_codec.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/utils/file_url.dart';
 import 'esm_transform.dart';
 import 'js_bootstrap.dart';
+import 'js_curl_http.dart';
 
 /// 后台 JS 蜘蛛执行器：一个独立 isolate，内部为每个站点维护一个 QuickJS 运行时。
 ///
@@ -24,6 +27,12 @@ void jsSpiderWorkerMain(Map<String, dynamic> args) {
       (k, v) => MapEntry(k.toString(), v.toString()),
     ),
     storagePath: (args['storage'] as String?) ?? '',
+    // ADR 003 §9.2：阶段 2 由主 isolate 解析后注入；缺省 null 时行为同现状。
+    curlExe: args['curlExe'] as String?,
+    caBundle: args['caBundle'] as String?,
+    tempDirPath: args['tempDir'] as String?,
+    // ADR 003 §9.2：worker→host 结构化 curl 日志端口，缺省 null（测试/旧宿主）。
+    logPort: args['logPort'] as SendPort?,
   );
   final receive = ReceivePort();
   ready.send(receive.sendPort);
@@ -52,17 +61,39 @@ class _SiteRuntime {
 }
 
 class _JsWorker {
-  _JsWorker({required this.libs, required this.storagePath});
+  _JsWorker({
+    required this.libs,
+    required this.storagePath,
+    String? curlExe,
+    String? caBundle,
+    String? tempDirPath,
+    this.logPort,
+    JsProcessRunner? processRunner,
+    String? operatingSystem,
+    Map<String, String>? environment,
+  }) : _curlHttp = JsCurlHttp(
+         curlExe: curlExe,
+         caBundle: caBundle,
+         tempDirPath: tempDirPath,
+         runner: processRunner,
+         operatingSystem: operatingSystem,
+         environment: environment,
+       );
 
   final Map<String, String> libs;
   final String storagePath;
+
+  /// worker→主 isolate 的结构化 curl 诊断端口（ADR 003 §9.2）；null 时仅 debugPrint。
+  final SendPort? logPort;
   final Map<String, _SiteRuntime> _runtimes = {};
   final Map<String, String> _moduleCache = {};
   final Map<String, String> _localStore = {};
   final Map<String, SendPort> _replyPorts = {};
   bool _localLoaded = false;
-  int _tempSeq = 0;
-  Directory? _tempDir;
+
+  /// 同步 HTTP 运行器（ADR 003 阶段 1）。生产为真实 curl 子进程，
+  /// 测试可经构造参数注入假 [JsProcessRunner] / 平台 / 临时目录。
+  final JsCurlHttp _curlHttp;
 
   Future<void> _tail = Future.value();
 
@@ -340,6 +371,8 @@ class _JsWorker {
       body: body,
       timeoutMs: timeoutMs,
       redirect: redirect != 0,
+      // 普通业务网络通道：保留证书失败后 -k 兼容重试一次（ADR 003 §16.10）。
+      allowInsecureFallback: true,
     );
     final content = _decodeContent(res.bodyBytes, charset, res.headers, buffer);
     return jsonEncode({
@@ -364,6 +397,9 @@ class _JsWorker {
         : _charsetFromContentType(headers['content-type'] ?? '');
     if (cs == 'gbk' || cs == 'gb2312' || cs == 'gb18030') {
       try {
+        // charset 的 gbk 是字节版解码器，直接消费 curl 落盘的原始双字节
+        // （0xD6,0xD0 → “中”）；方案与 subtitle_text.dart 的字幕 GBK 解码一致
+        // （ADR 003 §15-3 / TC-CURL-20）。
         return gbk.decode(bytes);
       } catch (_) {
         // 落到 UTF-8
@@ -393,6 +429,16 @@ class _JsWorker {
 
     final resolved = _resolveModule(spec, baseUrl);
     if (resolved == null) return jsonEncode({'ok': false});
+    // ADR 003 §16.11：模块代码通道强制拒绝明文 HTTP 远程代码且不设应急开关
+    // （明文链路上的 JS 会被 QuickJS 执行，存在 MITM 注入风险）。闸门放在
+    // 读/写 _moduleCache、_curl 与转换之前；内置 libs/assets 与本地 file://
+    // 命中时 resolved.url 为 null（source 非空），不会被误拦。显式 http 与
+    // 相对说明符经 baseUrl 继承 http 都在此统一覆盖。
+    final moduleUrl = resolved.url;
+    if (moduleUrl != null && _isPlainHttpModuleUrl(moduleUrl)) {
+      _emitModuleHttpBlocked(moduleUrl);
+      return jsonEncode({'ok': false});
+    }
     final cacheKey = resolved.key;
     final cached = _moduleCache[cacheKey];
     if (cached != null) {
@@ -409,6 +455,11 @@ class _JsWorker {
         body: '',
         timeoutMs: 20000,
         redirect: true,
+        // 模块代码下载通道：TLS 证书失败禁止 -k 降级重试，fail-closed，
+        // 防止 MITM 注入会被 QuickJS 执行的代码（ADR 003 §16.10）。
+        allowInsecureFallback: false,
+        // ADR 003 §16.12：初始与重定向都只允许 https，封堵 30x 降级到明文。
+        httpsOnlyRedirects: true,
       );
       source = utf8.decode(res.bodyBytes, allowMalformed: true);
       final trimmed = source.replaceFirst('\uFEFF', '').trim();
@@ -544,171 +595,189 @@ class _JsWorker {
     required String body,
     required int timeoutMs,
     required bool redirect,
+    // ADR 003 §16.10：模块代码下载传 false（TLS 失败 fail-closed）；
+    // 普通业务网络默认 true，保留证书失败后 -k 兼容重试一次。
+    bool allowInsecureFallback = true,
+    // ADR 003 §16.12：模块代码下载传 true（--proto/--proto-redir 仅 https）；
+    // 普通业务网络默认 false，保持 http/https 与重定向历史行为。
+    bool httpsOnlyRedirects = false,
   }) {
-    // Windows 的 curl.exe 不会自动编码中文路径/参数（`虎牙.js` 会 404 或直接卡住），
-    // 先交给 Dart 的 Uri 规范化；已存在的 %XX 转义不会被二次编码。
-    final requestUrl = Uri.tryParse(url)?.toString() ?? url;
-    final curl = Platform.isWindows ? 'curl.exe' : '/usr/bin/curl';
-    final temp = _ensureTempDir();
-    final seq = ++_tempSeq;
-    final headFile = File(p.join(temp.path, 'h$seq.txt'));
-    final bodyFile = File(p.join(temp.path, 'b$seq.bin'));
-    File? payloadFile;
-    final timeoutSec = (timeoutMs / 1000).ceil().clamp(3, 120);
-    final effectiveHeaders = <String, String>{
-      'User-Agent': 'okhttp/4.12.0',
-      'Accept': '*/*',
-      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-      ...headers,
-    };
-
-    List<String> buildArgs(bool insecure) {
-      final args = <String>[
-        '-sS',
-        '--connect-timeout',
-        '${timeoutSec.clamp(3, 20)}',
-        '--max-time',
-        '$timeoutSec',
-        '-D',
-        headFile.path,
-        '-o',
-        bodyFile.path,
-        '-w',
-        '\n%{http_code}',
-      ];
-      if (redirect) {
-        args.addAll(['-L', '--max-redirs', '8']);
-      }
-      if (insecure) args.add('-k');
-      final m = method.toLowerCase();
-      if (m == 'post') {
-        args.addAll(['-X', 'POST']);
-      } else if (m == 'head' || m == 'header') {
-        args.add('--head');
-      }
-      effectiveHeaders.forEach((k, v) {
-        args.addAll(['-H', '$k: $v']);
-      });
-      if (body.isNotEmpty && m != 'head' && m != 'header') {
-        final file = File(p.join(temp.path, 'd$seq.txt'));
-        file.writeAsStringSync(body);
-        payloadFile = file;
-        args.addAll(['--data-binary', '@${file.path}']);
-      }
-      args.addAll(['--url', requestUrl]);
-      return args;
-    }
-
-    ProcessResult? result;
-    try {
-      result = Process.runSync(
-        curl,
-        buildArgs(false),
-        stdoutEncoding: null,
-        stderrEncoding: null,
+    // ADR 003 阶段 1：路径解析 / 参数构造 / 进程执行 / 响应解析 / 失败分类
+    // 全部委托给可注入的 [JsCurlHttp]；此处仅保留原有日志口径与 [_CurlResult]
+    // 形状，`_handleNet` / `_handleModule` 的调用与 JSON 契约不变。
+    final res = _curlHttp(
+      url: url,
+      method: method,
+      headers: headers,
+      body: body,
+      timeoutMs: timeoutMs,
+      redirect: redirect,
+      allowInsecureFallback: allowInsecureFallback,
+      httpsOnlyRedirects: httpsOnlyRedirects,
+    );
+    // 日志/端口里的 URL 一律先脱敏（去 query/fragment/userinfo）。
+    final safeUrl = jsCurlSafeUrl(url);
+    if (res.transportFailed) {
+      // 与历史失败行保持同一前缀（exit/status/url/stderr），并补充结构化原因、
+      // 执行器来源与 -k 降级标记，便于阶段 2 在真机日志定位。
+      final message =
+          'JS curl 失败 exit=${res.exitCode} status=${res.status} '
+          'kind=${res.failureKind ?? "-"} source=${res.executableSource ?? "-"} '
+          'insecure=${res.insecureFallbackUsed} '
+          'blocked=${res.insecureFallbackBlocked} url=$safeUrl '
+          'stderr=${res.stderrTail ?? ""}';
+      debugPrint(message);
+      _emitCurlLog(
+        level: 'w',
+        event: 'failure',
+        res: res,
+        safeUrl: safeUrl,
+        message: message,
       );
-      final stderrText = result.stderr is List<int>
-          ? utf8.decode(result.stderr as List<int>, allowMalformed: true)
-          : '${result.stderr}';
-      final sslFailed =
-          result.exitCode != 0 &&
-          (stderrText.contains('SSL') || stderrText.contains('certificate'));
-      if (sslFailed) {
-        result = Process.runSync(
-          curl,
-          buildArgs(true),
-          stdoutEncoding: null,
-          stderrEncoding: null,
+    } else {
+      // 证书错误后 -k 重试成功也必须可见，不允许静默降级（ADR 003 决策 4）。
+      if (res.insecureFallbackUsed) {
+        final message =
+            'JS curl 证书错误后以 -k 重试成功 status=${res.status} url=$safeUrl';
+        debugPrint(message);
+        _emitCurlLog(
+          level: 'i',
+          event: 'insecure_retry_ok',
+          res: res,
+          safeUrl: safeUrl,
+          message: message,
         );
       }
-    } catch (_) {
-      result = null;
-    }
-
-    var status = 0;
-    var exitCode = -1;
-    var stderrText = '';
-    if (result != null) {
-      exitCode = result.exitCode;
-      stderrText = result.stderr is List<int>
-          ? utf8.decode(result.stderr as List<int>, allowMalformed: true)
-          : '${result.stderr}';
-      final out = result.stdout is List<int>
-          ? utf8.decode(result.stdout as List<int>, allowMalformed: true)
-          : '${result.stdout}';
-      final idx = out.lastIndexOf('\n');
-      if (idx >= 0) status = int.tryParse(out.substring(idx + 1).trim()) ?? 0;
-    }
-    if (result == null || exitCode != 0 || status == 0) {
-      debugPrint(
-        'JS curl 失败 exit=$exitCode status=$status url=$requestUrl stderr=${stderrText.trim()}',
-      );
-    }
-
-    Uint8List bytes = Uint8List(0);
-    try {
-      if (bodyFile.existsSync()) bytes = bodyFile.readAsBytesSync();
-    } catch (_) {
-      bytes = Uint8List(0);
-    }
-    var headerText = '';
-    try {
-      if (headFile.existsSync()) {
-        headerText = utf8.decode(
-          headFile.readAsBytesSync(),
-          allowMalformed: true,
+      // HTTP 成功但 body 为空（模块源常见的 200 空白 / 拦截页前兆），留痕。
+      if (res.failureKind == JsCurlFailureKind.emptyBody) {
+        final message = 'JS curl 空 body status=${res.status} url=$safeUrl';
+        debugPrint(message);
+        _emitCurlLog(
+          level: 'w',
+          event: 'empty_body',
+          res: res,
+          safeUrl: safeUrl,
+          message: message,
         );
       }
-    } catch (_) {
-      headerText = '';
     }
-
-    try {
-      if (headFile.existsSync()) headFile.deleteSync();
-      if (bodyFile.existsSync()) bodyFile.deleteSync();
-      payloadFile?.deleteSync();
-    } catch (_) {
-      // 临时文件清理失败忽略
-    }
-
     return _CurlResult(
-      status: status,
-      headers: _parseHeaders(headerText),
-      bodyBytes: bytes,
+      status: res.status,
+      headers: res.headers,
+      bodyBytes: res.bodyBytes,
     );
   }
 
-  Map<String, String> _parseHeaders(String raw) {
-    final blocks = raw.split(RegExp(r'\r?\n\r?\n'));
-    String last = '';
-    for (final block in blocks) {
-      if (block.trim().isEmpty) continue;
-      if (block.toLowerCase().contains('http/')) last = block;
+  /// 把结构化 curl 诊断事件发给主 isolate（ADR 003 §9.2）。
+  ///
+  /// 消息键固定为 `op='jsCurlLog'` + level/event/kind/status/exitCode/source/
+  /// insecure/url/message；[message] 再经一次脱敏截断。端口失效不得影响请求主流程。
+  void _emitCurlLog({
+    required String level,
+    required String event,
+    required JsCurlResponse res,
+    required String safeUrl,
+    required String message,
+  }) {
+    final port = logPort;
+    if (port == null) return;
+    try {
+      port.send(<String, Object?>{
+        'op': 'jsCurlLog',
+        'level': level,
+        'event': event,
+        'kind': res.failureKind,
+        'status': res.status,
+        'exitCode': res.exitCode,
+        'source': res.executableSource,
+        'insecure': res.insecureFallbackUsed,
+        // ADR 003 §16.10：true 表示 TLS 失败被通道策略禁止 -k 降级（模块通道）。
+        'blocked': res.insecureFallbackBlocked,
+        'url': safeUrl,
+        'message': sanitizeJsCurlDiagnostic(message),
+      });
+    } catch (_) {
+      // ReceivePort 已关闭（worker 被回收）：忽略，诊断是旁路能力。
     }
-    final out = <String, String>{};
-    for (final line in last.split(RegExp(r'\r?\n'))) {
-      final idx = line.indexOf(':');
-      if (idx <= 0) continue;
-      final key = line.substring(0, idx).trim().toLowerCase();
-      final value = line.substring(idx + 1).trim();
-      if (key.isNotEmpty) out[key] = value;
-    }
-    return out;
   }
 
-  Directory _ensureTempDir() {
-    final cached = _tempDir;
-    if (cached != null && cached.existsSync()) return cached;
-    final dir = Directory(
-      p.join(
-        Directory.systemTemp.path,
-        'kniephos_js_${DateTime.now().microsecondsSinceEpoch}',
-      ),
-    );
-    dir.createSync(recursive: true);
-    _tempDir = dir;
-    return dir;
+  /// ADR 003 §16.12：模块初始 URL 是否为明文 HTTP 的 fail-closed 判定。
+  ///
+  /// 两道独立判断取或：①大小写不敏感的字符串硬前缀（`trim` 后），兜住大写
+  /// `HTTP://` 与 `Uri.tryParse` 返回 null 的畸形串（如 `http://[::1/a.js`），
+  /// 避免解析失败时漏判（fail-open）；②`Uri` 解析后的 scheme 精确等于 `http`，
+  /// 覆盖前导空白等字符串边界。内置库 / assets / file:// 命中时 `resolved.url`
+  /// 为 null，不会进入本判定。
+  bool _isPlainHttpModuleUrl(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.toLowerCase().startsWith('http://')) return true;
+    return Uri.tryParse(trimmed)?.scheme.toLowerCase() == 'http';
   }
+
+  /// ADR 003 §16.11：模块通道明文 HTTP 拦截诊断。复用同一个 [logPort] 与
+  /// `op='jsCurlLog'` 事件通道（不新增对外通道）；URL 必须经 [jsCurlSafeUrl]
+  /// 脱敏，去掉 userinfo（`user:secret@`）与 query/fragment（可能含 token）。
+  void _emitModuleHttpBlocked(String rawUrl) {
+    final safeUrl = jsCurlSafeUrl(rawUrl);
+    final host = Uri.tryParse(rawUrl)?.host ?? '';
+    final message = 'JS 模块通道拒绝明文 HTTP 代码下载 scheme=http url=$safeUrl';
+    debugPrint(message);
+    final port = logPort;
+    if (port == null) return;
+    try {
+      port.send(<String, Object?>{
+        'op': 'jsCurlLog',
+        'level': 'w',
+        'event': 'module_http_blocked',
+        'scheme': 'http',
+        'host': host,
+        'url': safeUrl,
+        'message': sanitizeJsCurlDiagnostic(message),
+      });
+    } catch (_) {
+      // ReceivePort 已关闭（worker 被回收）：忽略，诊断是旁路能力。
+    }
+  }
+}
+
+/// 测试专用入口：在当前 isolate 直接驱动 worker 的 `__net` / `__module`
+/// 同步通道，允许注入假 [JsProcessRunner] 与平台 / 临时目录。
+///
+/// 生产路径仍为 [jsSpiderWorkerMain] 经 `Isolate.spawn` 启动；Dart isolate
+/// spawn 参数只能传递可序列化对象，无法携带函数实例，因此复杂 runner 不经过
+/// spawn args，只在同 isolate 的单元测试里经此 harness 注入。
+@visibleForTesting
+class JsSpiderWorkerHarness {
+  JsSpiderWorkerHarness({
+    Map<String, String> libs = const <String, String>{},
+    String storagePath = '',
+    String? curlExe,
+    String? caBundle,
+    String? tempDirPath,
+    SendPort? logPort,
+    JsProcessRunner? processRunner,
+    String? operatingSystem,
+    Map<String, String>? environment,
+  }) : _worker = _JsWorker(
+         libs: libs,
+         storagePath: storagePath,
+         curlExe: curlExe,
+         caBundle: caBundle,
+         tempDirPath: tempDirPath,
+         logPort: logPort,
+         processRunner: processRunner,
+         operatingSystem: operatingSystem,
+         environment: environment,
+       );
+
+  final _JsWorker _worker;
+
+  /// 直接调用 `__net` 处理逻辑，返回与通道一致的 JSON 字符串。
+  String handleNet(Map<String, dynamic> payload) => _worker._handleNet(payload);
+
+  /// 直接调用 `__module` 处理逻辑，返回与通道一致的 JSON 字符串。
+  String handleModule(Map<String, dynamic> payload) =>
+      _worker._handleModule(payload);
 }
 
 class _ResolvedModule {

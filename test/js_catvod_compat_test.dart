@@ -1466,6 +1466,176 @@ export default {
     });
   }, skip: skipReason);
 
+  // ADR 003 §5.3 / §10.2 TC-ESM-01～05：export class 与 export default class
+  // 转换残留修复。纯字符串断言不依赖原生桥，始终执行；QuickJS 运行时断言在
+  // 缺 quickjs_c_bridge.dll 的环境按既有约定 skip。
+  group('ESM export class 转换修复（ADR 003 §5.3）', () {
+    test('TC-ESM-01 export class 具名导出：去 export + 尾置命名赋值，类体不破坏', () {
+      final cjs = transformToCjs(
+        'export class Spider {\n'
+            '  hi() { return 1; }\n'
+            '}\n',
+        'catvod.js',
+      );
+      expect(cjs, contains('class Spider {'));
+      expect(cjs, contains('module.exports["Spider"] = Spider;'));
+      expect(cjs, contains('hi() { return 1; }'));
+      // 行首不再残留 export class（字符串里的同名文本由 TC-ESM-05 另测）。
+      expect(cjs, isNot(contains(RegExp(r'(^|\n)\s*export\s+class'))));
+    });
+
+    test('TC-ESM-02 export class extends 保留继承关系（纯转换）', () {
+      final cjs = transformToCjs(
+        'export class Base { tag() { return "B"; } }\n'
+            'export class App extends Base {}\n',
+        'a.js',
+      );
+      expect(cjs, contains('class Base {'));
+      expect(cjs, contains('class App extends Base {}'));
+      expect(cjs, contains('module.exports["Base"] = Base;'));
+      expect(cjs, contains('module.exports["App"] = App;'));
+    });
+
+    test('TC-ESM-02 export class extends 可在 QuickJS 实例化', () {
+      final js = newRuntime(
+        modules: {
+          'https://example.com/lib/ext.js': transformToCjs(
+            'export class Base { tag() { return "B"; } }\n'
+                'export class App extends Base {}\n',
+            'ext.js',
+          ),
+        },
+      );
+      final r = js.evaluate(r'''
+(function () {
+  var mod = require("https://example.com/lib/ext.js");
+  return JSON.stringify({
+    app: new mod.App().tag(),
+    base: new mod.Base().tag(),
+    proto: Object.getPrototypeOf(mod.App) === mod.Base
+  });
+})()
+''');
+      expect(r.isError, isFalse, reason: r.stringResult);
+      final out = jsonDecode(r.stringResult) as Map<String, dynamic>;
+      expect(out['app'], 'B');
+      expect(out['base'], 'B');
+      expect(out['proto'], isTrue);
+    }, skip: skipReason);
+
+    test('TC-ESM-03 export default class Name：类声明保留并挂 default，类名外露', () {
+      final cjs = transformToCjs(
+        'export default class X {\n'
+            '  tag() { return "X"; }\n'
+            '}\n',
+        'x.js',
+      );
+      // 正确形态：保留具名类声明 + 尾置 default 赋值。
+      expect(cjs, contains('class X {'));
+      expect(cjs, contains('module.exports["default"] = X;'));
+      // 不再退化成不外露类名的类表达式，也不残留 export default class。
+      expect(cjs, isNot(contains('module.exports.default = class X')));
+      expect(cjs, isNot(contains(RegExp(r'export\s+default\s+class'))));
+    });
+
+    test('TC-ESM-03 export default class Name 经 default 可实例化', () {
+      final js = newRuntime(
+        modules: {
+          'https://example.com/lib/dn.js': transformToCjs(
+            'export default class X {\n'
+                '  tag() { return "X"; }\n'
+                '}\n',
+            'dn.js',
+          ),
+        },
+      );
+      final r = js.evaluate(r'''
+(function () {
+  var X = require("https://example.com/lib/dn.js").default;
+  return JSON.stringify({ tag: new X().tag(), isCtor: typeof X === "function" });
+})()
+''');
+      expect(r.isError, isFalse, reason: r.stringResult);
+      final out = jsonDecode(r.stringResult) as Map<String, dynamic>;
+      expect(out['tag'], 'X');
+      expect(out['isCtor'], isTrue);
+    }, skip: skipReason);
+
+    test('TC-ESM-03b 匿名 export default class 仍走类表达式（旧行为不回归）', () {
+      final cjs = transformToCjs('export default class {}\n', 'anon.js');
+      expect(cjs, contains('module.exports.default = class {}'));
+      expect(cjs, isNot(contains('export default')));
+    });
+
+    test('TC-ESM-04 线上 catvod.js 快照（class Spider + export const net）可装载', () {
+      // 与 tmp/qist-20261219/catvod.js 同文（2026-12-19 快照），这是本次缺陷的真实触发源。
+      const fixture = '''
+// 给不内置 catvod 模块、只按 URL 相对解析的壳用的垫片。
+export class Spider {}
+
+export const net = {
+    async req(url, options) {
+        const opts = Object.assign({async: true}, options || {});
+        if (typeof http === "function") {
+            return await http(url, opts);
+        }
+        throw new Error("net.req unavailable");
+    }
+};
+''';
+      final cjs = transformToCjs(fixture, 'catvod.js');
+      expect(cjs, contains('class Spider {}'));
+      expect(cjs, contains('module.exports["Spider"] = Spider;'));
+      expect(cjs, contains('module.exports["net"] = net;'));
+      expect(cjs, isNot(contains(RegExp(r'(^|\n)\s*export\s+class'))));
+      expect(cjs, isNot(contains(RegExp(r'(^|\n)\s*export\s+const'))));
+
+      final js = newRuntime(
+        modules: {'catvod': cjs, 'https://qist.example/lib/catvod.js': cjs},
+      );
+      final r = js.evaluate(r'''
+(function () {
+  var cv = require("https://qist.example/lib/catvod.js");
+  return JSON.stringify({
+    spiderIsCtor: typeof cv.Spider === "function",
+    spiderInstance: new cv.Spider() instanceof cv.Spider,
+    netReqIsFn: typeof cv.net.req === "function"
+  });
+})()
+''');
+      expect(r.isError, isFalse, reason: r.stringResult);
+      final out = jsonDecode(r.stringResult) as Map<String, dynamic>;
+      expect(out['spiderIsCtor'], isTrue);
+      expect(out['spiderInstance'], isTrue);
+      expect(out['netReqIsFn'], isTrue);
+    }, skip: skipReason);
+
+    test('TC-ESM-05 字符串/注释中的 export class 文本不被误改', () {
+      const src =
+          '// export class Commented {}\n'
+          'const a = "export class InDouble {}";\n'
+          "const b = 'export class InSingle {}';\n"
+          'const t = `export class InTemplate {}`;\n'
+          '/* export class Block {} */\n'
+          '/* multi\n'
+          'export class InnerBlock {}\n'
+          '*/\n'
+          'export class Real {}\n';
+      final cjs = transformToCjs(src, 'false-positive.js');
+      // 注释与字符串原文保留。
+      expect(cjs, contains('// export class Commented {}'));
+      expect(cjs, contains('const a = "export class InDouble {}";'));
+      expect(cjs, contains("const b = 'export class InSingle {}';"));
+      expect(cjs, contains('const t = `export class InTemplate {}`;'));
+      expect(cjs, contains('/* export class Block {} */'));
+      expect(cjs, contains('export class InnerBlock {}'));
+      // 只有真正的行首导出被转换。
+      expect(cjs, contains('class Real {}'));
+      expect(cjs, contains('module.exports["Real"] = Real;'));
+      expect(cjs, isNot(contains(RegExp(r'(^|\n)\s*export\s+class\s+Real'))));
+    });
+  });
+
   group('旧格式不回归', () {
     test('export default 对象仍然可用', () {
       final js = newRuntime();

@@ -179,18 +179,30 @@ android {
             // 回退 debug 的后果是：用户装过一个版本后，新版本因为用的是另一个
             // debug keystore（换机器 / 换 CI runner 就会变）而无法覆盖安装。
             // 与其发一个「装不上」的包，不如在构建阶段就报错。
+            //
+            // 唯一例外：显式设置 MISA_ALLOW_DEBUG_SIGNING=true（ADR 003 §16.15）。
+            // 这是给没有发布 keystore 的环境产出「验证用」包（AOT + R8 同形态但
+            // debug 签名），产物不可对外分发；发布流程永远不得开启该变量。
             signingConfig = signingConfigs.findByName("release")
-                ?: throw GradleException(
-                    "缺少 Android 正式签名配置，release 构建已中止。\n" +
-                        "原因是 debug keystore 每台机器不同，用它签的包无法覆盖安装" +
-                        "（用户会看到「签名冲突」）。\n" +
-                        "请配置以下 4 个环境变量后重试：\n" +
-                        "  ANDROID_KEYSTORE_PATH    keystore 文件路径（.jks）\n" +
-                        "  ANDROID_STORE_PASSWORD   keystore 密码\n" +
-                        "  ANDROID_KEY_ALIAS        密钥别名\n" +
-                        "  ANDROID_KEY_PASSWORD     密钥密码\n" +
-                        "本地调试可用 --debug 构建，那条路径不受影响。",
-                )
+                ?: if (System.getenv("MISA_ALLOW_DEBUG_SIGNING") == "true") {
+                    logger.warn(
+                        "警告：MISA_ALLOW_DEBUG_SIGNING=true，release 构建回退 debug 签名。" +
+                            "该产物仅限真机验证，不可发布或分发。",
+                    )
+                    signingConfigs.getByName("debug")
+                } else {
+                    throw GradleException(
+                        "缺少 Android 正式签名配置，release 构建已中止。\n" +
+                            "原因是 debug keystore 每台机器不同，用它签的包无法覆盖安装" +
+                            "（用户会看到「签名冲突」）。\n" +
+                            "请配置以下 4 个环境变量后重试：\n" +
+                            "  ANDROID_KEYSTORE_PATH    keystore 文件路径（.jks）\n" +
+                            "  ANDROID_STORE_PASSWORD   keystore 密码\n" +
+                            "  ANDROID_KEY_ALIAS        密钥别名\n" +
+                            "  ANDROID_KEY_PASSWORD     密钥密码\n" +
+                            "本地调试可用 --debug 构建，那条路径不受影响。",
+                    )
+                }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles("proguard-rules.pro")
