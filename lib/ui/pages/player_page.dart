@@ -32,6 +32,7 @@ import '../../services/download/download_file_ops.dart' show freeDiskBytes;
 import '../../services/player/trusted_local_media.dart';
 import '../../services/viewing_stats/viewing_stats.dart';
 import '../parse_play.dart';
+import 'player/android_video_release.dart';
 import 'player/chrome_auto_hide.dart';
 import 'player/player_key_map.dart';
 import 'player/chrome_visibility.dart';
@@ -792,8 +793,7 @@ class _PlayerPageState extends State<PlayerPage>
   bool _landscapeUiApplied = false;
   bool _exiting = false;
   // 旧页异步释放播放器时，不能覆盖新播放页的屏幕方向。
-  static int _androidDisplayOwner = 0;
-  int _androidDisplayId = 0;
+  final _androidDisplay = AndroidVideoDisplay();
   bool get _androidImmersive =>
       _isAndroid && (_landscapeUiApplied || _immersiveMode || kMisaTv);
   static const MethodChannel _androidDeviceChannel = MethodChannel(
@@ -1483,7 +1483,7 @@ class _PlayerPageState extends State<PlayerPage>
       return;
     }
     _opened = true;
-    if (_isAndroid) _androidDisplayId = ++_androidDisplayOwner;
+    if (_isAndroid) _androidDisplay.claim();
     _app = AppScope.of(context);
     if (!_assistSettingsBound) {
       _assistSettingsBound = true;
@@ -1745,7 +1745,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   void _onPlayerValue() {
     final controller = _controller;
-    if (controller == null || !mounted) return;
+    if (controller == null || !mounted || _exiting) return;
     final value = controller.value;
     _syncViewingTracker(value);
     if (!_firstStablePositionLogged &&
@@ -1930,7 +1930,9 @@ class _PlayerPageState extends State<PlayerPage>
     bool manualQualityChange = false,
   }) async {
     final app = _app;
-    if (!mounted || index < 0 || index >= _episodes.length) return false;
+    if (!mounted || _exiting || index < 0 || index >= _episodes.length) {
+      return false;
+    }
     // 媒体库的 initialPlay 只携带条目标识。每次起播（含切集）都要向
     // 对应服务器重新获取当前 MediaSourceId 和 PlaySessionId。
     final mediaServer = _detail.sourceKey.startsWith('media:');
@@ -3806,8 +3808,13 @@ class _PlayerPageState extends State<PlayerPage>
   }) async {
     _stopPerformanceLog();
     final old = _controller;
-    _controller = null;
     if (old == null) return;
+    // 硬筛选和自动换线可能直接等待释放。Android 必须立即触发旧视图卸载。
+    if (_isAndroid && mounted) {
+      setState(() => _controller = null);
+    } else {
+      _controller = null;
+    }
     old.removeListener(_onPlayerValue);
     final tracker = _viewingTracker;
     if (tracker != null) {
@@ -3821,6 +3828,10 @@ class _PlayerPageState extends State<PlayerPage>
     _deadControllerPending = false;
 
     Future<void> retire() async {
+      if (_isAndroid) {
+        await releaseAndroidVideo(old);
+        return;
+      }
       if (old.value.isInitialized) {
         try {
           await Future.wait<void>([old.pause(), old.setVolume(0)])
@@ -4923,10 +4934,7 @@ class _PlayerPageState extends State<PlayerPage>
     required bool portrait,
     bool manual = false,
   }) async {
-    if (!_isAndroid ||
-        !mounted ||
-        _exiting ||
-        _androidDisplayId != _androidDisplayOwner) {
+    if (!_isAndroid || !mounted || _exiting || !_androidDisplay.isCurrent) {
       return;
     }
     if (manual) {
@@ -4941,7 +4949,7 @@ class _PlayerPageState extends State<PlayerPage>
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     if (!mounted ||
         _exiting ||
-        _androidDisplayId != _androidDisplayOwner ||
+        !_androidDisplay.isCurrent ||
         _portraitFullscreen != portrait) {
       return;
     }
@@ -5487,52 +5495,6 @@ class _PlayerPageState extends State<PlayerPage>
     }
   }
 
-  Future<void> _releaseAndroidPlayer(VideoPlayerController? controller) async {
-    final owner = _androidDisplayId;
-    final keepLandscape = _immersiveMode || kMisaTv;
-    final restoreBars = _landscapeUiApplied || _fullscreen;
-    final pending = _controllerDisposePending;
-    try {
-      // 等当前帧卸载 SurfaceView，再释放内核。不要在释放请求发出的同时旋转窗口。
-      await WidgetsBinding.instance.endOfFrame.timeout(
-        const Duration(milliseconds: 400),
-        onTimeout: () {},
-      );
-      await Future.wait<void>([
-        if (controller != null) controller.dispose(),
-        ?pending,
-      ]).timeout(const Duration(seconds: 2));
-      AppLog.i('player', 'Android 播放控制器释放完成');
-    } catch (error, stack) {
-      AppLog.w('player', 'Android 播放控制器释放未正常完成', error, stack);
-    }
-    if (owner != _androidDisplayOwner) return;
-    try {
-      if (restoreBars) {
-        await SystemChrome.setEnabledSystemUIMode(
-          keepLandscape
-              ? SystemUiMode.immersiveSticky
-              : SystemUiMode.edgeToEdge,
-        );
-      }
-      if (owner != _androidDisplayOwner) return;
-      if (_opened && (restoreBars || keepLandscape)) {
-        await SystemChrome.setPreferredOrientations(
-          keepLandscape
-              ? const [
-                  DeviceOrientation.landscapeLeft,
-                  DeviceOrientation.landscapeRight,
-                ]
-              : const [],
-        );
-      }
-      AppLog.i('player', 'Android 播放页退出完成 keepLandscape=$keepLandscape');
-    } catch (error, stack) {
-      AppLog.w('player', 'Android 恢复系统界面失败', error, stack);
-    }
-    await AppLog.flush();
-  }
-
   @override
   void dispose() {
     _exiting = true;
@@ -5651,7 +5613,17 @@ class _PlayerPageState extends State<PlayerPage>
     _fsAnim.dispose();
     _controller?.removeListener(_onPlayerValue);
     if (_isAndroid) {
-      unawaited(_releaseAndroidPlayer(_controller));
+      final keepLandscape = _immersiveMode || kMisaTv;
+      final restoreBars = _landscapeUiApplied || _fullscreen;
+      unawaited(
+        _androidDisplay.close(
+          _controller,
+          pending: _controllerDisposePending,
+          keepLandscape: keepLandscape,
+          restoreBars: restoreBars,
+          restoreOrientation: _opened && (restoreBars || keepLandscape),
+        ),
+      );
     } else {
       unawaited(_controller?.dispose());
     }
@@ -6522,7 +6494,10 @@ class _PlayerPageState extends State<PlayerPage>
       return const SizedBox.expand();
     }
     final value = controller.value;
-    final video = VideoPlayer(controller);
+    final video = VideoPlayer(
+      controller,
+      key: _isAndroid ? ObjectKey(controller) : null,
+    );
     final aspect = value.aspectRatio <= 0 ? 16 / 9 : value.aspectRatio;
     final width = value.size.width <= 0 ? 1280.0 : value.size.width;
     final height = value.size.height <= 0 ? 720.0 : value.size.height;
@@ -6562,7 +6537,7 @@ class _PlayerPageState extends State<PlayerPage>
   Widget build(BuildContext context) {
     final dragMini =
         !_gestureLocked && _mini && _app.playerSettings.miniWindowDragAnywhere;
-    return Scaffold(
+    final page = Scaffold(
       backgroundColor: Colors.black,
       body: AnimatedBuilder(
         animation: _fsAnim,
@@ -6921,6 +6896,20 @@ class _PlayerPageState extends State<PlayerPage>
           ),
         ),
       ),
+    );
+    if (!_isAndroid) return page;
+    return PopScope<Object?>(
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) return;
+        // 包括系统手势返回。趁 Surface 还在，停止送帧，并作废正在初始化的旧请求。
+        _exiting = true;
+        _openSeq++;
+        final controller = _controller;
+        if (controller != null && controller.value.isInitialized) {
+          unawaited(controller.pause().catchError((_) {}));
+        }
+      },
+      child: page,
     );
   }
 

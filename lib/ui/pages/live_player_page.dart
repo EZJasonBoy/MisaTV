@@ -17,6 +17,7 @@ import '../../core/platform/sleep_inhibitor.dart';
 import '../../core/platform/window_service.dart';
 import '../../core/utils/text_utils.dart';
 import '../../services/player/media_info_compat.dart';
+import 'player/android_video_release.dart';
 import '../../models/live.dart';
 import '../../models/site_config.dart';
 import '../../models/user_data.dart';
@@ -94,6 +95,9 @@ class _LivePlayerPageState extends State<LivePlayerPage>
 
   /// 是否因「自动横屏」改过系统方向/系统栏；离开时据此恢复。
   bool _landscapeUiApplied = false;
+  final _androidDisplay = AndroidVideoDisplay();
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   /// 沉浸观影下窗口本来就全屏，离开直播播放器时不要退掉外层全屏。
   bool _immersiveMode = false;
@@ -198,6 +202,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     super.didChangeDependencies();
     if (_opened) return;
     _opened = true;
+    if (_isAndroid) _androidDisplay.claim();
     final app = AppScope.of(context);
     _line = app.store.preferredLine(widget.bean, _channel, widget.initialLine);
     _immersiveMode = app.playerSettings.immersiveMode;
@@ -586,7 +591,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     final old = _controller;
     _controller = null;
     old?.removeListener(_onPlayerValue);
-    unawaited(old?.dispose());
+    _retireVideo(old);
     var attemptInitialized = false;
     try {
       // TVBus P2P：频道地址是 tvbus://，交给 Go 引擎换成它自己起的本地 HLS。
@@ -703,7 +708,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
       final controller = _controller;
       _controller = null;
       controller?.removeListener(_onPlayerValue);
-      unawaited(controller?.dispose());
+      _retireVideo(controller);
       final switching = _scheduleNextLine(seq);
       if (!switching && diagReq != null) {
         PlayDiagnosisRecorder.instance.endRequest(
@@ -1356,6 +1361,19 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     return widget.groups.first.channels;
   }
 
+  // 点播启用 FVP 后，直播也会使用同一全局内核。
+  void _retireVideo(VideoPlayerController? controller) {
+    if (controller == null) return;
+    final release = _isAndroid
+        ? releaseAndroidVideo(controller)
+        : controller.dispose();
+    unawaited(
+      release.catchError((Object error, StackTrace stack) {
+        AppLog.w('live', '释放直播控制器失败', error, stack);
+      }),
+    );
+  }
+
   @override
   void dispose() {
     _diagLiveClosePlayback();
@@ -1377,41 +1395,28 @@ class _LivePlayerPageState extends State<LivePlayerPage>
       SleepInhibitor.releaseAll();
     }
     _controller?.removeListener(_onPlayerValue);
-    _controller?.dispose();
+    if (_isAndroid) {
+      unawaited(
+        _androidDisplay.close(
+          _controller,
+          restoreBars: _landscapeUiApplied,
+          keepLandscape: _immersiveMode,
+          restoreOrientation: true,
+        ),
+      );
+    } else {
+      _retireVideo(_controller);
+    }
     if (_mini) unawaited(exitMiniPlayerWindow());
     // 置顶只在本次播放会话内有效：离开直播播放器时无论如何都复位。
     unawaited(setAppWindowAlwaysOnTop(false));
-    // 移动端：若因「自动横屏」改过方向与系统栏，离开时恢复默认方向与 edgeToEdge。
-    // 沉浸观影模式下保持隐藏系统栏，避免回到大屏外壳时状态栏闪出来。
-    if (_landscapeUiApplied && _isMobile) {
-      final keepImmersive =
-          _immersiveMode &&
-          !kIsWeb &&
-          defaultTargetPlatform == TargetPlatform.android;
-      unawaited(
-        SystemChrome.setEnabledSystemUIMode(
-          keepImmersive
-              ? SystemUiMode.immersiveSticky
-              : SystemUiMode.edgeToEdge,
-        ),
-      );
-    }
-    if (_isMobile) {
-      // 沉浸观影模式下保持横屏，避免回到大屏外壳时闪一下竖屏。
-      if (_immersiveMode &&
-          !kIsWeb &&
-          defaultTargetPlatform == TargetPlatform.android) {
-        unawaited(
-          SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
-            DeviceOrientation.landscapeLeft,
-            DeviceOrientation.landscapeRight,
-          ]),
-        );
-      } else {
-        unawaited(
-          SystemChrome.setPreferredOrientations(const <DeviceOrientation>[]),
-        );
+    if (_isMobile && !_isAndroid) {
+      if (_landscapeUiApplied) {
+        unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
       }
+      unawaited(
+        SystemChrome.setPreferredOrientations(const <DeviceOrientation>[]),
+      );
     }
     if (_fullscreen &&
         !_immersiveMode &&
@@ -1434,7 +1439,10 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         aspectRatio: controller.value.aspectRatio <= 0
             ? 16 / 9
             : controller.value.aspectRatio,
-        child: VideoPlayer(controller),
+        child: VideoPlayer(
+          controller,
+          key: _isAndroid ? ObjectKey(controller) : null,
+        ),
       ),
     );
   }

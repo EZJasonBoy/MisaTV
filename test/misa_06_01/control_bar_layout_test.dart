@@ -42,6 +42,8 @@ class _Platform extends VideoPlayerPlatform {
   final List<StreamController<VideoEvent>> _events = [];
   Completer<void>? release;
   int releaseCount = 0;
+  final shutdown = <String>[];
+  VideoViewType? viewType;
   final List<double> speeds = <double>[];
 
   @override
@@ -49,6 +51,7 @@ class _Platform extends VideoPlayerPlatform {
 
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async {
+    viewType = options.viewType;
     final id = _events.length;
     // 在测试时钟中完成取消订阅，才能继续观察平台 dispose 的时序。
     _events.add(StreamController<VideoEvent>(onCancel: () async {}));
@@ -60,6 +63,7 @@ class _Platform extends VideoPlayerPlatform {
 
   @override
   Future<void> dispose(int playerId) async {
+    shutdown.add('dispose');
     releaseCount++;
     if (release != null) await release!.future;
     if (!_events[playerId].isClosed) unawaited(_events[playerId].close());
@@ -69,7 +73,9 @@ class _Platform extends VideoPlayerPlatform {
   Future<void> setLooping(int playerId, bool looping) async {}
 
   @override
-  Future<void> setVolume(int playerId, double volume) async {}
+  Future<void> setVolume(int playerId, double volume) async {
+    if (volume == 0) shutdown.add('mute');
+  }
 
   @override
   Future<void> setPlaybackSpeed(int playerId, double speed) async {
@@ -80,7 +86,9 @@ class _Platform extends VideoPlayerPlatform {
   Future<void> play(int playerId) async {}
 
   @override
-  Future<void> pause(int playerId) async {}
+  Future<void> pause(int playerId) async {
+    shutdown.add('pause');
+  }
 
   @override
   Future<void> seekTo(int playerId, Duration position) async {}
@@ -215,6 +223,15 @@ void main() {
         VideoPlayerPlatform.instance = platform;
         final messenger = tester.binding.defaultBinaryMessenger;
         final orientations = <List<dynamic>>[];
+        const device = MethodChannel('com.kniephos.kniephos/sleep_inhibitor');
+        final surfaceDetached = Completer<void>();
+        messenger.setMockMethodCallHandler(device, (call) async {
+          if (call.method == 'awaitVideoSurfaceDisposal') {
+            platform.shutdown.add('surface');
+            await surfaceDetached.future;
+          }
+          return null;
+        });
         messenger.setMockMethodCallHandler(SystemChannels.platform, (
           call,
         ) async {
@@ -224,6 +241,7 @@ void main() {
           return null;
         });
         addTearDown(() {
+          messenger.setMockMethodCallHandler(device, null);
           messenger.setMockMethodCallHandler(SystemChannels.platform, null);
           VideoPlayerPlatform.instance = previous;
           tester.view.reset();
@@ -245,6 +263,8 @@ void main() {
           kMisaTv ? findsNothing : findsOneWidget,
         );
         expect(orientations.last, contains('DeviceOrientation.landscapeLeft'));
+        expect(platform.viewType, VideoViewType.platformView);
+        platform.shutdown.clear();
         if (systemBack) {
           await tester.binding.handlePopRoute();
         } else {
@@ -261,6 +281,17 @@ void main() {
         }
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 600));
+        // 模拟主线程解绑耗时超过原来 2 秒的超时，只有帧结束不能放行。
+        await tester.pump(const Duration(seconds: 3));
+        expect(find.byType(PlayerPage), findsNothing);
+        expect(
+          platform.shutdown,
+          containsAllInOrder(['pause', 'mute', 'surface']),
+        );
+        expect(platform.shutdown.where((e) => e == 'surface'), hasLength(1));
+        expect(platform.releaseCount, 0);
+        expect(orientations.where((items) => items.isEmpty), isEmpty);
+        surfaceDetached.complete();
         for (var frame = 0; frame < 8 && platform.releaseCount == 0; frame++) {
           await tester.pump(const Duration(milliseconds: 16));
         }

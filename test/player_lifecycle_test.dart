@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:video_player/video_player.dart' show VideoPlayer;
@@ -389,12 +390,32 @@ void main() {
     _expectNoPageException(tester);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
+  const switchPlatforms = TargetPlatformVariant({
+    TargetPlatform.windows,
+    TargetPlatform.android,
+  });
   testWidgets('切集先释放旧控制器再创建新控制器', (tester) async {
     final http = AppHttp();
     final nextLink = Completer<PlayResult>();
     final source = _LifecycleSource(http, (_) => nextLink.future);
     final app = await _app(source, http);
+    // 两端都使用可观察的假内核；Android 单独模拟原生 Surface 解绑回执。
+    app.playerSettings = app.playerSettings.copyWith(useFfmpeg: false);
     final platform = _LifecycleVideoPlatform();
+    final android = defaultTargetPlatform == TargetPlatform.android;
+    final surface = Completer<void>();
+    if (android) {
+      const channel = MethodChannel('com.kniephos.kniephos/sleep_inhibitor');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'awaitVideoSurfaceDisposal') {
+          platform.callLog.add('detach');
+          await surface.future;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    }
     final previous = VideoPlayerPlatform.instance;
     VideoPlayerPlatform.instance = platform;
     addTearDown(() => VideoPlayerPlatform.instance = previous);
@@ -420,7 +441,11 @@ void main() {
     expect(source.resolveRequests, isEmpty);
     expect(platform.playing, {0});
 
-    await tester.tap(find.byTooltip('下一集').first);
+    await tester.tap(
+      android
+          ? find.byIcon(Icons.skip_next_rounded).first
+          : find.byTooltip('下一集').first,
+    );
     await tester.pump(const Duration(milliseconds: 400));
     await _pump(tester);
     // 即使下一集的取链请求尚未返回，旧控制器也已暂停且静音。
@@ -428,6 +453,13 @@ void main() {
     expect(source.resolveRequests, ['A2']);
     expect(platform.playing, isEmpty);
     expect(platform.volumes[0], 0);
+    if (android) {
+      expect(find.byType(VideoPlayer), findsNothing);
+      expect(platform.callLog, contains('detach'));
+      expect(platform.disposeCalls, isEmpty);
+      surface.complete();
+      await _pump(tester);
+    }
     expect(platform.callLog, contains('dispose:0'));
     nextLink.complete(
       const PlayResult(url: 'https://example.invalid/A2.mp4', flag: 'A'),
@@ -451,7 +483,7 @@ void main() {
     _expectNoPageException(tester);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 3));
-  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+  }, variant: switchPlatforms);
 
   testWidgets('手动切集抢占等待释放的同站自动换线，旧流程不继续换线', (tester) async {
     final http = AppHttp();
