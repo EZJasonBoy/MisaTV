@@ -54,7 +54,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
     final updateCount = visibleFavorites.where((f) => f.hasUpdate).length;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final narrow = constraints.maxWidth < 720;
+        final layout = PosterGridLayout(context, constraints.maxWidth);
         final maxWidth = constraints.maxWidth;
         return Center(
           child: ConstrainedBox(
@@ -64,9 +64,9 @@ class _FavoritesPageState extends State<FavoritesPage> {
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: EdgeInsets.fromLTRB(
-                      narrow ? 18 : 28,
+                      layout.padding,
                       8,
-                      narrow ? 18 : 28,
+                      layout.padding,
                       14,
                     ),
                     child: Row(
@@ -85,8 +85,11 @@ class _FavoritesPageState extends State<FavoritesPage> {
                                 const SizedBox(height: 3),
                               ],
                               Text(
-                                '收藏 ${visibleFavorites.length} 部'
-                                '${updateCount > 0 ? ' · $updateCount 部有更新' : ''}',
+                                updateCount > 0
+                                    ? '$updateCount 部有更新'
+                                    : widget.embedded
+                                    ? ''
+                                    : '收藏 ${visibleFavorites.length} 部',
                                 style: theme.textTheme.bodySmall?.copyWith(
                                   color: updateCount > 0
                                       ? theme.colorScheme.primary
@@ -117,7 +120,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                     ),
                   ),
                 ),
-                ..._favoritesSlivers(context, app, narrow, visibleFavorites),
+                ..._favoritesSlivers(context, app, layout, visibleFavorites),
                 const SliverToBoxAdapter(child: SizedBox(height: 30)),
               ],
             ),
@@ -130,7 +133,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
   List<Widget> _favoritesSlivers(
     BuildContext context,
     AppState app,
-    bool narrow,
+    PosterGridLayout layout,
     List<FavoriteItem> items,
   ) {
     if (items.isEmpty) {
@@ -147,17 +150,14 @@ class _FavoritesPageState extends State<FavoritesPage> {
     }
     return [
       SliverPadding(
-        padding: EdgeInsets.fromLTRB(narrow ? 18 : 28, 0, narrow ? 18 : 28, 12),
+        padding: EdgeInsets.fromLTRB(layout.padding, 0, layout.padding, 12),
         sliver: SliverGrid(
-          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: 188,
-            mainAxisExtent: 292,
-            crossAxisSpacing: 14,
-            mainAxisSpacing: 18,
-          ),
+          gridDelegate: layout.delegate,
           delegate: SliverChildBuilderDelegate((context, index) {
             final item = items[index];
             return PosterCard(
+              key: ValueKey((app.activeMemberKey, item.key)),
+              captionHeight: layout.captionHeight,
               item: VodItem(
                 id: item.vodId,
                 name: item.displayTitle,
@@ -245,6 +245,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('编辑收藏'),
+        scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -272,7 +273,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
         ],
       ),
     );
-    if (saved == true) {
+    if (saved == true && context.mounted) {
       await app.updateFavorite(
         item.key,
         title: title.text.trim(),

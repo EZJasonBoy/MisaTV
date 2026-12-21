@@ -123,8 +123,6 @@ Future<void> _bootstrap(
     }
   });
 
-  setupPlayerEngine();
-
   // 数据与运行时默认放在软件安装目录（<exe>/userdata），实现便携/绿色版；
   // 安装目录不可写（Program Files 等）时回落到系统默认目录。
   // 改名 MisaTV 会改变 Windows 的默认应用数据目录（版本信息里的产品名），
@@ -156,6 +154,7 @@ Future<void> _bootstrap(
   unawaited(HeroFontService.instance.init());
 
   final store = await LocalStore.create();
+  setupPlayerEngine(store.loadPlayerSettings().windowsRender);
   // 窗口尺寸记忆存在便携目录的偏好里，必须等 LocalStore 就绪后再建窗口。
   await setupDesktopWindow(size: store.loadWindowSize());
   final http = AppHttp();

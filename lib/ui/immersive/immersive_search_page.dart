@@ -24,7 +24,10 @@ class ImmersiveSearchPage extends StatefulWidget {
 
 class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
   final TextEditingController _controller = TextEditingController();
-  final FocusNode _focus = FocusNode();
+  final FocusNode _focus = FocusNode(debugLabel: 'immersive-search-input');
+  final FocusNode _submitFocus = FocusNode(
+    debugLabel: 'immersive-search-submit',
+  );
   final FocusNode _firstResultFocus = FocusNode(
     debugLabel: 'immersive-search-first-result',
   );
@@ -73,6 +76,7 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
     _sub?.cancel();
     _controller.dispose();
     _focus.dispose();
+    _submitFocus.dispose();
     _firstResultFocus.dispose();
     super.dispose();
   }
@@ -201,7 +205,9 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
     final theme = Theme.of(context);
     final m = ImmersiveMetrics.of(context);
     // 只有一个源命中时不显示「全部」（它就是唯一选项）。
-    final hitAll = _hitSources.length > 1;
+    final sources = _hitSources;
+    final hitAll = sources.length > 1;
+    final tight = m.size.height < 580;
 
     return Focus(
       // 遥控器在输入框里按返回：先收起输入焦点（关掉软键盘），再按一次才退页面。
@@ -212,7 +218,7 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
         if (tvIntentOf(event.logicalKey, tvSemantics: true) != TvIntent.back) {
           return KeyEventResult.ignored;
         }
-        _focus.unfocus();
+        _submitFocus.requestFocus();
         return KeyEventResult.handled;
       },
       child: Padding(
@@ -220,21 +226,15 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              '搜索',
-              style: theme.textTheme.displaySmall?.copyWith(
-                fontWeight: FontWeight.w900,
-                letterSpacing: -1,
+            if (!tight) ...[
+              Text(
+                '搜索',
+                style: theme.textTheme.displaySmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '输入片名，跨源检索后可进入沉浸式详情页',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: Colors.white.withValues(alpha: 0.48),
-              ),
-            ),
-            const SizedBox(height: 22),
+              const SizedBox(height: 16),
+            ],
             Row(
               children: [
                 Expanded(
@@ -248,7 +248,7 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
                       onSubmitted: _submit,
                       style: theme.textTheme.titleMedium,
                       decoration: InputDecoration(
-                        hintText: '搜索电影 / 剧集 / 综艺',
+                        hintText: '搜索电影、剧集或综艺',
                         prefixIcon: const Icon(Icons.search_rounded),
                         suffixIcon: !_hasText
                             ? null
@@ -264,7 +264,10 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
                 ),
                 const SizedBox(width: 14),
                 FilledButton.icon(
-                  onPressed: () => _submit(_controller.text),
+                  focusNode: _submitFocus,
+                  onPressed: () => _hasText
+                      ? _submit(_controller.text)
+                      : _focus.requestFocus(),
                   icon: const Icon(Icons.search_rounded),
                   label: const Text('搜索'),
                   style: FilledButton.styleFrom(
@@ -289,17 +292,21 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  Text(
-                    '已搜索 ${_progress!.done}/${_progress!.total} 个源 · '
-                    '${_visibleItems.length} 条结果'
-                    '${_selectedSourceKey == null ? '' : '（只看所选源）'}',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: Colors.white.withValues(alpha: 0.52),
+                  Expanded(
+                    child: Text(
+                      '已搜索 ${_progress!.done}/${_progress!.total} 个源 · '
+                      '${_visibleItems.length} 条结果'
+                      '${_selectedSourceKey == null ? '' : '（只看所选源）'}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: Colors.white70,
+                      ),
                     ),
                   ),
                 ],
               ),
-            if (_hitSources.isNotEmpty) ...[
+            if (sources.isNotEmpty) ...[
               const SizedBox(height: 12),
               // 源选择：遥控器左右键在胶囊间移动，确定键只看该源；「全部」回到合并结果。
               SizedBox(
@@ -308,7 +315,7 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
                   behavior: const MouseDragScrollBehavior(),
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
-                    itemCount: _hitSources.length + (hitAll ? 1 : 0),
+                    itemCount: sources.length + (hitAll ? 1 : 0),
                     separatorBuilder: (_, _) => const SizedBox(width: 10),
                     itemBuilder: (context, index) {
                       if (hitAll && index == 0) {
@@ -319,7 +326,7 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
                               setState(() => _selectedSourceKey = null),
                         );
                       }
-                      final source = _hitSources[index - (hitAll ? 1 : 0)];
+                      final source = sources[index - (hitAll ? 1 : 0)];
                       return _SourcePill(
                         label: '${source.name} ${source.count}',
                         selected: _selectedSourceKey == source.key,
@@ -328,13 +335,6 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
                       );
                     },
                   ),
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '只列出有结果的源；选中后只看该源，选「全部」回到合并结果',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: Colors.white.withValues(alpha: 0.44),
                 ),
               ),
             ],
@@ -375,6 +375,7 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
     if (items.isEmpty && !_searching) {
       return Center(
         child: ImmersiveEmpty(
+          icon: Icons.search_off_rounded,
           title: '没有找到「$_keyword」',
           message: '换一个片名，或确认当前源可用',
         ),
@@ -420,8 +421,8 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
     if (app.searchHistory.isEmpty) {
       return Center(
         child: ImmersiveEmpty(
-          title: '大屏观影，从搜索开始',
-          message: '支持跨源搜索，结果直接进入沉浸式详情页',
+          icon: Icons.search_rounded,
+          title: '输入片名，搜索所有可用源',
           action: FilledButton.tonalIcon(
             onPressed: () => _focus.requestFocus(),
             icon: const Icon(Icons.keyboard_rounded),

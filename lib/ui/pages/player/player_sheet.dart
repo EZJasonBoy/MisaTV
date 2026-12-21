@@ -214,13 +214,21 @@ class _PlayerSheetTileState extends State<PlayerSheetTile> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
-    final ring = _focused && playerSheetTvSemantics(context);
+    final tv = playerSheetTvSemantics(context);
+    final ring = _focused && tv;
+    final scheme = theme.colorScheme;
+    final color = widget.enabled ? scheme.onSurface : theme.disabledColor;
+    final radius = BorderRadius.circular(tv ? ImmersiveTokens.radiusButton : 8);
     return AnimatedContainer(
       duration: ImmersiveTokens.focusDuration,
       curve: ImmersiveTokens.focusCurve,
       margin: const EdgeInsets.symmetric(vertical: 2),
+      constraints: BoxConstraints(minHeight: tv ? 60 : 48),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
+        color: _focused && widget.enabled
+            ? accent.withValues(alpha: 0.12)
+            : Colors.transparent,
+        borderRadius: radius,
         border: Border.all(
           color: ring ? ImmersiveTokens.focusRing(accent) : Colors.transparent,
           width: ImmersiveTokens.ringWidth,
@@ -241,31 +249,60 @@ class _PlayerSheetTileState extends State<PlayerSheetTile> {
           onFocusChange: (value) {
             if (mounted) setState(() => _focused = value);
           },
-          borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
+          borderRadius: radius,
           onTap: widget.enabled ? widget.onTap : null,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             child: Row(
               children: [
-                widget.leading,
-                const SizedBox(width: 14),
+                IconTheme.merge(
+                  data: IconThemeData(
+                    size: tv ? 26 : 22,
+                    color: _focused && widget.enabled ? accent : color,
+                  ),
+                  child: widget.leading,
+                ),
+                const SizedBox(width: 16),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(widget.title),
-                      if (widget.subtitle != null)
+                      Text(
+                        widget.title,
+                        style:
+                            (tv
+                                    ? theme.textTheme.titleMedium
+                                    : theme.textTheme.bodyLarge)
+                                ?.copyWith(
+                                  color: color,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                      ),
+                      if (widget.subtitle != null) ...[
+                        const SizedBox(height: 4),
                         Text(
                           widget.subtitle!,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall,
+                          style:
+                              (tv
+                                      ? theme.textTheme.bodyMedium
+                                      : theme.textTheme.bodySmall)
+                                  ?.copyWith(
+                                    color: widget.enabled
+                                        ? scheme.onSurfaceVariant
+                                        : theme.disabledColor,
+                                  ),
                         ),
+                      ],
                     ],
                   ),
                 ),
-                if (widget.trailing != null) widget.trailing!,
+                if (widget.trailing != null) ...[
+                  const SizedBox(width: 8),
+                  widget.trailing!,
+                ],
               ],
             ),
           ),
@@ -355,6 +392,7 @@ class _PlayerSheetFrameState extends State<_PlayerSheetFrame> {
     super.initState();
     if (widget.autofocusFirst) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         _focusFirstItem();
         // 从聚合菜单直接进入二级面板时，上一个面板退场会在转场末尾清掉焦点：
         // 在转场期间持续补焦，直到焦点真正落到当前面板内（或到达重试上限）。
@@ -427,13 +465,38 @@ class _PlayerSheetFrameState extends State<_PlayerSheetFrame> {
             maxHeight: MediaQuery.sizeOf(context).height * 0.92,
           ),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(widget.title, style: theme.textTheme.titleLarge),
-                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Semantics(
+                        header: true,
+                        child: Text(
+                          widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                    // 不占用第一个遥控焦点。键盘和方向键可直接用返回键关面板。
+                    ExcludeFocus(
+                      child: IconButton(
+                        tooltip: '关闭面板',
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ),
+                  ],
+                ),
+                Divider(height: 12, color: theme.colorScheme.outlineVariant),
                 Flexible(child: widget.builder(context)),
               ],
             ),

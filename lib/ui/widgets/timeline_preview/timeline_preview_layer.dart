@@ -20,6 +20,9 @@ import 'timeline_preview_painter.dart';
 
 /// Displays the target time, caller marks and the preview image for [target].
 class TimelinePreviewLayer extends StatefulWidget {
+  /// 从轨道中心算起，避开滑块和悬停竖线。关闭缩略图时也使用同一间距。
+  static const double trackClearance = 14;
+
   const TimelinePreviewLayer({
     super.key,
     required this.sessionKey,
@@ -99,7 +102,6 @@ class _TimelinePreviewLayerState extends State<TimelinePreviewLayer> {
   static const double _minImageWidth = 48;
   static const double _minImageHeight = 27;
   static const double _badgeGap = 4;
-  static const double _trackGap = 2;
 
   /// Encoded-byte LRU. The first key is the least recently used entry.
   final LinkedHashMap<Object, _CacheEntry> _entries =
@@ -784,36 +786,39 @@ class _TimelinePreviewLayerState extends State<TimelinePreviewLayer> {
             Directionality.maybeOf(context) ?? TextDirection.ltr;
         final double padH = width >= 80 ? 6.0 : math.max(1.0, width / 10);
         final double padV = math.min(3.0, height / 8);
-        final double maxTextWidth = math.max(0.0, width - padH * 2);
-
-        TextStyle styleFor(double fontSize) => TextStyle(
-          color: const Color(0xFFFFFFFF),
-          fontSize: fontSize,
-          fontWeight: FontWeight.w600,
-          height: 1.2,
-          decoration: TextDecoration.none,
+        // 测量和显示必须使用相同的字体与字距，否则长时间码会裁掉末位。
+        final defaults = DefaultTextStyle.of(context);
+        final style = defaults.style.merge(
+          TextStyle(
+            color: const Color(0xFFFFFFFF),
+            fontSize: 12,
+            fontWeight: MediaQuery.boldTextOf(context)
+                ? FontWeight.bold
+                : FontWeight.w600,
+            height: 1.2,
+            decoration: TextDecoration.none,
+          ),
         );
-        double fontSize = 12;
-        Size measure(double size) {
-          final TextPainter painter = TextPainter(
-            text: TextSpan(text: label, style: styleFor(size)),
-            textDirection: direction,
-            textScaler: scaler,
-            maxLines: 1,
-          )..layout();
-          final Size measured = painter.size;
-          painter.dispose();
-          return measured;
-        }
-
-        Size textSize = measure(fontSize);
-        while (textSize.width > maxTextWidth && fontSize > 6) {
-          fontSize = math.max(6, fontSize - 0.5);
-          textSize = measure(fontSize);
-        }
-        final double badgeWidth = math.min(textSize.width + padH * 2, width);
-        final double badgeHeight = math.min(textSize.height + padV * 2, height);
-        double badgeTop = centerY - badgeHeight - _trackGap;
+        final painter = TextPainter(
+          text: TextSpan(text: label, style: style),
+          textDirection: direction,
+          textScaler: scaler,
+          textHeightBehavior: defaults.textHeightBehavior,
+          locale: Localizations.maybeLocaleOf(context),
+          maxLines: 1,
+        )..layout();
+        final textSize = painter.size;
+        painter.dispose();
+        final badgeWidth = math.min(
+          textSize.width.ceilToDouble() + padH * 2 + 2,
+          width,
+        );
+        final badgeHeight = math.min(
+          textSize.height.ceilToDouble() + padV * 2,
+          height,
+        );
+        double badgeTop =
+            centerY - badgeHeight - TimelinePreviewLayer.trackClearance;
         if (badgeTop < 0) badgeTop = 0;
         if (badgeTop + badgeHeight > height) {
           badgeTop = math.max(0.0, height - badgeHeight);
@@ -833,15 +838,15 @@ class _TimelinePreviewLayerState extends State<TimelinePreviewLayer> {
             ),
             child: Padding(
               padding: EdgeInsets.symmetric(horizontal: padH, vertical: padV),
-              child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
                 child: Text(
                   label,
                   key: _timeKey,
                   maxLines: 1,
                   softWrap: false,
-                  overflow: TextOverflow.clip,
                   textScaler: scaler,
-                  style: styleFor(fontSize),
+                  style: style,
                 ),
               ),
             ),

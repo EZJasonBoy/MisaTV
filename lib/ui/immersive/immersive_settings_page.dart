@@ -41,15 +41,8 @@ class _ImmersiveSettingsPageState extends State<ImmersiveSettingsPage> {
       builder: (context, _) {
         final groups = _groups(app);
         final group = groups[_group.clamp(0, groups.length - 1)];
-        // 手机（竖屏 / 横屏）以及 TV 窄而矮的顶栏窗口（如 851×393）可视高度
-        // 只有三四百像素：标题缩小、分类胶囊收成一行横向滚动，否则光头部就
-        // 占满整屏（TV 定义下曾出现底部 39px 溢出），设置条目一条都看不到。
-        // 只在本页按实际可用高度收紧，不改变 ImmersiveMetrics.short 的 TV 语义；
-        // 960×540 等使用侧栏的 TV 尺寸仍保留原分类胶囊换行布局。
-        final tight =
-            m.compact ||
-            m.short ||
-            (!m.useRail && MediaQuery.sizeOf(context).height < 560);
+        // 大屏分类固定单行。方向键平移，避免分类换行占据首屏大半高度。
+        final tight = m.compact || m.short || m.size.height < 560;
         return Padding(
           padding: EdgeInsets.fromLTRB(m.gutter, m.contentTop, m.gutter, 24),
           child: Column(
@@ -66,18 +59,11 @@ class _ImmersiveSettingsPageState extends State<ImmersiveSettingsPage> {
                           letterSpacing: -1,
                         ),
               ),
-              const SizedBox(height: 4),
-              Text(
-                '所有数据都只存在这台设备上',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: Colors.white.withValues(alpha: 0.48),
-                ),
-              ),
               SizedBox(height: tight ? 12 : 18),
               // 分类胶囊：遥控器左右键在胶囊间移动，确定键切换分类。
-              if (tight)
+              if (tight || m.useRail)
                 SizedBox(
-                  height: 46,
+                  height: tight ? 52 : 60,
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: groups.length,
@@ -105,6 +91,7 @@ class _ImmersiveSettingsPageState extends State<ImmersiveSettingsPage> {
               SizedBox(height: tight ? 12 : 18),
               Expanded(
                 child: ListView.separated(
+                  key: ValueKey(group.title),
                   padding: const EdgeInsets.only(bottom: 24),
                   itemCount: group.items.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 10),

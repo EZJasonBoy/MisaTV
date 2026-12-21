@@ -14,6 +14,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import 'play_performance.dart';
+import 'windows_render_stats.dart';
 
 /// 单调时钟：返回单调递增的微秒数，不读系统时间。
 typedef MonotonicClock = int Function();
@@ -214,6 +215,7 @@ class PlayDiagnosisReport {
     this.sourceFps,
     this.displayRefreshHz,
     this.performance,
+    this.renderStats,
   });
 
   final String requestId;
@@ -254,6 +256,7 @@ class PlayDiagnosisReport {
   final double? sourceFps;
   final double? displayRefreshHz;
   final PlayPerformanceSample? performance;
+  final WindowsRenderStats? renderStats;
 
   Map<String, dynamic> toJson() => {
     'schema': 'play-diagnosis/v1',
@@ -280,6 +283,7 @@ class PlayDiagnosisReport {
     if (sourceFps != null) 'sourceFps': sourceFps,
     if (displayRefreshHz != null) 'displayRefreshHz': displayRefreshHz,
     if (performance != null) 'performanceWindow': performance!.toJson(),
+    if (renderStats != null) 'windowsRender': renderStats!.toJson(),
     'bufferingCount': bufferingCount,
     'bufferingTotalMs': bufferingTotalMs,
     'playbackObserved': playbackObserved,
@@ -638,6 +642,7 @@ class _RequestRecord {
   double? sourceFps;
   double? displayRefreshHz;
   PlayPerformanceSample? performance;
+  WindowsRenderStats? renderStats;
 }
 
 class PlayDiagnosisRecorder {
@@ -838,6 +843,7 @@ class PlayDiagnosisRecorder {
     );
     request.attempts.add(attempt);
     request.latestAttempt = attempt;
+    request.renderStats = null;
     return token;
   }
 
@@ -937,6 +943,12 @@ class PlayDiagnosisRecorder {
     if (sample.notable || request.performance?.notable != true) {
       request.performance = sample;
     }
+  }
+
+  void recordWindowsRender(int requestId, WindowsRenderStats stats) {
+    final request = _requests[requestId];
+    if (request == null || request.ephemeral || !request.playing) return;
+    request.renderStats = stats;
   }
 
   void setPlaybackRates(
@@ -1494,6 +1506,7 @@ class PlayDiagnosisRecorder {
       sourceFps: request.sourceFps,
       displayRefreshHz: request.displayRefreshHz,
       performance: request.performance,
+      renderStats: request.renderStats,
       bufferingCount: bufferingCount,
       bufferingTotalMs: bufferingMs,
       recorded:

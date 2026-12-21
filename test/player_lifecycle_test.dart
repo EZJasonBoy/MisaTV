@@ -17,6 +17,7 @@ import 'package:kniephos/services/local_store.dart';
 import 'package:kniephos/services/py_spider_service.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
+import 'package:kniephos/services/viewer/member_runtime.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/player_page.dart';
 import 'package:kniephos/ui/pages/player/chrome_visibility.dart';
@@ -540,6 +541,50 @@ void main() {
     expect(platform.openedUris, isEmpty);
     _expectNoPageException(tester);
     await tester.pump(const Duration(seconds: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('Windows 定时保存进度无需刷新全局，退出仍通知并保存最新位置', (tester) async {
+    final http = AppHttp();
+    final app = await _app(
+      _LifecycleSource(
+        http,
+        (_) async =>
+            const PlayResult(url: 'https://example.invalid/A1.mp4', flag: 'A'),
+      ),
+      http,
+    );
+    final runtime = await ViewerMemberRuntime.bootstrap(app.store);
+    app.viewerRuntime = runtime;
+    app.activeViewerId = runtime.activeViewerId;
+    final platform = _LifecycleVideoPlatform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_wrap(app, _page()));
+    await _pump(tester);
+    platform.finishOpen(0);
+    await _pump(tester);
+    var notifications = 0;
+    app.addListener(() => notifications++);
+    for (final seconds in [20, 25, 30]) {
+      platform.reportedPosition = Duration(seconds: seconds);
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 4800));
+      await _pump(tester);
+      expect(app.store.loadHistory().single.positionMs, seconds * 1000);
+      expect(app.history.single.positionMs, seconds * 1000);
+    }
+    final checkpoints = notifications;
+    platform.reportedPosition = const Duration(seconds: 31);
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+    expect(app.store.loadHistory().single.positionMs, 31000);
+    expect(notifications, greaterThan(checkpoints));
+    expect(checkpoints, 0);
+    _expectNoPageException(tester);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('Windows 仅进度变化不重建视频或整组控制栏，重新显示时进度同步', (tester) async {

@@ -8,6 +8,7 @@ extension _PerformancePart on _PlayerPageState {
     _stopPerformanceLog();
     if (kIsWeb ||
         defaultTargetPlatform != TargetPlatform.windows ||
+        !_app.playerSettings.windowsRender.statistics ||
         _live ||
         _ephemeral ||
         _app.playerSettings.incognito ||
@@ -76,7 +77,13 @@ class _PerformanceLog {
     lifecycle(binding.lifecycleState ?? AppLifecycleState.resumed);
     update(controller.value);
     binding.addTimingsCallback(_frames);
-    timer = Timer.periodic(const Duration(seconds: 1), (_) => flush());
+    unawaited(sampleTexture());
+    timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      flush();
+      if (t.tick % 5 == 0 && visible && controller.value.isPlaying) {
+        unawaited(sampleTexture());
+      }
+    });
   }
 
   final _PlayerPageState page;
@@ -89,16 +96,77 @@ class _PerformanceLog {
   late final Timer timer;
   bool visible = true;
 
+  WindowsRenderStats? previous;
+  bool reading = false;
+  bool unavailable = false;
+
+  Future<void> sampleTexture() async {
+    if (unavailable ||
+        reading ||
+        !clock.isRunning ||
+        page._app.playerSettings.incognito ||
+        !page._app.playerSettings.windowsRender.statistics ||
+        !controller.value.isInitialized) {
+      return;
+    }
+    reading = true;
+    try {
+      // FVP 0.39.1 在 Windows 使用 playerId 作为 Flutter 纹理 ID。
+      // ignore: invalid_use_of_visible_for_testing_member
+      final texture = controller.playerId;
+      final data = await const MethodChannel('fvp')
+          .invokeMapMethod<Object?, Object?>('MisaTextureStats', texture)
+          .timeout(const Duration(milliseconds: 250));
+      if (!clock.isRunning ||
+          !identical(page._controller, controller) ||
+          !identical(page._performanceLog, this) ||
+          page._app.playerSettings.incognito ||
+          !page._app.playerSettings.windowsRender.statistics) {
+        return;
+      }
+      final stats = WindowsRenderStats.read(
+        data,
+        policy: activeWindowsRender.decoder.name,
+        limit: activeWindowsRender.limit.name,
+        reuse: activeWindowsRender.reuse,
+        previous: previous,
+      );
+      if (stats == null) return;
+      previous =
+          visible && controller.value.isPlaying && !controller.value.isBuffering
+          ? stats
+          : null;
+      PlayDiagnosisRecorder.instance.recordWindowsRender(requestId, stats);
+      AppLog.i(
+        'play-perf',
+        '$id texture ${stats.toJson().entries.map((e) => "${e.key}=${e.value}").join(" ")}',
+      );
+    } on MissingPluginException {
+      unavailable = true;
+    } on PlatformException {
+      unavailable = true;
+    } on TimeoutException {
+      // 锁竞争或窗口关闭时放弃本次采样。
+    } finally {
+      reading = false;
+    }
+  }
+
   void lifecycle(AppLifecycleState state) {
     // Windows 失去输入焦点时窗口仍可能在另一个屏幕上播放。
     visible =
         state == AppLifecycleState.resumed ||
         state == AppLifecycleState.inactive;
-    if (!visible) monitor.interrupt();
+    if (!visible) {
+      previous = null;
+      monitor.interrupt();
+    }
   }
 
-  void seek() =>
-      monitor.interrupt(ignoreUntilMs: clock.elapsedMilliseconds + 1000);
+  void seek() {
+    previous = null;
+    monitor.interrupt(ignoreUntilMs: clock.elapsedMilliseconds + 1000);
+  }
 
   void update(VideoPlayerValue value) {
     if (!visible ||
@@ -108,6 +176,7 @@ class _PerformanceLog {
         page._resolving ||
         page._seekDragTarget != null ||
         page._progressDragPreview != null) {
+      previous = null;
       monitor.interrupt();
       return;
     }
@@ -140,7 +209,11 @@ class _PerformanceLog {
   }
 
   void flush({bool force = false}) {
-    if (page._ephemeral || page._app.playerSettings.incognito) return;
+    if (page._ephemeral ||
+        page._app.playerSettings.incognito ||
+        !page._app.playerSettings.windowsRender.statistics) {
+      return;
+    }
     final sample = monitor.take(clock.elapsedMilliseconds, force: force);
     if (sample == null) return;
     PlayDiagnosisRecorder.instance.recordPerformance(requestId, sample);

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../app.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/utils/text_utils.dart';
 import '../../models/site_config.dart';
 import '../../models/user_data.dart';
@@ -11,7 +12,6 @@ import '../../services/player/history_resume.dart';
 import '../../state/app_state.dart';
 import '../open_player.dart';
 import '../widgets/empty_state.dart';
-import '../widgets/glass.dart';
 import '../widgets/hover_marquee_text.dart';
 import '../widgets/poster_image.dart';
 import '../widgets/secondary_long_press.dart';
@@ -83,216 +83,226 @@ class _HistoryPageState extends State<HistoryPage> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final narrow = constraints.maxWidth < 720;
+        final gutter = AppTheme.pageGutter(constraints.maxWidth);
         final maxWidth = constraints.maxWidth;
-        return Center(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: maxWidth),
-            child: CustomScrollView(
-              slivers: [
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      narrow ? 18 : 28,
-                      8,
-                      narrow ? 18 : 28,
-                      12,
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              // 嵌入追片页时不画大标题：外层已经有「追片」和分页，
-                              // 再叠一层「观看历史」会让标题层级变成三层。
-                              if (!widget.embedded)
-                                Text(
-                                  '观看历史',
-                                  style: theme.textTheme.headlineSmall
-                                      ?.copyWith(fontSize: 26),
-                                ),
-                              if (!widget.embedded) const SizedBox(height: 3),
-                              Text(
-                                all.isEmpty
-                                    ? '播放记录只保存在本机'
-                                    : filtering
-                                    ? '${filtered.length} / ${all.length} 条记录'
-                                    : '共 ${all.length} 条记录 · 进度保存在本机',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurface.withValues(
-                                    alpha: 0.5,
-                                  ),
-                                ),
+        final compact =
+            maxWidth < 680 || MediaQuery.textScalerOf(context).scale(14) > 18;
+        final colors = theme.colorScheme;
+        return CustomScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          slivers: [
+            if (!widget.embedded)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(gutter, 16, gutter, 8),
+                  child: Text('观看历史', style: theme.textTheme.headlineSmall),
+                ),
+              ),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  gutter,
+                  4,
+                  gutter,
+                  compact ? 16 : 24,
+                ),
+                child: Row(
+                  children: [
+                    if (all.isNotEmpty) ...[
+                      Flexible(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 360),
+                          child: TextField(
+                            controller: _searchController,
+                            onChanged: (v) => setState(() => _query = v),
+                            decoration: InputDecoration(
+                              hintText: compact ? '搜索记录' : '搜索剧名、集名、备注或来源',
+                              prefixIcon: const Icon(
+                                Icons.search_rounded,
+                                size: 20,
                               ),
-                            ],
+                              suffixIcon: _query.isEmpty
+                                  ? null
+                                  : IconButton(
+                                      tooltip: '清除',
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        setState(() => _query = '');
+                                      },
+                                      icon: const Icon(
+                                        Icons.close_rounded,
+                                        size: 18,
+                                      ),
+                                    ),
+                              isDense: true,
+                              filled: true,
+                              fillColor: colors.surfaceContainerHighest
+                                  .withValues(alpha: 0.38),
+                              enabledBorder: OutlineInputBorder(
+                                borderSide: BorderSide.none,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
                           ),
                         ),
-                        TextButton.icon(
-                          key: const Key('history-associations-button'),
-                          onPressed: () => showDialog<void>(
-                            context: context,
-                            builder: (_) => _AssociationManagerDialog(app: app),
-                          ),
-                          icon: const Icon(Icons.hub_outlined, size: 18),
-                          label: const Text('来源关联'),
+                      ),
+                      const SizedBox(width: 4),
+                      IconButton(
+                        tooltip: activeSource == null ? '全部来源' : '按来源筛选',
+                        isSelected: activeSource != null,
+                        onPressed: () => _pickSource(
+                          activeSource,
+                          sourceNames,
+                          sourceCounts,
+                          all.length,
                         ),
-                        if (all.isNotEmpty)
-                          TextButton.icon(
-                            onPressed: () async {
-                              final ok = await _confirm(
-                                context,
-                                '清空全部历史？',
-                                '此操作不可恢复',
-                              );
-                              if (ok == true) await app.clearHistory();
-                            },
-                            icon: const Icon(Icons.delete_sweep_outlined),
-                            label: const Text('清空'),
+                        icon: const Icon(Icons.tune_rounded, size: 20),
+                        selectedIcon: Icon(
+                          Icons.tune_rounded,
+                          size: 20,
+                          color: colors.primary,
+                        ),
+                      ),
+                    ] else
+                      const Spacer(),
+                    if (!compact && all.isNotEmpty) ...[
+                      const Spacer(),
+                      if (!filtering)
+                        Text(
+                          '进度保存在本机',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
                           ),
-                      ],
+                        ),
+                      const SizedBox(width: 12),
+                    ],
+                    IconButton(
+                      key: const Key('history-associations-button'),
+                      tooltip: '来源关联',
+                      onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (_) => _AssociationManagerDialog(app: app),
+                      ),
+                      icon: const Icon(Icons.hub_outlined, size: 20),
                     ),
+                    if (all.isNotEmpty)
+                      IconButton(
+                        tooltip: '清空历史',
+                        onPressed: () async {
+                          final ok = await _confirm(
+                            context,
+                            '清空全部历史？',
+                            '此操作不可恢复',
+                          );
+                          if (ok == true && mounted) await app.clearHistory();
+                        },
+                        icon: const Icon(Icons.delete_sweep_outlined, size: 21),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            if (filtering && all.isNotEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(gutter, 0, gutter, 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          [
+                            if (activeSource != null)
+                              sourceNames[activeSource]!,
+                            '${filtered.length} / ${all.length} 条记录',
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() {
+                            _query = '';
+                            _sourceKey = null;
+                          });
+                        },
+                        child: const Text('重置筛选'),
+                      ),
+                    ],
                   ),
                 ),
-                if (all.isNotEmpty)
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        narrow ? 18 : 28,
-                        0,
-                        narrow ? 18 : 28,
-                        14,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: _searchController,
-                                  onChanged: (v) => setState(() => _query = v),
-                                  decoration: InputDecoration(
-                                    hintText: '搜索剧名 / 集名 / 备注 / 来源',
-                                    prefixIcon: const Icon(
-                                      Icons.search_rounded,
-                                      size: 20,
-                                    ),
-                                    suffixIcon: _query.isEmpty
-                                        ? null
-                                        : IconButton(
-                                            tooltip: '清除',
-                                            onPressed: () {
-                                              _searchController.clear();
-                                              setState(() => _query = '');
-                                            },
-                                            icon: const Icon(
-                                              Icons.close_rounded,
-                                              size: 18,
-                                            ),
-                                          ),
-                                    isDense: true,
-                                    filled: true,
-                                    fillColor: theme
-                                        .colorScheme
-                                        .surfaceContainerHighest
-                                        .withValues(alpha: 0.4),
-                                    contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 12,
-                                    ),
-                                    border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(14),
-                                      borderSide: BorderSide.none,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              OutlinedButton.icon(
-                                onPressed: () => _pickSource(
-                                  activeSource,
-                                  sourceNames,
-                                  sourceCounts,
-                                  all.length,
-                                ),
-                                icon: const Icon(
-                                  Icons.filter_alt_outlined,
-                                  size: 18,
-                                ),
-                                label: ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 120,
-                                  ),
-                                  child: Text(
-                                    activeSource == null
-                                        ? '全部来源'
-                                        : (sourceNames[activeSource] ?? '来源'),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(0, 48),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                if (all.isEmpty)
-                  const SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: EmptyState(
-                      icon: Icons.history_rounded,
-                      title: '还没有观看记录',
-                      message: '开始播放后，进度会自动保存在本机',
-                    ),
-                  )
-                else if (filtered.isEmpty)
-                  const SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: EmptyState(
-                      icon: Icons.search_off_rounded,
-                      title: '没有匹配的记录',
-                      message: '换个关键词，或切换上方来源试试',
-                    ),
-                  )
-                else
-                  SliverPadding(
-                    padding: EdgeInsets.fromLTRB(
-                      narrow ? 18 : 28,
-                      0,
-                      narrow ? 18 : 28,
-                      12,
-                    ),
-                    sliver: SliverList.separated(
+              ),
+            if (all.isEmpty)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: EmptyState(
+                  icon: Icons.history_rounded,
+                  title: '还没有观看记录',
+                  message: '开始播放后，进度会自动保存在本机',
+                ),
+              )
+            else if (filtered.isEmpty)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: EmptyState(
+                  icon: Icons.search_off_rounded,
+                  title: '没有匹配的记录',
+                  message: '换个关键词，或切换上方来源试试',
+                ),
+              )
+            else
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(gutter, 0, gutter, 12),
+                sliver: SliverLayoutBuilder(
+                  builder: (context, layout) {
+                    final count = ((layout.crossAxisExtent + 20) / 292)
+                        .floor()
+                        .clamp(1, 6);
+                    final scaler = MediaQuery.textScalerOf(context);
+                    final list = count == 1 || scaler.scale(14) > 20;
+                    Widget tile(BuildContext context, int index) {
+                      final item = filtered[index];
+                      return _HistoryTile(
+                        key: ValueKey((app.activeMemberKey, item.key)),
+                        list: list,
+                        item: item,
+                        onTap: () => _resume(context, item),
+                        onSecondaryLongPress: () =>
+                            app.requestSearch(item.name),
+                        onDelete: () => app.removeHistory(item.key),
+                      );
+                    }
+
+                    if (list) {
+                      return SliverList.separated(
+                        itemCount: filtered.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 18),
+                        itemBuilder: tile,
+                      );
+                    }
+                    return SliverGrid.builder(
                       itemCount: filtered.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 10),
-                      itemBuilder: (context, index) {
-                        final item = filtered[index];
-                        return _HistoryTile(
-                          item: item,
-                          onTap: () => _resume(context, item),
-                          onSecondaryLongPress: () =>
-                              app.requestSearch(item.name),
-                          onDelete: () => app.removeHistory(item.key),
-                        );
-                      },
-                    ),
-                  ),
-                const SliverToBoxAdapter(child: SizedBox(height: 30)),
-              ],
-            ),
-          ),
+                      itemBuilder: tile,
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: count,
+                        mainAxisExtent:
+                            (layout.crossAxisExtent - (count - 1) * 20) /
+                                count *
+                                9 /
+                                16 +
+                            24 +
+                            (scaler.scale(16) + scaler.scale(13) * 2) * 1.5,
+                        crossAxisSpacing: 20,
+                        mainAxisSpacing: 20,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            const SliverToBoxAdapter(child: SizedBox(height: 30)),
+          ],
         );
       },
     );
@@ -715,11 +725,14 @@ class _AssociationManagerDialogState extends State<_AssociationManagerDialog> {
 
 class _HistoryTile extends StatelessWidget {
   const _HistoryTile({
+    super.key,
+    required this.list,
     required this.item,
     required this.onTap,
     required this.onSecondaryLongPress,
     required this.onDelete,
   });
+  final bool list;
   final HistoryItem item;
   final VoidCallback onTap;
   final VoidCallback onSecondaryLongPress;
@@ -728,85 +741,116 @@ class _HistoryTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return SecondaryLongPressDetector(
-      onLongPress: onSecondaryLongPress,
-      child: GlassPanel(
-        padding: const EdgeInsets.all(10),
-        borderRadius: 18,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: onTap,
-          child: Row(
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: SizedBox(
-                  width: 68,
-                  height: 96,
-                  child: PosterImage(
-                    name: item.name,
-                    year: '',
-                    sources: [(item.pic, const {})],
-                    cacheWidth: 200,
-                    placeholder: ColoredBox(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.14),
+    final colors = theme.colorScheme;
+    final cover = AspectRatio(
+      aspectRatio: 16 / 9,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            PosterImage(
+              name: item.name,
+              year: '',
+              sources: [(item.pic, const {})],
+              cacheWidth: list ? 320 : 640,
+              placeholder: ColoredBox(color: colors.surfaceContainerHighest),
+            ),
+            Align(
+              alignment: Alignment.bottomLeft,
+              child: Padding(
+                padding: EdgeInsets.all(list ? 8 : 14),
+                child: DecoratedBox(
+                  decoration: const BoxDecoration(
+                    color: Colors.black54,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.play_arrow_rounded,
+                      size: list ? 16 : 22,
+                      color: Colors.white,
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    HoverMarqueeText(
-                      item.name,
-                      style: theme.textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${item.episodeName.isEmpty ? item.remarks : item.episodeName} · ${item.sourceName}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.70,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(999),
-                      child: LinearProgressIndicator(
-                        value: item.progress,
-                        minHeight: 4,
-                        backgroundColor:
-                            theme.colorScheme.surfaceContainerHighest,
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      item.progress > 0.01
-                          ? '已看 ${(item.progress * 100).round()}% · ${_timeAgo(item.updatedAt)}'
-                          : _timeAgo(item.updatedAt),
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.60,
-                        ),
-                      ),
-                    ),
-                  ],
+            ),
+            if (item.progress > 0)
+              Align(
+                alignment: Alignment.bottomCenter,
+                child: LinearProgressIndicator(
+                  value: item.progress,
+                  minHeight: 4,
+                  backgroundColor: Colors.black54,
+                  color: colors.primary,
                 ),
               ),
-              IconButton(
-                tooltip: '移除此记录',
-                onPressed: onDelete,
-                icon: const Icon(Icons.close_rounded, size: 18),
+          ],
+        ),
+      ),
+    );
+    final meta = theme.textTheme.bodySmall?.copyWith(
+      color: colors.onSurfaceVariant,
+    );
+    final episode = item.episodeName.isEmpty ? item.remarks : item.episodeName;
+    final caption = Row(
+      children: [
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              HoverMarqueeText(item.name, style: theme.textTheme.titleMedium),
+              const SizedBox(height: 4),
+              if (episode.isNotEmpty || item.sourceName.isNotEmpty)
+                Text(
+                  [
+                    episode,
+                    item.sourceName,
+                  ].where((s) => s.isNotEmpty).join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: meta,
+                ),
+              Text(
+                item.progress > 0.01
+                    ? '已看 ${(item.progress * 100).round()}% · ${_timeAgo(item.updatedAt)}'
+                    : _timeAgo(item.updatedAt),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: meta,
               ),
             ],
           ),
         ),
+        IconButton(
+          tooltip: '移除此记录',
+          onPressed: onDelete,
+          icon: const Icon(Icons.close_rounded, size: 18),
+        ),
+      ],
+    );
+    return SecondaryLongPressDetector(
+      onLongPress: onSecondaryLongPress,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: list
+            ? Row(
+                children: [
+                  Flexible(
+                    flex: 2,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 216),
+                      child: cover,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(flex: 3, child: caption),
+                ],
+              )
+            : Column(children: [cover, const SizedBox(height: 10), caption]),
       ),
     );
   }

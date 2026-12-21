@@ -294,7 +294,7 @@ class TvCategoryPill extends StatelessWidget {
       builder: (context, active) => AnimatedContainer(
         duration: ImmersiveTokens.focusDuration,
         curve: ImmersiveTokens.focusCurve,
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         decoration: BoxDecoration(
           color: selected
               ? theme.colorScheme.primary.withValues(alpha: 0.18)
@@ -304,7 +304,7 @@ class TvCategoryPill extends StatelessWidget {
             color: active
                 ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
                 : Colors.transparent,
-            width: active ? ImmersiveTokens.ringWidth : 1,
+            width: ImmersiveTokens.ringWidth,
           ),
           boxShadow: active
               ? ImmersiveTokens.focusShadow(theme.colorScheme.primary)
@@ -324,6 +324,7 @@ class TvCategoryPill extends StatelessWidget {
             Text(
               group.title,
               style: theme.textTheme.titleSmall?.copyWith(
+                fontSize: ImmersiveTokens.fontBody,
                 fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
                 color: selected
                     ? theme.colorScheme.primary
@@ -422,89 +423,90 @@ class TvSettingRow extends StatelessWidget {
     final accent = destructive
         ? theme.colorScheme.error
         : theme.colorScheme.primary;
-    return Opacity(
-      opacity: enabled ? 1 : 0.42,
-      child: ImmersiveFocusable(
-        focusNode: focusNode,
-        onHorizontalStep: onHorizontalStep,
-        onTap: enabled ? (onTap ?? () {}) : () {},
-        builder: (context, active) => AnimatedContainer(
-          duration: ImmersiveTokens.focusDuration,
-          curve: ImmersiveTokens.focusCurve,
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-          decoration: BoxDecoration(
-            color: active
-                ? accent.withValues(alpha: 0.16)
-                : Colors.white.withValues(alpha: 0.04),
-            borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
-            border: Border.all(
+    return ExcludeFocus(
+      excluding: !enabled,
+      child: Opacity(
+        opacity: enabled ? 1 : 0.42,
+        child: ImmersiveFocusable(
+          focusNode: focusNode,
+          onHorizontalStep: onHorizontalStep,
+          onTap: enabled ? (onTap ?? () {}) : () {},
+          builder: (context, active) => AnimatedContainer(
+            duration: ImmersiveTokens.focusDuration,
+            curve: ImmersiveTokens.focusCurve,
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+            decoration: BoxDecoration(
               color: active
-                  ? ImmersiveTokens.focusRing(accent)
-                  : ImmersiveTokens.stroke,
-              width: active ? ImmersiveTokens.ringWidth : 1,
-            ),
-            boxShadow: active
-                ? ImmersiveTokens.focusShadow(accent)
-                : const <BoxShadow>[],
-          ),
-          child: Row(
-            children: [
-              Icon(
-                icon,
-                size: 22,
-                color: destructive
-                    ? accent
-                    : theme.colorScheme.onSurface.withValues(alpha: 0.72),
+                  ? accent.withValues(alpha: 0.16)
+                  : Colors.white.withValues(alpha: 0.04),
+              borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
+              border: Border.all(
+                color: active
+                    ? ImmersiveTokens.focusRing(accent)
+                    : Colors.transparent,
+                width: ImmersiveTokens.ringWidth,
               ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        color: destructive ? accent : null,
-                      ),
-                    ),
-                    if (hint != null && hint!.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          hint!,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.58,
-                            ),
-                            height: 1.35,
-                          ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 22,
+                  color: destructive
+                      ? accent
+                      : theme.colorScheme.onSurface.withValues(alpha: 0.72),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: destructive ? accent : null,
                         ),
                       ),
-                  ],
-                ),
-              ),
-              if (value != null && value!.isNotEmpty) ...[
-                const SizedBox(width: 12),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 220),
-                  child: Text(
-                    value!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      color: theme.colorScheme.onSurface.withValues(
-                        alpha: 0.78,
-                      ),
-                      fontWeight: FontWeight.w600,
-                    ),
+                      if (hint != null && hint!.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            hint!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: ImmersiveTokens.fontLabel,
+                              color: theme.colorScheme.onSurface.withValues(
+                                alpha: 0.70,
+                              ),
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
+                if (value != null && value!.isNotEmpty) ...[
+                  const SizedBox(width: 12),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 220),
+                    child: Text(
+                      value!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: theme.colorScheme.onSurface.withValues(
+                          alpha: 0.78,
+                        ),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+                if (trailing != null) ...[const SizedBox(width: 10), trailing!],
               ],
-              if (trailing != null) ...[const SizedBox(width: 10), trailing!],
-            ],
+            ),
           ),
         ),
       ),
@@ -667,7 +669,7 @@ class TvDialogButton extends StatelessWidget {
             color: active
                 ? ImmersiveTokens.focusRing(accent)
                 : ImmersiveTokens.stroke,
-            width: active ? ImmersiveTokens.ringWidth : 1,
+            width: ImmersiveTokens.ringWidth,
           ),
         ),
         child: Text(

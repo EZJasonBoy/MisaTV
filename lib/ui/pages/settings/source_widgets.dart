@@ -729,8 +729,6 @@ class _SiteSummary extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         _KindBadge(text: site.kindLabel, ok: app.isSiteUsable(site)),
-        const SizedBox(width: 8),
-        Text('点击展开切换', style: hint),
       ],
     );
   }
@@ -764,12 +762,14 @@ class _LiveSummary extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        Text(
-          '${app.activeLiveProfile?.name ?? '本地线路'} · ${app.lives.length} 条',
-          style: hint,
+        Flexible(
+          child: Text(
+            '${app.activeLiveProfile?.name ?? '本地线路'} · ${app.lives.length} 条',
+            style: hint,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
-        const SizedBox(width: 8),
-        Text('点击展开切换', style: hint),
       ],
     );
   }
@@ -838,8 +838,6 @@ class _ProfileSummary extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         Text('${app.vodProfiles.length} 个点播', style: hint),
-        const SizedBox(width: 8),
-        Text('点击展开管理', style: hint),
       ],
     );
   }
@@ -2128,7 +2126,9 @@ class _KindBadge extends StatelessWidget {
         style: TextStyle(
           fontSize: 9,
           fontWeight: FontWeight.w700,
-          color: ok ? theme.colorScheme.primary : theme.colorScheme.error,
+          color: ok
+              ? AppTheme.accentForeground(theme.colorScheme)
+              : theme.colorScheme.error,
         ),
       ),
     );

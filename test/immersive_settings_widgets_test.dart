@@ -12,6 +12,37 @@ Widget _host(TvItem item) => MaterialApp(
 );
 
 void main() {
+  testWidgets('方向键跳过不可用的设置行', (tester) async {
+    final nodes = List.generate(3, (_) => FocusNode());
+    addTearDown(() {
+      for (final node in nodes) {
+        node.dispose();
+      }
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              for (var i = 0; i < 3; i++)
+                TvSettingRow(
+                  icon: Icons.settings,
+                  title: '设置 $i',
+                  enabled: i != 1,
+                  focusNode: nodes[i],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    nodes.first.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(nodes.last.hasPrimaryFocus, isTrue);
+  });
+
   testWidgets('开关行：点击即翻转，不进弹窗', (tester) async {
     var value = false;
     await tester.pumpWidget(

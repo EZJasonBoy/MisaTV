@@ -466,11 +466,11 @@ class AppState extends ChangeNotifier {
     if (detail.remarks.isNotEmpty) 'remarks': detail.remarks,
   };
 
-  void _reloadActiveHistoryFromStore(ViewerId viewer) {
+  void _reloadActiveHistoryFromStore(ViewerId viewer, {bool notify = true}) {
     if (viewer != activeViewerId) return;
     history = store.loadHistory()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    notifyListeners();
+    if (notify) notifyListeners();
   }
 
   /// 主窗口真实播放器的打开/进度保存：统一走成员会话校验 + 目标增量写入。
@@ -4978,10 +4978,11 @@ class AppState extends ChangeNotifier {
 
   Future<bool> recordViewingEvents(
     ViewerId viewer,
-    Iterable<ViewingEvent> events,
-  ) async {
+    Iterable<ViewingEvent> events, {
+    bool notify = true,
+  }) async {
     final ok = await ViewingEventStore(store, viewerId: viewer).append(events);
-    if (ok) notifyListeners();
+    if (ok && notify) notifyListeners();
     return ok;
   }
 
@@ -5571,6 +5572,7 @@ class AppState extends ChangeNotifier {
     int durationMs,
     int now, {
     String? episodeToken,
+    required bool notify,
   }) async {
     final ok = await updateHistoryProgressInStore(
       store: store,
@@ -5583,7 +5585,7 @@ class AppState extends ChangeNotifier {
       keepLimit: _historyKeepLimit,
       expectedEpisodeToken: episodeToken,
     );
-    if (ok) _reloadActiveHistoryFromStore(viewer);
+    if (ok) _reloadActiveHistoryFromStore(viewer, notify: notify);
   }
 
   Future<void> updateHistoryProgress(
@@ -5592,6 +5594,7 @@ class AppState extends ChangeNotifier {
     int durationMs, {
     ViewerId? viewerId,
     String? episodeToken,
+    bool notify = true,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final requestedViewer = viewerId ?? activeViewerId;
@@ -5604,6 +5607,7 @@ class AppState extends ChangeNotifier {
         durationMs,
         now,
         episodeToken: episodeToken,
+        notify: notify,
       );
       return;
     }
@@ -5645,7 +5649,7 @@ class AppState extends ChangeNotifier {
       );
       if (decision.accepted ||
           decision.reason == MergeReason.duplicateIgnored) {
-        _reloadActiveHistoryFromStore(binding.viewerId);
+        _reloadActiveHistoryFromStore(binding.viewerId, notify: notify);
       } else if (decision.message == 'historyPersistFailed') {
         AppLog.w('viewer', '主窗口历史进度写入失败');
       }
@@ -5658,6 +5662,7 @@ class AppState extends ChangeNotifier {
       durationMs,
       now,
       episodeToken: episodeToken,
+      notify: notify,
     );
   }
 

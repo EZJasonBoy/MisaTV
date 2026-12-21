@@ -68,11 +68,12 @@ class ImmersiveHistoryPage extends StatelessWidget {
                 ),
             ],
           ),
-          const SizedBox(height: 22),
+          SizedBox(height: embedded ? 8 : 22),
           Expanded(
             child: items.isEmpty
                 ? const Center(
                     child: ImmersiveEmpty(
+                      icon: Icons.history_rounded,
                       title: '还没有观看记录',
                       message: '从首页或搜索打开一部影片，播放进度会自动记录',
                     ),
@@ -137,7 +138,9 @@ class ImmersiveHistoryPage extends StatelessWidget {
                             : '${item.episodeName} · ${item.sourceName}',
                         historyPoster: true,
                         fallback: item.pic,
-                        badge: item.episodeName,
+                        badge: item.positionMs > 0
+                            ? immersivePosition(item.positionMs)
+                            : '',
                         progress: item.progress,
                         showText: false,
                         width: double.infinity,

@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../app.dart';
+import '../../core/app_variant.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/vod.dart';
 import '../../services/discover/cover_images.dart';
@@ -199,23 +199,25 @@ int immersiveDecodeWidth(double logicalWidth, double dpr) =>
 /// 只在图片实际是横图时才显示：封面来源偶尔会把竖版海报标成 16:9，
 /// 直接铺到 Hero / 卡片上就是「竖版异形图」。
 ///
-/// 解码后的宽高才是可信的；比例不足时整块留空，让下面的渐变兜底。
+/// 按解码尺寸判断；仅支持独立海报的区域允许在右侧展示竖图。
 class _AspectSafeImage extends StatefulWidget {
   const _AspectSafeImage({
     required this.image,
     this.fit = BoxFit.cover,
     this.filterQuality = FilterQuality.medium,
     this.onResolved,
+    this.allowPoster = false,
   });
 
   final ImageProvider image;
   final BoxFit fit;
   final FilterQuality filterQuality;
+  final bool allowPoster;
 
-  /// 解码完成后的结果：true = 横图已显示，false = 比例不合格 / 加载失败。
+  /// 解码完成后的结果：true = 已显示，false = 比例不合格 / 加载失败。
   final ValueChanged<bool>? onResolved;
 
-  /// 低于这个宽高比的图片一律不显示（竖版海报 / 4:3 截图）。
+  /// 横幅最低宽高比。支持独立海报的区域可单独展示竖图。
   static const double minRatio = 1.4;
 
   @override
@@ -224,6 +226,7 @@ class _AspectSafeImage extends StatefulWidget {
 
 class _AspectSafeImageState extends State<_AspectSafeImage> {
   bool? _accepted;
+  bool _poster = false;
   ImageStream? _stream;
   ImageStreamListener? _listener;
 
@@ -236,7 +239,8 @@ class _AspectSafeImageState extends State<_AspectSafeImage> {
   @override
   void didUpdateWidget(covariant _AspectSafeImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.image != widget.image) {
+    if (oldWidget.image != widget.image ||
+        oldWidget.allowPoster != widget.allowPoster) {
       // 新图解析可能是同步命中缓存；放到帧后再 setState，避免在 build 中标记脏。
       _detach();
       _accepted = null;
@@ -274,7 +278,8 @@ class _AspectSafeImageState extends State<_AspectSafeImage> {
               : info.image.width / info.image.height;
           stream.removeListener(listener);
           if (mounted) {
-            final accepted = ratio >= _AspectSafeImage.minRatio;
+            _poster = widget.allowPoster && ratio > 0 && ratio < 1;
+            final accepted = _poster || ratio >= _AspectSafeImage.minRatio;
             setState(() => _accepted = accepted);
             widget.onResolved?.call(accepted);
           }
@@ -297,6 +302,20 @@ class _AspectSafeImageState extends State<_AspectSafeImage> {
   @override
   Widget build(BuildContext context) {
     if (_accepted != true) return const SizedBox.shrink();
+    // 没有剧照时让原始竖版海报靠右展示，避免放大裁切，也省去全屏模糊。
+    if (_poster) {
+      return Align(
+        alignment: const Alignment(0.76, -0.2),
+        child: FractionallySizedBox(
+          heightFactor: 0.9,
+          child: Image(
+            image: widget.image,
+            fit: BoxFit.contain,
+            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          ),
+        ),
+      );
+    }
     return Image(
       image: widget.image,
       fit: widget.fit,
@@ -317,6 +336,7 @@ class ImmersiveBackdrop extends StatefulWidget {
     this.fit = BoxFit.cover,
     this.scrim = false,
     this.placeholderTitle = '',
+    this.allowPoster = false,
     this.artworkTitle = '',
     this.altTitle = '',
   });
@@ -333,6 +353,7 @@ class ImmersiveBackdrop extends StatefulWidget {
 
   /// 没有任何横图时，在占位渐变上显示片名，避免卡片只剩一块黑。
   final String placeholderTitle;
+  final bool allowPoster;
 
   /// 封面匹配使用的剧名；为空时用 [title]。
   final String artworkTitle;
@@ -348,8 +369,7 @@ class _ImmersiveBackdropState extends State<ImmersiveBackdrop> {
   Future<String?>? _future;
   String _key = '';
 
-  /// 竖版源海报会被 [_AspectSafeImage] 拦掉；只有真正显示了横图时才隐藏
-  /// 占位片名，避免卡片上「模糊海报 + 片名」叠在一起。
+  /// 仅当封面已显示时隐藏占位片名。
   final ValueNotifier<bool> _fallbackVisible = ValueNotifier<bool>(false);
 
   @override
@@ -405,54 +425,18 @@ class _ImmersiveBackdropState extends State<ImmersiveBackdrop> {
         return Stack(
           fit: StackFit.expand,
           children: [
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Color(0xFF1A231B),
-                    Color(0xFF0B0F0B),
-                    Color(0xFF141A14),
-                  ],
-                  stops: [0, 0.55, 1],
-                ),
-              ),
-            ),
-            // 源海报先模糊铺底：匹配横图要联网搜索 + 下载，等它回来之前
-            // 不再是一块纯黑；模糊后也看不出是把竖图裁成了 16:9。
+            const ColoredBox(color: ImmersiveTokens.canvas),
             if (fallback.isNotEmpty)
-              ClipRect(
-                child: ImageFiltered(
-                  imageFilter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-                  child: Opacity(
-                    opacity: 0.62,
-                    child: _AspectSafeImage(
-                      image: ResizeImage(NetworkImage(fallback), width: 420),
-                      fit: BoxFit.cover,
-                      filterQuality: FilterQuality.none,
-                      onResolved: (accepted) {
-                        _fallbackVisible.value = accepted;
-                      },
-                    ),
-                  ),
+              _AspectSafeImage(
+                image: ResizeImage(
+                  NetworkImage(fallback),
+                  width: widget.allowPoster ? decodeWidth.clamp(420, 960) : 420,
                 ),
-              ),
-            // 模糊海报上再压一层暗角，保证左上角标题 / 卡片文字仍然清楚。
-            if (fallback.isNotEmpty)
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Color(0x66000000),
-                      Color(0x22000000),
-                      Color(0x88000000),
-                    ],
-                    stops: [0, 0.5, 1],
-                  ),
-                ),
+                allowPoster: widget.allowPoster,
+                fit: BoxFit.cover,
+                onResolved: (accepted) {
+                  _fallbackVisible.value = accepted;
+                },
               ),
             if (placeholder.isNotEmpty)
               ValueListenableBuilder<bool>(
@@ -665,23 +649,13 @@ class _ImmersiveCardState extends State<ImmersiveCard> {
                   color: active
                       ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
                       : ImmersiveTokens.stroke,
-                  width: active ? ImmersiveTokens.ringWidth : 1,
+                  width: ImmersiveTokens.ringWidth,
                 ),
-                boxShadow: active
-                    ? [
-                        ...ImmersiveTokens.focusShadow(
-                          theme.colorScheme.primary,
-                        ),
-                        const BoxShadow(
-                          color: Color(0x80000000),
-                          blurRadius: 12,
-                          offset: Offset(0, 6),
-                        ),
-                      ]
-                    : const [],
               ),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(
+                  ImmersiveTokens.radiusCard - 2,
+                ),
                 child: AspectRatio(
                   // 沉浸货架 / 搜索 / 历史 / 收藏统一用竖版海报，
                   // 只有 Hero 与详情页背景才走横图补图逻辑。
@@ -818,7 +792,7 @@ class _ImmersiveCardState extends State<ImmersiveCard> {
                 widget.title,
                 externalHover: active,
                 style: theme.textTheme.titleSmall?.copyWith(
-                  fontSize: 15,
+                  fontSize: ImmersiveTokens.fontBody,
                   height: 1.25,
                   fontWeight: FontWeight.w800,
                 ),
@@ -829,7 +803,8 @@ class _ImmersiveCardState extends State<ImmersiveCard> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelSmall?.copyWith(
-                    color: Colors.white.withValues(alpha: 0.58),
+                    color: Colors.white70,
+                    fontSize: ImmersiveTokens.fontCaption,
                   ),
                 ),
             ],
@@ -908,14 +883,13 @@ class ImmersiveWideCard extends StatelessWidget {
                   color: active
                       ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
                       : ImmersiveTokens.stroke,
-                  width: active ? ImmersiveTokens.ringWidth : 1,
+                  width: ImmersiveTokens.ringWidth,
                 ),
-                boxShadow: active
-                    ? ImmersiveTokens.focusShadow(theme.colorScheme.primary)
-                    : const [],
               ),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(
+                  ImmersiveTokens.radiusWideCard - 2,
+                ),
                 child: AspectRatio(
                   aspectRatio: 16 / 9,
                   child: Stack(
@@ -1159,36 +1133,33 @@ class _ImmersiveShelfState extends State<ImmersiveShelf> {
       children: [
         Row(
           children: [
-            Container(
-              width: 4,
-              height: 24,
-              decoration: BoxDecoration(
-                color: theme.colorScheme.primary,
-                borderRadius: BorderRadius.circular(4),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Text(
-              widget.title,
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w900,
-                letterSpacing: -0.2,
+            Flexible(
+              child: Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontSize: ImmersiveTokens.fontH3,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
             const SizedBox(width: 12),
             if (widget.trailing != null) widget.trailing!,
-            const Spacer(),
-            _ShelfArrow(
-              icon: Icons.chevron_left_rounded,
-              enabled: _canBack,
-              onTap: () => _page(-1),
-            ),
-            const SizedBox(width: 6),
-            _ShelfArrow(
-              icon: Icons.chevron_right_rounded,
-              enabled: _canForward,
-              onTap: () => _page(1),
-            ),
+            if (!kMisaTv) ...[
+              const Spacer(),
+              _ShelfArrow(
+                icon: Icons.chevron_left_rounded,
+                enabled: _canBack,
+                onTap: () => _page(-1),
+              ),
+              const SizedBox(width: 6),
+              _ShelfArrow(
+                icon: Icons.chevron_right_rounded,
+                enabled: _canForward,
+                onTap: () => _page(1),
+              ),
+            ],
           ],
         ),
         const SizedBox(height: 12),
@@ -1200,8 +1171,7 @@ class _ImmersiveShelfState extends State<ImmersiveShelf> {
               controller: _controller,
               scrollDirection: Axis.horizontal,
               clipBehavior: Clip.none,
-              // 上下留白要容纳焦点放大（1.08）与发光，否则聚焦卡片会贴到相邻货架。
-              padding: const EdgeInsets.fromLTRB(5, 18, 5, 24),
+              padding: const EdgeInsets.only(top: 6, bottom: 12),
               physics: const BouncingScrollPhysics(),
               itemCount: widget.itemCount,
               separatorBuilder: (_, _) => const SizedBox(width: 16),
@@ -1308,6 +1278,7 @@ class ImmersiveHero extends StatefulWidget {
     required this.items,
     this.height = 520,
     this.autoRotate = true,
+    this.railExpanded = false,
   });
 
   final List<ImmersiveHeroItem> items;
@@ -1316,6 +1287,7 @@ class ImmersiveHero extends StatefulWidget {
   /// 桌面大屏可以缓慢轮播；TV 版默认关闭，画面只随遥控器焦点切换，
   /// 避免用户阅读时推荐位自己跳走。
   final bool autoRotate;
+  final bool railExpanded;
 
   @override
   State<ImmersiveHero> createState() => _ImmersiveHeroState();
@@ -1324,6 +1296,12 @@ class ImmersiveHero extends StatefulWidget {
 class _ImmersiveHeroState extends State<ImmersiveHero> {
   final PageController _controller = PageController();
   final Map<int, FocusNode> _actionFocusNodes = {};
+  final Map<int, FocusNode> _secondaryNodes = {};
+
+  FocusNode _secondaryFocus(int index) => _secondaryNodes.putIfAbsent(
+    index,
+    () => FocusNode(debugLabel: 'immersive-hero-secondary-$index'),
+  );
   Timer? _timer;
   Timer? _prefetchTimer;
   int _index = 0;
@@ -1361,8 +1339,11 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
       if (items.isEmpty) return;
       final artwork = AppScope.of(context).artworkService;
       final dpr = MediaQuery.devicePixelRatioOf(context);
+      // 用轮播视口的实际宽度，侧栏占用的区域不应产生第二个图片缓存键。
       final decodeWidth = immersiveDecodeWidth(
-        MediaQuery.sizeOf(context).width,
+        _controller.hasClients && _controller.position.hasViewportDimension
+            ? _controller.position.viewportDimension
+            : MediaQuery.sizeOf(context).width,
         dpr,
       );
       // 只预取当前及接下来 3 张：全局图片缓存是 48MB，1920 宽的 Hero
@@ -1438,7 +1419,10 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
     _timer?.cancel();
     _prefetchTimer?.cancel();
     _controller.dispose();
-    for (final node in _actionFocusNodes.values) {
+    for (final node in [
+      ..._actionFocusNodes.values,
+      ..._secondaryNodes.values,
+    ]) {
       node.dispose();
     }
     super.dispose();
@@ -1458,24 +1442,10 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
         child: Stack(
           children: [
             Focus(
-              // Hero 本体不抢焦点；当内部主按钮获得焦点时，左右键仍由这里
-              // 接收并切换推荐，确定键由 ImmersiveFocusable 激活。
+              // 整个操作组拥有焦点时暂停桌面轮播，避免操作期间换片。
               canRequestFocus: false,
               skipTraversal: true,
-              onKeyEvent: (_, event) {
-                if (event is! KeyDownEvent) return KeyEventResult.ignored;
-                if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-                  return _step(-1)
-                      ? KeyEventResult.handled
-                      : KeyEventResult.ignored;
-                }
-                if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-                  return _step(1)
-                      ? KeyEventResult.handled
-                      : KeyEventResult.ignored;
-                }
-                return KeyEventResult.ignored;
-              },
+              onFocusChange: (focused) => _interacting = focused,
               child: ScrollConfiguration(
                 behavior: const MouseDragScrollBehavior(),
                 child: PageView.builder(
@@ -1503,6 +1473,7 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
                           year: item.year,
                           altTitle: item.originalTitle,
                           fallback: item.fallback,
+                          allowPoster: m.useRail,
                         ),
                         const DecoratedBox(
                           decoration: BoxDecoration(
@@ -1511,9 +1482,9 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
                               end: Alignment.centerRight,
                               colors: [
                                 ImmersiveTokens.heroScrimLeft,
-                                Color(0x00080C09),
+                                Color(0x00101216),
                               ],
-                              stops: [0.0, 0.74],
+                              stops: [0.0, 0.68],
                             ),
                           ),
                         ),
@@ -1527,25 +1498,10 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
                                 Colors.transparent,
                                 ImmersiveTokens.canvas,
                               ],
-                              stops: [0, 0.32, 1],
+                              stops: [0, 0.52, 1],
                             ),
                           ),
                         ),
-                        if (!m.compact && !m.short)
-                          Positioned(
-                            right: m.heroInset,
-                            top: 86,
-                            child: Text(
-                              (index + 1).toString().padLeft(2, '0'),
-                              style: TextStyle(
-                                fontSize: 148,
-                                height: 1,
-                                fontWeight: FontWeight.w900,
-                                color: Colors.white.withValues(alpha: 0.055),
-                                letterSpacing: -8,
-                              ),
-                            ),
-                          ),
                         Positioned(
                           left: m.heroInset,
                           right: m.heroInset,
@@ -1570,35 +1526,32 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
                                   countries: item.countries,
                                   fallback: item.subtitle,
                                 );
-                                final heroTextMaxWidth = m.compact || m.short
-                                    ? MediaQuery.sizeOf(context).width -
-                                          m.heroInset * 2
-                                    : double.infinity;
+                                final heroTextMaxWidth =
+                                    (m.size.width -
+                                            m.contentLeft -
+                                            m.heroInset * 2)
+                                        .clamp(0.0, double.infinity) *
+                                    (m.useRail ? 0.68 : 1);
+                                final metadata = [
+                                  if (item.year.isNotEmpty) item.year,
+                                  if (tagline.isNotEmpty) tagline,
+                                ].join('  ·  ');
                                 // 横屏手机：竖排标题与右侧信息并排，标题不能占满整行。
                                 final verticalTitleWidth = m.short
                                     ? heroTextMaxWidth * 0.58
                                     : heroTextMaxWidth;
                                 final info = _HeroInfoColumn(
                                   item: item,
-                                  compact: plan.vertical,
                                   descriptionWidth: plan.vertical
                                       ? (m.short
                                             ? heroTextMaxWidth * 0.36
                                             : (m.compact
                                                   ? heroTextMaxWidth
                                                   : 560))
-                                      : (m.compact || m.short
-                                            ? heroTextMaxWidth
-                                            : 720),
+                                      : heroTextMaxWidth.clamp(0.0, 720.0),
                                   // 手机上少给一行简介，把主按钮留在可视区内。
-                                  descriptionLines: m.compact || m.short
-                                      ? 2
-                                      : 3,
-                                  onFocusChange: (value) {
-                                    if (_interacting != value) {
-                                      setState(() => _interacting = value);
-                                    }
-                                  },
+                                  descriptionLines: widget.height < 380 ? 1 : 2,
+                                  secondaryFocus: _secondaryFocus(index),
                                   onStep: (direction) =>
                                       _step(direction, preserveFocus: true),
                                   focusNode: _actionFocus(index),
@@ -1626,8 +1579,7 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
                                                       double.infinity,
                                                     )
                                                     .toDouble(),
-                                            overline:
-                                                '今日推荐  ·  ${(index + 1).toString().padLeft(2, '0')} / ${items.length.toString().padLeft(2, '0')}',
+                                            overline: metadata,
                                           ),
                                           SizedBox(width: m.short ? 16 : 26),
                                           Flexible(child: info),
@@ -1645,8 +1597,7 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
                                                         : 220))
                                                 .clamp(80.0, double.infinity)
                                                 .toDouble(),
-                                        overline:
-                                            '今日推荐  ·  ${(index + 1).toString().padLeft(2, '0')} / ${items.length.toString().padLeft(2, '0')}  ·  $tagline',
+                                        overline: metadata,
                                       ),
                                       info,
                                     ],
@@ -1663,52 +1614,64 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
               ),
             ),
             if (items.length > 1)
-              Positioned(
-                right: m.compact || m.short ? 16 : 56,
-                bottom: m.compact || m.short ? 16 : 58,
+              // 与外壳的绘制平移相抵，让页码和左右按钮始终在可视区内。
+              AnimatedPositioned(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                right:
+                    m.heroInset +
+                    (widget.railExpanded && m.useRail
+                        ? m.railExpandedWidth - m.railCollapsedWidth
+                        : 0),
+                bottom: m.compact || m.short ? 6 : m.heroBottom + 6,
                 child: Row(
                   children: [
-                    for (var i = 0; i < items.length; i++)
-                      Semantics(
-                        button: true,
-                        selected: i == _index,
-                        label: '推荐 ${i + 1}',
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => _controller.animateToPage(
-                            i,
-                            duration: const Duration(milliseconds: 450),
-                            curve: Curves.easeOutCubic,
-                          ),
-                          child: SizedBox(
-                            width: 28,
-                            height: 32,
-                            child: Center(
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 200),
-                                width: i == _index ? 24 : 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  color: i == _index
-                                      ? theme.colorScheme.primary
-                                      : Colors.white.withValues(alpha: 0.28),
-                                  borderRadius: BorderRadius.circular(99),
+                    if (!m.compact &&
+                        !m.short &&
+                        (kMisaTv || m.size.width >= 1100))
+                      for (var i = 0; i < items.length; i++)
+                        Semantics(
+                          button: true,
+                          selected: i == _index,
+                          label: '推荐 ${i + 1}',
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => _controller.animateToPage(
+                              i,
+                              duration: const Duration(milliseconds: 450),
+                              curve: Curves.easeOutCubic,
+                            ),
+                            child: SizedBox(
+                              width: 28,
+                              height: 32,
+                              child: Center(
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 200),
+                                  width: i == _index ? 24 : 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: i == _index
+                                        ? theme.colorScheme.primary
+                                        : Colors.white.withValues(alpha: 0.28),
+                                    borderRadius: BorderRadius.circular(99),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
+                    if (!kMisaTv) ...[
+                      const SizedBox(width: 14),
+                      _HeroArrow(
+                        icon: Icons.chevron_left_rounded,
+                        onTap: () => _step(-1, preserveFocus: true),
                       ),
-                    const SizedBox(width: 18),
-                    _HeroArrow(
-                      icon: Icons.chevron_left_rounded,
-                      onTap: () => _step(-1, preserveFocus: true),
-                    ),
-                    const SizedBox(width: 8),
-                    _HeroArrow(
-                      icon: Icons.chevron_right_rounded,
-                      onTap: () => _step(1, preserveFocus: true),
-                    ),
+                      const SizedBox(width: 8),
+                      _HeroArrow(
+                        icon: Icons.chevron_right_rounded,
+                        onTap: () => _step(1, preserveFocus: true),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1723,48 +1686,32 @@ class _ImmersiveHeroState extends State<ImmersiveHero> {
 class _HeroInfoColumn extends StatelessWidget {
   const _HeroInfoColumn({
     required this.item,
-    required this.compact,
     required this.descriptionWidth,
     this.descriptionLines = 3,
-    this.onFocusChange,
+    required this.secondaryFocus,
     this.onStep,
     this.focusNode,
   });
 
   final ImmersiveHeroItem item;
-  final bool compact;
   final double descriptionWidth;
 
   /// 简介最多显示几行（手机上收紧，保证主按钮留在可视区内）。
   final int descriptionLines;
-  final ValueChanged<bool>? onFocusChange;
+  final FocusNode secondaryFocus;
   final bool Function(int direction)? onStep;
   final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final hasSecondary =
+        item.secondaryLabel.isNotEmpty && item.onSecondaryTap != null;
+    final small = MediaQuery.sizeOf(context).height < 640;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (item.year.isNotEmpty)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-            ),
-            child: Text(
-              item.year,
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: Colors.white.withValues(alpha: 0.86),
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.8,
-              ),
-            ),
-          ),
         if (item.description.isNotEmpty) ...[
           const SizedBox(height: 12),
           ConstrainedBox(
@@ -1772,7 +1719,7 @@ class _HeroInfoColumn extends StatelessWidget {
             child: Text(
               item.description,
               // 竖排标题时信息栏挤在条幅右侧，只给两行；其余按调用方给的行数。
-              maxLines: compact ? 2 : descriptionLines,
+              maxLines: descriptionLines,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodyLarge?.copyWith(
                 color: Colors.white.withValues(alpha: 0.78),
@@ -1782,135 +1729,155 @@ class _HeroInfoColumn extends StatelessWidget {
             ),
           ),
         ],
-        const SizedBox(height: 22),
+        SizedBox(height: small ? 12 : 20),
         Wrap(
-          spacing: 14,
-          runSpacing: 12,
-          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 10,
           children: [
-            ImmersiveFocusable(
+            ImmersiveAction(
               focusNode: focusNode,
+              label: item.actionLabel,
+              icon: switch (item.actionLabel) {
+                '查看详情' => Icons.info_outline_rounded,
+                '搜索片源' => Icons.search_rounded,
+                _ => Icons.play_arrow_rounded,
+              },
               onTap: item.onTap,
-              onFocusChange: onFocusChange,
-              onHorizontalStep: onStep,
-              builder: (context, active) => AnimatedScale(
-                scale: active ? ImmersiveTokens.scaleButton : 1,
-                duration: ImmersiveTokens.focusDuration,
-                curve: ImmersiveTokens.focusCurve,
-                child: Container(
-                  height: 64,
-                  padding: const EdgeInsets.only(left: 8, right: 20),
-                  decoration: BoxDecoration(
-                    color: active
-                        ? theme.colorScheme.primary
-                        : const Color(0xFFF4F6F2),
-                    borderRadius: BorderRadius.circular(
-                      ImmersiveTokens.radiusButton,
-                    ),
-                    boxShadow: active
-                        ? ImmersiveTokens.focusShadow(theme.colorScheme.primary)
-                        : const [
-                            BoxShadow(
-                              color: Color(0x66000000),
-                              blurRadius: 14,
-                              offset: Offset(0, 6),
-                            ),
-                          ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CircleAvatar(
-                        radius: 20,
-                        backgroundColor: active
-                            ? Colors.white.withValues(alpha: 0.18)
-                            : const Color(0xFF172018),
-                        child: Icon(
-                          Icons.play_arrow_rounded,
-                          size: 26,
-                          color: active
-                              ? theme.colorScheme.onPrimary
-                              : Colors.white,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Text(
-                        item.actionLabel,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: active
-                              ? theme.colorScheme.onPrimary
-                              : const Color(0xFF111710),
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                      const SizedBox(width: 18),
-                      Icon(
-                        Icons.arrow_forward_rounded,
-                        size: 20,
-                        color: active
-                            ? theme.colorScheme.onPrimary
-                            : const Color(0xFF111710),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              onHorizontalStep: (direction) {
+                if (direction > 0 && hasSecondary) {
+                  secondaryFocus.requestFocus();
+                  return true;
+                }
+                return onStep?.call(direction) ?? false;
+              },
             ),
-            if (item.secondaryLabel.isNotEmpty && item.onSecondaryTap != null)
-              ImmersiveFocusable(
+            if (hasSecondary)
+              ImmersiveAction(
+                focusNode: secondaryFocus,
+                label: item.secondaryLabel,
+                icon: item.secondaryLabel == '从头播放'
+                    ? Icons.replay_rounded
+                    : Icons.search_rounded,
+                primary: false,
                 onTap: item.onSecondaryTap!,
-                builder: (context, active) => AnimatedScale(
-                  scale: active ? ImmersiveTokens.scaleButton : 1,
-                  duration: ImmersiveTokens.focusDuration,
-                  curve: ImmersiveTokens.focusCurve,
-                  child: Container(
-                    height: 64,
-                    padding: const EdgeInsets.symmetric(horizontal: 22),
-                    decoration: BoxDecoration(
-                      color: active
-                          ? theme.colorScheme.primary.withValues(alpha: 0.18)
-                          : Colors.white.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(
-                        ImmersiveTokens.radiusButton,
-                      ),
-                      border: Border.all(
-                        color: active
-                            ? ImmersiveTokens.focusRing(
-                                theme.colorScheme.primary,
-                              )
-                            : ImmersiveTokens.strokeStrong,
-                        width: active ? ImmersiveTokens.ringWidth : 1,
-                      ),
-                      boxShadow: active
-                          ? ImmersiveTokens.focusShadow(
-                              theme.colorScheme.primary,
-                            )
-                          : const [],
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.info_outline_rounded,
-                          size: 22,
-                          color: Colors.white.withValues(alpha: 0.92),
-                        ),
-                        const SizedBox(width: 10),
-                        Text(
-                          item.secondaryLabel,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+                onHorizontalStep: (direction) {
+                  if (direction < 0) {
+                    focusNode?.requestFocus();
+                    return true;
+                  }
+                  return onStep?.call(direction) ?? false;
+                },
               ),
           ],
         ),
       ],
+    );
+  }
+}
+
+/// 续看卡和详情页共用媒体时间格式。
+String immersivePosition(int milliseconds) {
+  final time = Duration(milliseconds: milliseconds);
+  String two(int number) => number.toString().padLeft(2, '0');
+  return [
+    if (time.inHours > 0) time.inHours.toString(),
+    two(time.inMinutes.remainder(60)),
+    two(time.inSeconds.remainder(60)),
+  ].join(':');
+}
+
+class ImmersiveAction extends StatelessWidget {
+  const ImmersiveAction({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.onTap,
+    this.primary = true,
+    this.whitePrimary = false,
+    this.onMenu,
+    this.enabled = true,
+    this.autofocus = false,
+    this.onHorizontalStep,
+    this.focusNode,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool primary;
+  final bool whitePrimary;
+  final VoidCallback? onMenu;
+  final bool enabled;
+  final bool autofocus;
+  final bool Function(int direction)? onHorizontalStep;
+  final FocusNode? focusNode;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ImmersiveFocusable(
+      focusNode: focusNode,
+      autofocus: autofocus,
+      onHorizontalStep: onHorizontalStep,
+      onTap: enabled ? onTap : () {},
+      onLongPress: onMenu,
+      onSecondaryTap: onMenu,
+      builder: (context, active) => AnimatedScale(
+        scale: active ? ImmersiveTokens.scaleButton : 1,
+        duration: ImmersiveTokens.focusDuration,
+        curve: ImmersiveTokens.focusCurve,
+        child: Opacity(
+          opacity: enabled ? 1 : 0.48,
+          child: Container(
+            height: MediaQuery.sizeOf(context).height < 640 ? 48 : 56,
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            decoration: BoxDecoration(
+              color: primary
+                  ? (active && !whitePrimary
+                        ? theme.colorScheme.primary
+                        : const Color(0xFFF2F4F7))
+                  : Colors.white.withValues(alpha: active ? 0.18 : 0.09),
+              borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
+              border: Border.all(
+                color: (!primary || whitePrimary) && active
+                    ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
+                    : Colors.transparent,
+                width: ImmersiveTokens.ringWidth,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: 25,
+                  color: primary
+                      ? (active && !whitePrimary
+                            ? theme.colorScheme.onPrimary
+                            : const Color(0xFF101216))
+                      : Colors.white,
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w900,
+                      color: primary
+                          ? (active && !whitePrimary
+                                ? theme.colorScheme.onPrimary
+                                : const Color(0xFF101216))
+                          : Colors.white,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -2027,44 +1994,47 @@ class ImmersiveEmpty extends StatelessWidget {
     super.key,
     required this.title,
     this.message = '',
+    this.icon = Icons.video_library_outlined,
     this.action,
   });
 
   final String title;
   final String message;
+  final IconData icon;
   final Widget? action;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.wb_twilight_rounded,
-            size: 56,
-            color: Colors.white.withValues(alpha: 0.20),
-          ),
-          const SizedBox(height: 18),
-          Text(
-            title,
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          if (message.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: Colors.white.withValues(alpha: 0.55),
+      child: SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 580),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 44, color: theme.colorScheme.primary),
+              const SizedBox(height: 18),
+              Text(
+                title,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-            ),
-          ],
-          if (action != null) ...[const SizedBox(height: 20), action!],
-        ],
+              if (message.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: Colors.white.withValues(alpha: 0.55),
+                  ),
+                ),
+              ],
+              if (action != null) ...[const SizedBox(height: 20), action!],
+            ],
+          ),
+        ),
       ),
     );
   }

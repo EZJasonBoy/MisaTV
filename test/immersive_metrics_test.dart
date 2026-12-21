@@ -114,9 +114,18 @@ void main() {
     expect(m.heroTitleScale, lessThan(1));
   });
 
-  testWidgets('大屏：Hero 与标题保持原样', (tester) async {
+  testWidgets('大屏首屏能看见一整排续看横卡，片名保持原尺寸', (tester) async {
     final m = await _metrics(tester, const Size(1920, 1080));
     expect(m.heroTitleScale, 1);
-    expect(m.heroHeight, (1080 * 0.76).clamp(420.0, 820.0));
+    expect(
+      m.heroHeight + 64 + m.landscapeShelfHeight,
+      lessThanOrEqualTo(m.size.height),
+    );
+    final hd = await _metrics(tester, const Size(1280, 720));
+    expect(
+      hd.heroHeight + 64 + hd.landscapeShelfHeight,
+      lessThanOrEqualTo(hd.size.height),
+    );
+    expect(hd.heroInset, hd.gutter);
   });
 }

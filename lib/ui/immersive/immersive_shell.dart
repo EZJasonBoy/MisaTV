@@ -16,6 +16,7 @@ import 'immersive_rail.dart';
 import 'immersive_search_page.dart';
 import 'immersive_settings_page.dart';
 import 'immersive_widgets.dart';
+import 'immersive_tokens.dart';
 
 /// 沉浸观影模式的外壳：顶部细导航 + 全屏页面。
 class ImmersiveShell extends StatefulWidget {
@@ -45,6 +46,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   /// 上。留一点余量是为了手指划过图标栏边缘时不来回闪。
   static const _chromeLeave = Duration(milliseconds: 260);
   final FocusNode _chromeFocus = FocusNode(debugLabel: 'immersive-chrome');
+  final FocusNode _homeEntry = FocusNode(debugLabel: 'immersive-home-play');
   final FocusNode _railExit = FocusNode(debugLabel: 'immersive-rail-exit');
   bool get _windows =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
@@ -135,6 +137,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     _backConfirmation?.cancel();
     _chromeFocus.dispose();
     _railExit.dispose();
+    _homeEntry.dispose();
     for (final node in _tabNodes) {
       node.dispose();
     }
@@ -267,6 +270,21 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   KeyEventResult _railKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowRight &&
+        _index == 0 &&
+        _tabNodes.first.hasPrimaryFocus &&
+        _homeEntry.context != null &&
+        _homeEntry.canRequestFocus) {
+      _homeEntry.requestFocus();
+      unawaited(
+        Scrollable.ensureVisible(
+          _homeEntry.context!,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+          duration: const Duration(milliseconds: 160),
+        ),
+      );
+      return KeyEventResult.handled;
+    }
     if (key != LogicalKeyboardKey.arrowUp &&
         key != LogicalKeyboardKey.arrowDown) {
       return KeyEventResult.ignored;
@@ -312,7 +330,13 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   Widget _pageAt(BuildContext context, int index) {
     if (!_builtTabs.contains(index)) return const SizedBox.shrink();
     return switch (index) {
-      0 => const ImmersiveHomePage(),
+      0 => ImmersiveHomePage(
+        railExpanded: _directionalRail && _chromeVisible,
+        playFocus: _homeEntry,
+        railFocus: _directionalRail && ImmersiveMetrics.of(context).useRail
+            ? _tabNodes.first
+            : null,
+      ),
       1 => const ImmersiveSearchPage(),
       2 => const ImmersiveLivePage(),
       3 => const ImmersiveLibraryPage(),
@@ -463,7 +487,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
             _onBackRequest();
           },
           child: Scaffold(
-            backgroundColor: Colors.black,
+            backgroundColor: ImmersiveTokens.canvas,
             body: Listener(
               // 鼠标一动就唤出顶部栏；左侧栏由悬停 / 焦点驱动展开，
               // 不能随鼠标移动把内容区左侧的导航拉出来。
@@ -478,46 +502,26 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
               },
               child: Stack(
                 children: [
-                  // 所有内容页共用一层很淡的聚光背景。首页 Hero 仍占视觉主角，
-                  // 搜索 / 历史 / 收藏页不会像旧版一样只剩纯黑底。
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: RadialGradient(
-                            center: const Alignment(0.86, -0.12),
-                            radius: 1.15,
-                            colors: [
-                              app.accentColor.withValues(alpha: 0.13),
-                              Colors.transparent,
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: RadialGradient(
-                            center: const Alignment(-0.10, 1.05),
-                            radius: 0.95,
-                            colors: [
-                              app.accentColor.withValues(alpha: 0.05),
-                              Colors.transparent,
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
                   Positioned.fill(
                     child: _directionalRail && metrics.useRail
                         ? FocusScope(
                             skipTraversal: true,
                             onKeyEvent: _contentKey,
-                            child: pages,
+                            // 只平移绘制层，不让展开栏遮住片名与首张海报，
+                            // 也不在动画每一帧重排所有保活网格。
+                            child: AnimatedSlide(
+                              offset: Offset(
+                                _chromeVisible
+                                    ? (metrics.railExpandedWidth -
+                                              metrics.railCollapsedWidth) /
+                                          metrics.size.width
+                                    : 0,
+                                0,
+                              ),
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              child: pages,
+                            ),
                           )
                         : pages,
                   ),

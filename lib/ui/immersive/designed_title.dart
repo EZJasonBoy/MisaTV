@@ -120,8 +120,8 @@ class DesignedTitle extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: Colors.white.withValues(alpha: 0.74),
-              fontSize: 13 * scale,
-              letterSpacing: 2.6 * scale,
+              fontSize: (15 * scale).clamp(12.0, 15.0),
+              letterSpacing: 1.4 * scale,
               fontWeight: FontWeight.w600,
               shadows: const [Shadow(blurRadius: 12, color: Colors.black87)],
             ),
@@ -367,7 +367,7 @@ class DesignedTitle extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: Colors.white.withValues(alpha: 0.62),
-                fontSize: 13 * scale,
+                fontSize: (15 * scale).clamp(12.0, 15.0),
                 letterSpacing: 3 * scale,
                 fontWeight: FontWeight.w500,
                 shadows: const [Shadow(blurRadius: 10, color: Colors.black87)],

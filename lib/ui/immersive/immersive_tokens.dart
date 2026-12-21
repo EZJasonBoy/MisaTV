@@ -15,14 +15,14 @@ class ImmersiveTokens {
 
   // ---- 颜色 ---------------------------------------------------------------
 
-  /// 页面底色：近黑带一点冷绿，长时间观看不刺眼。
-  static const Color canvas = Color(0xFF050706);
+  /// 页面底色：中性石墨色，长时间观看不刺眼。
+  static const Color canvas = Color(0xFF101216);
 
   /// 一级表面：卡片 / 面板底。
-  static const Color surface1 = Color(0xFF0E1310);
+  static const Color surface1 = Color(0xFF191C22);
 
   /// 二级表面：悬浮层 / 选中态底。
-  static const Color surface2 = Color(0xFF161D18);
+  static const Color surface2 = Color(0xFF252932);
 
   /// 常规描边（white@0.10）。
   static const Color stroke = Color(0x1AFFFFFF);
@@ -33,8 +33,8 @@ class ImmersiveTokens {
   /// 卡片底部压暗（black@0.92），保证叠在图片上的文字可读。
   static const Color scrimBottom = Color(0xEB000000);
 
-  /// Hero 左侧遮罩起点（#080C09@0.95）。
-  static const Color heroScrimLeft = Color(0xF2080C09);
+  /// Hero 左侧遮罩起点（#101216@0.95）。
+  static const Color heroScrimLeft = Color(0xF2101216);
 
   /// 焦点描边：跟随主题强调色。
   static Color focusRing(Color accent) => accent;
@@ -42,7 +42,7 @@ class ImmersiveTokens {
   /// 焦点发光（accent@0.42）。
   static Color focusGlow(Color accent) => accent.withValues(alpha: 0.42);
 
-  /// 焦点阴影：大屏上靠发光而不是靠描边厚度来指示焦点。
+  /// 焦点阴影：用于浮层与主操作，滚动列表以描边为主。
   static List<BoxShadow> focusShadow(Color accent) => <BoxShadow>[
     BoxShadow(
       color: focusGlow(accent),
@@ -58,15 +58,15 @@ class ImmersiveTokens {
   static const double fontH2 = 28;
   static const double fontH3 = 22;
   static const double fontBody = 16;
-  static const double fontLabel = 13;
-  static const double fontCaption = 11;
+  static const double fontLabel = 15;
+  static const double fontCaption = 13;
 
   // ---- 圆角 ---------------------------------------------------------------
 
-  static const double radiusCard = 14;
-  static const double radiusWideCard = 16;
-  static const double radiusButton = 12;
-  static const double radiusSheet = 28;
+  static const double radiusCard = 8;
+  static const double radiusWideCard = 10;
+  static const double radiusButton = 8;
+  static const double radiusSheet = 16;
   static const double radiusPill = 999;
 
   // ---- 间距 ---------------------------------------------------------------
@@ -83,9 +83,9 @@ class ImmersiveTokens {
 
   /// 卡片聚焦放大倍数：电视上要一眼看出焦点在哪。
   static const double scaleCard = 1.08;
-  static const double scaleButton = 1.05;
-  static const double scaleChip = 1.04;
-  static const double ringWidth = 2.5;
-  static const Duration focusDuration = Duration(milliseconds: 180);
+  static const double scaleButton = 1.035;
+  static const double scaleChip = 1.025;
+  static const double ringWidth = 3;
+  static const Duration focusDuration = Duration(milliseconds: 145);
   static const Curve focusCurve = Curves.easeOutCubic;
 }

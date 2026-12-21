@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:kniephos/services/diagnostics/play_diagnosis.dart';
+import 'package:kniephos/services/diagnostics/windows_render_stats.dart';
 import 'package:kniephos/ui/widgets/play_diagnosis_panel.dart';
 
 void main() {
@@ -36,6 +37,29 @@ void main() {
     recorder.endAttempt(req, tok, AttemptOutcome.success);
     recorder.freezeStartup(req);
     recorder.setPlaybackRates(req, sourceFps: 25, displayRefreshHz: 60);
+    recorder.recordWindowsRender(
+      req,
+      WindowsRenderStats.read(
+        {
+          'decoder': 'MFT',
+          'textureWidth': 1280,
+          'textureHeight': 720,
+          'elapsedUs': 1000000,
+          'renders': 25,
+          'noFrame': 0,
+          'repeatedPts': 0,
+          'superseded': 0,
+          'copies': 25,
+          'reused': 1,
+          'renderUs': 12000,
+          'submitUs': 2500,
+          'private': secret,
+        },
+        policy: 'automatic',
+        limit: 'hd',
+        reuse: true,
+      )!,
+    );
     recorder.closePlayback(req);
 
     String? copiedText;
@@ -80,18 +104,24 @@ void main() {
     );
     expect(headline.data, contains('成功起播'));
     expect(find.text('片源 25.00 fps · 屏幕 60.00 Hz'), findsOneWidget);
+    expect(find.textContaining('1280×720 · 解码器 MFT'), findsOneWidget);
+    expect(find.textContaining('移动镜头可能不均匀'), findsOneWidget);
     expect(find.text('播放中缓冲：未发生'), findsOneWidget);
     final firstFrame = tester.widget<Text>(
       find.byKey(const Key('play-diagnosis-first-frame')),
     );
     expect(firstFrame.data, contains('仅初始化完成'));
 
+    await tester.ensureVisible(find.byKey(const Key('play-diagnosis-expand')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('play-diagnosis-expand')));
     await tester.pumpAndSettle();
     expect(find.textContaining('线路尝试（1 次）'), findsOneWidget);
     expect(find.textContaining('无法归属当前线路'), findsOneWidget);
     expect(find.textContaining('媒体标称'), findsOneWidget);
 
+    await tester.ensureVisible(find.byKey(const Key('play-diagnosis-preview')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('play-diagnosis-preview')));
     await tester.pumpAndSettle();
     final previewText = tester.widget<SelectableText>(
@@ -102,13 +132,19 @@ void main() {
     expect(previewText.data!.contains('SECRET_QUERY_TOKEN'), isFalse);
     expect(previewText.data!.contains('/home/user/private'), isFalse);
 
+    await tester.ensureVisible(find.byKey(const Key('play-diagnosis-copy')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('play-diagnosis-copy')));
     await tester.pumpAndSettle();
     final copied = jsonDecode(copiedText!) as Map<String, dynamic>;
     expect(copied['recorded'], isTrue);
+    expect(copied['windowsRender']['decoder'], 'MFT');
+    expect(copied['windowsRender']['reused'], 1);
     expect(copiedText!.contains('SECRET_QUERY_TOKEN'), isFalse);
     expect(find.text('已复制脱敏报告'), findsOneWidget);
 
+    await tester.ensureVisible(find.byKey(const Key('play-diagnosis-clear')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('play-diagnosis-clear')));
     await tester.pumpAndSettle();
     expect(find.textContaining('暂无播放记录（无样本）'), findsOneWidget);

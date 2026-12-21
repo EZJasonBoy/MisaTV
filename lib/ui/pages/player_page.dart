@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show FlutterView, FrameTiming;
+import 'dart:ui' show FlutterView, FontFeature, FrameTiming;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -15,6 +15,8 @@ import 'package:video_player/video_player.dart';
 
 import '../../app.dart';
 import '../../core/app_variant.dart';
+import '../../core/platform/player_engine.dart' show activeWindowsRender;
+import '../../services/diagnostics/windows_render_stats.dart';
 import '../../core/utils/text_utils.dart' show splitUrlHeadersClean;
 import '../../services/player/local_media_open_path.dart';
 import '../../services/player/media_server_item_identity.dart';
@@ -315,6 +317,7 @@ class _PlayerPageState extends State<PlayerPage>
   // Windows 的纹理由内核独立提交。进度回调只通知实际需要刷新的区域，
   // 不反复构建视频、焦点树和整组控制栏。
   final _timelineTick = ValueNotifier<int>(0);
+  List<DurationRange>? _lastBufferedRanges;
   final _danmakuTick = ValueNotifier<int>(0);
   final _detailsTick = ValueNotifier<int>(0);
   Duration _duration = Duration.zero;
@@ -1800,7 +1803,14 @@ class _PlayerPageState extends State<PlayerPage>
         (value.isPlaying || _cursorVisible);
     if (progressOnly) {
       _position = value.position;
-      if (_controls && !_mini && !live) _timelineTick.value++;
+      if (_controls &&
+          !_mini &&
+          !live &&
+          (positionChanged ||
+              !listEquals(_lastBufferedRanges, value.buffered))) {
+        _lastBufferedRanges = value.buffered;
+        _timelineTick.value++;
+      }
       if (positionChanged &&
           _danmakuEnabled &&
           _danmaku.isNotEmpty &&
@@ -4322,11 +4332,12 @@ class _PlayerPageState extends State<PlayerPage>
     _saveTimer?.cancel();
     _saveTimer = Timer.periodic(
       const Duration(seconds: 5),
-      (_) => _saveProgress(),
+      (_) => _saveProgress(checkpoint: true),
     );
   }
 
-  Future<void> _saveProgress() async {
+  // 定时存档照常写盘、同步内存，切集和退出时再通知被播放器覆盖的页面。
+  Future<void> _saveProgress({bool checkpoint = false}) async {
     if (_live || _ephemeral) return;
     // 媒体服务器条目身份不明：宁可不写，也不能把本集进度记到上一集。
     if (_mediaItemIdentityAmbiguous) return;
@@ -4374,6 +4385,7 @@ class _PlayerPageState extends State<PlayerPage>
       durationMs,
       viewerId: viewerId,
       episodeToken: '$flag|$episodeName|$episodeIndex',
+      notify: !checkpoint,
     );
     await EpisodeWatchStateStore(app.store, viewerId: viewerId).recordProgress(
       key: identityKey,
@@ -5374,7 +5386,9 @@ class _PlayerPageState extends State<PlayerPage>
       source: tracker.source,
       incognito: false,
     );
-    unawaited(_app.recordViewingEvents(_sessionViewerId, [event]));
+    unawaited(
+      _app.recordViewingEvents(_sessionViewerId, [event], notify: false),
+    );
   }
 
   /// 把播放器状态映射为统计段：缓冲/暂停结清，seek 单独切断。
@@ -6092,6 +6106,8 @@ class _PlayerPageState extends State<PlayerPage>
 
   Future<void> _showPlayDiagnosis() async {
     _performanceLog?.flush(force: true);
+    await _performanceLog?.sampleTexture();
+    if (!mounted || _exiting) return;
     final diag = _diag;
     // 查看时刷新片源信息，避免在播放进度回调里查询原生媒体信息。
     if (!kIsWeb &&
@@ -6658,7 +6674,11 @@ class _PlayerPageState extends State<PlayerPage>
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    _videoView(),
+                    if (!kIsWeb &&
+                        defaultTargetPlatform == TargetPlatform.windows)
+                      RepaintBoundary(child: _videoView())
+                    else
+                      _videoView(),
                     ListenableBuilder(
                       listenable: _danmakuTick,
                       builder: (context, _) => DanmakuOverlay(
@@ -6824,10 +6844,7 @@ class _PlayerPageState extends State<PlayerPage>
                                   ],
                                 ),
                               ),
-                            ListenableBuilder(
-                              listenable: _timelineTick,
-                              builder: (context, _) => _bottomBar(context),
-                            ),
+                            _bottomBar(context),
                           ],
                         ),
                       ),
@@ -6909,6 +6926,28 @@ class _PlayerPageState extends State<PlayerPage>
 
   Widget _topBar(BuildContext context) {
     final mini = _mini;
+    final safe = MediaQuery.paddingOf(context);
+    final size = MediaQuery.sizeOf(context);
+    final compact = mini || size.width < 600 || size.height < 400;
+    // 宽屏底栏已标出清晰度时，标题只保留剧集和来源。
+    final qualityInBar =
+        !mini &&
+        !_tvSemantics &&
+        size.width - safe.horizontal - 48 >= 1000 &&
+        MediaQuery.textScalerOf(context).scale(13) <= 16 &&
+        _chromePrefs.isVisible(ChromeActionId.quality) &&
+        _chromeActionAvailable(ChromeActionId.quality) &&
+        _qualitySummary == _resolutionLabel;
+    final subtitle = [
+      _live
+          ? '直播'
+          : _episodeName.isEmpty
+          ? '正片'
+          : _episodeName,
+      if (_site.displayName.isNotEmpty) _site.displayName,
+      if (_flag.isNotEmpty && _flag != _site.displayName) _flag,
+      if (!qualityInBar && _resolutionLabel.isNotEmpty) _resolutionLabel,
+    ].join(' · ');
     return Positioned(
       left: 0,
       right: 0,
@@ -6919,16 +6958,21 @@ class _PlayerPageState extends State<PlayerPage>
         onExit: (_) => _onChromeHover(false),
         child: Container(
           padding: EdgeInsets.fromLTRB(
-            8,
-            MediaQuery.paddingOf(context).top + 8,
-            12,
-            24,
+            safe.left + (compact ? 4 : 12),
+            safe.top + (compact ? 4 : 12),
+            safe.right + (compact ? 4 : 12),
+            compact ? 12 : 24,
           ),
           decoration: const BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [Color(0xCC000000), Colors.transparent],
+              colors: [
+                Color(0xCC000000),
+                Color(0x93000000),
+                Colors.transparent,
+              ],
+              stops: [0, 0.64, 1],
             ),
           ),
           // 播放器页没有自绘标题栏，顶栏这一行同时作为窗口拖拽区。
@@ -6938,30 +6982,41 @@ class _PlayerPageState extends State<PlayerPage>
               children: [
                 if (!mini)
                   IconButton(
+                    tooltip: '返回',
                     onPressed: _requestExit,
                     icon: const Icon(
                       Icons.arrow_back_rounded,
                       color: Colors.white,
                     ),
                   ),
+                if (!compact) const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       HoverMarqueeText(
                         _detail.name,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: Colors.white,
                           fontWeight: FontWeight.w700,
-                          fontSize: 16,
+                          height: 1.25,
+                          fontSize: compact
+                              ? 16
+                              : _tvSemantics
+                              ? 24
+                              : 20,
                         ),
                       ),
+                      const SizedBox(height: 4),
                       HoverMarqueeText(
-                        '${_live ? '直播' : (_episodeName.isEmpty ? '正片' : _episodeName)} · ${_site.displayName} · $_flag'
-                        '${_resolutionLabel.isEmpty ? '' : ' · $_resolutionLabel'}',
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 12,
+                        subtitle,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.8),
+                          fontSize: compact
+                              ? 12
+                              : _tvSemantics
+                              ? 16
+                              : 13,
                         ),
                       ),
                     ],
@@ -7032,13 +7087,16 @@ class _PlayerPageState extends State<PlayerPage>
                 // 播放列表/选集已移到「更多」与底栏，避免顶栏重复入口。
                 // 最小化到任务栏：只在桌面窗口有意义（移动端没有窗口，
                 // 全屏时缩下去会让人以为播放器崩了）。
-                if (!mini && hasCustomWindowChrome && !_fullscreen)
+                if (!mini &&
+                    _isDesktop &&
+                    hasCustomWindowChrome &&
+                    !_fullscreen)
                   IconButton(
                     tooltip: '最小化',
                     onPressed: () => unawaited(minimizeAppWindow()),
                     icon: const Icon(Icons.remove_rounded, color: Colors.white),
                   ),
-                if (!mini && hasCustomWindowChrome)
+                if (!mini && _isDesktop && hasCustomWindowChrome)
                   IconButton(
                     tooltip: '退出软件',
                     onPressed: closeAppWindow,
@@ -7092,7 +7150,6 @@ class _PlayerPageState extends State<PlayerPage>
     );
   }
 
-  /// 小窗底栏只保留暂停和下一集，避免 480×292 里塞满按钮。
   /// 进度条悬停提示：指针处一条细竖线 + 上方的时间气泡。
   ///
   /// 桌面端没有遥控器，用户指着某一处得知道那是第几秒，才好决定要不要点。
@@ -7126,7 +7183,7 @@ class _PlayerPageState extends State<PlayerPage>
         Positioned(
           left: left,
           width: bubbleWidth,
-          bottom: 108,
+          bottom: 96 + TimelinePreviewLayer.trackClearance,
           child: IgnorePointer(
             child: Center(
               child: FittedBox(
@@ -7155,6 +7212,7 @@ class _PlayerPageState extends State<PlayerPage>
     ];
   }
 
+  /// 小窗底栏只保留暂停和下一集，避免 480×292 里塞满按钮。
   Widget _miniBottomBar(BuildContext context) {
     final canNext = !_live && _index + 1 < _episodes.length;
     return Positioned(
@@ -7206,9 +7264,19 @@ class _PlayerPageState extends State<PlayerPage>
   Widget _bottomBar(BuildContext context) {
     if (_mini || _live) _disposeTimelinePreviewSource();
     if (_mini) return _miniBottomBar(context);
-    final total = _duration.inMilliseconds <= 0 ? 1 : _duration.inMilliseconds;
-    final shownPosition = _progressDragPreview ?? _position;
-    final value = shownPosition.inMilliseconds.clamp(0, total).toDouble();
+    final safe = MediaQuery.paddingOf(context);
+    final size = MediaQuery.sizeOf(context);
+    final gutter = size.width < 600
+        ? 8.0
+        : size.width < 1000
+        ? 16.0
+        : 24.0;
+    final timeStyle = TextStyle(
+      color: Colors.white,
+      fontSize: _tvSemantics ? 16 : 13,
+      fontWeight: FontWeight.w600,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
     return Positioned(
       left: 0,
       right: 0,
@@ -7219,16 +7287,21 @@ class _PlayerPageState extends State<PlayerPage>
         onExit: (_) => _onChromeHover(false),
         child: Container(
           padding: EdgeInsets.fromLTRB(
-            14,
-            30,
-            14,
-            MediaQuery.paddingOf(context).bottom + 10,
+            safe.left + gutter,
+            size.height < 400 ? 12 : 24,
+            safe.right + gutter,
+            safe.bottom + (size.height < 400 ? 4 : 12),
           ),
           decoration: const BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.bottomCenter,
               end: Alignment.topCenter,
-              colors: [Color(0xDD000000), Colors.transparent],
+              colors: [
+                Color(0xDE000000),
+                Color(0x94000000),
+                Colors.transparent,
+              ],
+              stops: [0, 0.62, 1],
             ),
           ),
           child: Column(
@@ -7237,478 +7310,459 @@ class _PlayerPageState extends State<PlayerPage>
               if (_live)
                 _liveHeadline()
               else
-                Row(
-                  children: [
-                    Text(
-                      _fmt(shownPosition),
-                      key: const ValueKey('player-position-label'),
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 12,
-                      ),
-                    ),
-                    Expanded(
-                      // 进度条右键一次点选即生效：开头 5 分钟内取片头、结尾 5 分钟内取片尾；
-                      // 右键双击则清除本资源的记录。
-                      child: LayoutBuilder(
-                        builder: (_, constraints) {
-                          final previewEnabled =
-                              _assistantPrefs.timelinePreview &&
-                              !_gestureLocked &&
-                              _duration > Duration.zero &&
-                              !_live &&
-                              !_mini;
-                          final previewKey = _timelineSessionKeyNow;
-                          _syncTimelinePreviewSource(
-                            sessionKey: previewKey,
-                            duration: _duration,
-                            localVideoPath: _localVideoPathForTimelinePreview(),
-                            enabled: previewEnabled,
-                            lowMemory: _timelineLowMemory,
-                          );
-                          Duration? previewTarget;
-                          if (previewEnabled && constraints.maxWidth > 0) {
-                            final rawTarget =
-                                _progressDragPreview ??
-                                _seekDragTarget ??
-                                (_progressHoverX == null
-                                    ? null
-                                    : _progressHoverTime(
-                                        _progressHoverX!,
-                                        constraints.maxWidth,
-                                      ));
-                            if (rawTarget != null) {
-                              final ms = rawTarget.inMilliseconds.clamp(
-                                0,
-                                _duration.inMilliseconds,
-                              );
-                              previewTarget = Duration(milliseconds: ms);
-                            }
-                          }
-                          final previewMarks = previewEnabled
-                              ? _timelineMarksFor(_duration)
-                              : const <TimelineMark>[];
-                          // 时间轴预览层需要垂直居中于足够高的轨道区域：
-                          // 轨道条保持 48 逻辑像素视觉高度，层区域上下各借 72 像素
-                          // （192 高），轨道中心上方 96 像素可用，spaceAbove=90 安全。
-                          const double previewSpaceAbove = 90;
-                          TimelinePreviewHooks.debugOnBuild?.call(
-                            sessionKey: previewKey,
-                            duration: _duration,
-                            target: previewTarget,
-                            marks: previewMarks,
-                            lowMemory: _timelineLowMemory,
-                          );
-                          return Listener(
-                            onPointerDown: (event) {
-                              if (event.kind != PointerDeviceKind.mouse) return;
-                              if ((event.buttons & kSecondaryMouseButton) !=
-                                  0) {
-                                _onProgressSecondaryDown(
-                                  width: constraints.maxWidth,
-                                  dx: event.localPosition.dx,
-                                );
-                                return;
-                              }
-                              // 左键按下（拖动 / 跳转）就放弃还没执行的右键取点。
-                              _cancelPendingSkipPick();
-                            },
-                            child: Focus(
-                              focusNode: _progressFocus,
-                              onKeyEvent: _onProgressKey,
-                              child: MouseRegion(
-                                // 悬停时间提示：指针指到哪一段，就显示那一段的时间。
-                                onHover: (event) {
-                                  if (event.kind != PointerDeviceKind.mouse) {
-                                    return;
-                                  }
-                                  _updateProgressHover(event.localPosition.dx);
-                                },
-                                onExit: (_) => _updateProgressHover(null),
-                                child: SizedBox(
-                                  height: 48,
-                                  child: OverflowBox(
-                                    minHeight: 192,
-                                    maxHeight: 192,
-                                    alignment: Alignment.center,
-                                    child: Stack(
-                                      // 提示要画在轨道上方，不能被 Stack 裁掉。
-                                      clipBehavior: Clip.none,
-                                      alignment: Alignment.center,
-                                      children: [
-                                        // 已缓冲区间：画在轨道下方，位置与 Slider 可见轨道对齐
-                                        // （两端各内缩 overlay 半径 12）。
-                                        Positioned.fill(
-                                          child: IgnorePointer(
-                                            child: CustomPaint(
-                                              painter: _BufferedBarPainter(
-                                                played: total <= 0
-                                                    ? 0
-                                                    : (value / total).clamp(
-                                                        0.0,
-                                                        1.0,
-                                                      ),
-                                                buffered: total <= 0
-                                                    ? 0
-                                                    : (_bufferedEndMs() / total)
-                                                          .clamp(0.0, 1.0),
-                                                inset: 12,
-                                                thickness: _progressFocused
-                                                    ? 8
-                                                    : 6,
-                                              ),
+                ListenableBuilder(
+                  listenable: _timelineTick,
+                  builder: (context, _) => _timelineRow(context, timeStyle),
+                ),
+              LayoutBuilder(builder: _transportControls),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // 进度更新不再同时构建选集、清晰度、语言和播放控制按钮。
+  Widget _timelineRow(BuildContext context, TextStyle timeStyle) {
+    final total = _duration.inMilliseconds <= 0 ? 1 : _duration.inMilliseconds;
+    final shownPosition = _progressDragPreview ?? _position;
+    final value = shownPosition.inMilliseconds.clamp(0, total).toDouble();
+    return RepaintBoundary(
+      child: Row(
+        children: [
+          Text(
+            _fmt(shownPosition),
+            key: const ValueKey('player-position-label'),
+            style: timeStyle,
+          ),
+          Expanded(
+            // 进度条右键一次点选即生效：开头 5 分钟内取片头、结尾 5 分钟内取片尾；
+            // 右键双击则清除本资源的记录。
+            child: LayoutBuilder(
+              builder: (_, constraints) {
+                final previewEnabled =
+                    _assistantPrefs.timelinePreview &&
+                    !_gestureLocked &&
+                    _duration > Duration.zero &&
+                    !_live &&
+                    !_mini;
+                final previewKey = _timelineSessionKeyNow;
+                _syncTimelinePreviewSource(
+                  sessionKey: previewKey,
+                  duration: _duration,
+                  localVideoPath: _localVideoPathForTimelinePreview(),
+                  enabled: previewEnabled,
+                  lowMemory: _timelineLowMemory,
+                );
+                Duration? previewTarget;
+                if (previewEnabled && constraints.maxWidth > 0) {
+                  final rawTarget =
+                      _progressDragPreview ??
+                      _seekDragTarget ??
+                      (_progressHoverX == null
+                          ? null
+                          : _progressHoverTime(
+                              _progressHoverX!,
+                              constraints.maxWidth,
+                            ));
+                  if (rawTarget != null) {
+                    final ms = rawTarget.inMilliseconds.clamp(
+                      0,
+                      _duration.inMilliseconds,
+                    );
+                    previewTarget = Duration(milliseconds: ms);
+                  }
+                }
+                final previewMarks = previewEnabled
+                    ? _timelineMarksFor(_duration)
+                    : const <TimelineMark>[];
+                // 时间轴预览层需要垂直居中于足够高的轨道区域：
+                // 轨道条保持 48 逻辑像素视觉高度，层区域上下各借 72 像素
+                // （192 高），轨道中心上方 96 像素可用，spaceAbove=90 安全。
+                const double previewSpaceAbove = 90;
+                TimelinePreviewHooks.debugOnBuild?.call(
+                  sessionKey: previewKey,
+                  duration: _duration,
+                  target: previewTarget,
+                  marks: previewMarks,
+                  lowMemory: _timelineLowMemory,
+                );
+                return Listener(
+                  onPointerDown: (event) {
+                    if (event.kind != PointerDeviceKind.mouse) return;
+                    if ((event.buttons & kSecondaryMouseButton) != 0) {
+                      _onProgressSecondaryDown(
+                        width: constraints.maxWidth,
+                        dx: event.localPosition.dx,
+                      );
+                      return;
+                    }
+                    // 左键按下（拖动 / 跳转）就放弃还没执行的右键取点。
+                    _cancelPendingSkipPick();
+                  },
+                  child: Focus(
+                    focusNode: _progressFocus,
+                    onKeyEvent: _onProgressKey,
+                    child: MouseRegion(
+                      // 悬停时间提示：指针指到哪一段，就显示那一段的时间。
+                      onHover: (event) {
+                        if (event.kind != PointerDeviceKind.mouse) {
+                          return;
+                        }
+                        _updateProgressHover(event.localPosition.dx);
+                      },
+                      onExit: (_) => _updateProgressHover(null),
+                      child: SizedBox(
+                        height: 48,
+                        child: OverflowBox(
+                          minHeight: 192,
+                          maxHeight: 192,
+                          alignment: Alignment.center,
+                          child: Stack(
+                            // 提示要画在轨道上方，不能被 Stack 裁掉。
+                            clipBehavior: Clip.none,
+                            alignment: Alignment.center,
+                            children: [
+                              // 已缓冲区间：画在轨道下方，位置与 Slider 可见轨道对齐
+                              // （两端各内缩 overlay 半径 12）。
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: CustomPaint(
+                                    painter: _BufferedBarPainter(
+                                      played: total <= 0
+                                          ? 0
+                                          : (value / total).clamp(0.0, 1.0),
+                                      buffered: total <= 0
+                                          ? 0
+                                          : (_bufferedEndMs() / total).clamp(
+                                              0.0,
+                                              1.0,
                                             ),
-                                          ),
-                                        ),
-                                        SliderTheme(
-                                          data: SliderTheme.of(context).copyWith(
-                                            // 遥控器聚焦时加粗轨道，焦点落在进度条上要一眼可见。
-                                            trackHeight: _progressFocused
-                                                ? 8
-                                                : 6,
-                                            thumbShape:
-                                                const RoundSliderThumbShape(
-                                                  enabledThumbRadius: 6,
-                                                ),
-                                            overlayShape:
-                                                const RoundSliderOverlayShape(
-                                                  overlayRadius: 12,
-                                                ),
-                                            activeTrackColor: _progressFocused
-                                                ? Theme.of(context)
-                                                      .colorScheme
-                                                      .primary
-                                                : Colors.white,
-                                            inactiveTrackColor: Colors.white24,
-                                            thumbColor: Colors.white,
-                                          ),
-                                          child: Listener(
-                                            onPointerDown: (_) {
-                                              _progressDragCancelled = false;
-                                            },
-                                            onPointerCancel: (_) {
-                                              _progressDragCancelled = true;
-                                              if (_progressDragPreview ==
-                                                  null) {
-                                                return;
-                                              }
-                                              setState(
-                                                () =>
-                                                    _progressDragPreview = null,
-                                              );
-                                            },
-                                            child: Slider(
-                                              focusNode: _sliderFocus,
-                                              value: value,
-                                              max: total.toDouble(),
-                                              onChangeStart: (v) {
-                                                _progressDragCancelled = false;
-                                                _progressDragGen++;
-                                                _progressDragOpenSeq = _openSeq;
-                                                _progressDragController =
-                                                    _controller;
-                                                setState(
-                                                  () => _progressDragPreview =
-                                                      Duration(
-                                                        milliseconds: v.round(),
-                                                      ),
-                                                );
-                                              },
-                                              onChanged: (v) => setState(
-                                                () => _progressDragPreview =
-                                                    Duration(
-                                                      milliseconds: v.round(),
-                                                    ),
-                                              ),
-                                              onChangeEnd: (v) {
-                                                final target = Duration(
-                                                  milliseconds: v.round(),
-                                                );
-                                                // 键盘/无障碍可能只触发 onChangeEnd（没有
-                                                // onChangeStart）：此时按当前打开会话绑定。
-                                                final hasDragStart =
-                                                    _progressDragOpenSeq > 0;
-                                                final dragGen =
-                                                    _progressDragGen;
-                                                final dragOpenSeq = hasDragStart
-                                                    ? _progressDragOpenSeq
-                                                    : _openSeq;
-                                                final dragController =
-                                                    hasDragStart
-                                                    ? _progressDragController
-                                                    : _controller;
-                                                setState(
-                                                  () => _progressDragPreview =
-                                                      null,
-                                                );
-                                                // Slider 在指针取消时同样调用
-                                                // onChangeEnd；等本次指针事件分发完
-                                                // 再判断是否真正提交，取消不 seek。
-                                                WidgetsBinding.instance
-                                                    .addPostFrameCallback((_) {
-                                                      if (!mounted) return;
-                                                      if (_progressDragCancelled) {
-                                                        _progressDragCancelled =
-                                                            false;
-                                                        return;
-                                                      }
-                                                      // 帧末前切集/换源/重新拖动：旧定位作废。
-                                                      if (dragGen !=
-                                                              _progressDragGen ||
-                                                          dragOpenSeq !=
-                                                              _openSeq ||
-                                                          !identical(
-                                                            dragController,
-                                                            _controller,
-                                                          )) {
-                                                        return;
-                                                      }
-                                                      _seekTo(target);
-                                                    });
-                                              },
-                                            ),
-                                          ),
-                                        ),
-                                        if (previewEnabled)
-                                          Positioned.fill(
-                                            child: IgnorePointer(
-                                              child: TimelinePreviewLayer(
-                                                key: const ValueKey(
-                                                  'player-timeline-preview-layer',
-                                                ),
-                                                sessionKey: previewKey,
-                                                duration: _duration,
-                                                target: previewTarget,
-                                                trackInset: _progressInset,
-                                                spaceAbove: previewSpaceAbove,
-                                                marks: previewMarks,
-                                                source: _timelineSource,
-                                                lowMemory: _timelineLowMemory,
-                                                onStats: TimelinePreviewHooks
-                                                    .onStats,
-                                              ),
-                                            ),
-                                          ),
-                                        // 指示线只占轨道带，画在预览层之上仍然
-                                        // 不会穿过上方时间文字与下方按钮。
-                                        if (_progressHoverX != null)
-                                          ..._progressHoverOverlay(
-                                            _progressHoverX!,
-                                            constraints.maxWidth,
-                                            showTimeBubble: !previewEnabled,
-                                          ),
-                                      ],
+                                      inset: 12,
+                                      thickness: _progressFocused ? 8 : 6,
                                     ),
                                   ),
                                 ),
                               ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    Text(
-                      _fmt(_duration),
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
-              // 控制条按可用宽度自适应：
-              //   · 宽屏原样铺开：左侧播放控制贴左，右侧功能组贴右；
-              //   · 窄屏（分屏 / 小窗口）自动收起文字标签，只留图标；
-              //   · 仍然放不下时只让右侧功能组在自己的可用宽度内横向滚动。
-              //
-              // ★ 不能把整条 Row 包进横向 SingleChildScrollView：滚动视图给
-              //   Row 的是无界宽度，Row 会退化成 shrink-wrap 并被父级 Column
-              //   居中，表现为「左边不靠左、右边不靠右、全屏时全挤在中间」；
-              //   Row 里的 Expanded 在无界宽度下也会失效，图标互相压住。
-              //   必须让 Row 拿到有界宽度，只把需要滚动的子组放进滚动视图。
-              //
-              // 修的是「窗口最小宽度被这排固定宽度按钮顶到 920px、
-              // 导致 Windows 分屏分不了」——以前靠窗口不能缩小来掩盖溢出，
-              // 现在把伸缩交给布局本身。
-              LayoutBuilder(
-                builder: (context, barConstraints) {
-                  // 每个 IconButton 约 48，文字按钮约 90~110，7 个 _barAction
-                  // 各约 70。实测全展开约 900+，低于 1000 就先收文字。
-                  final compact = barConstraints.maxWidth < 1000;
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      if (!_isMobile && !_live)
-                        IconButton(
-                          tooltip: '上一集',
-                          onPressed: _index > 0
-                              ? () => _switchTo(_index - 1)
-                              : null,
-                          icon: Icon(
-                            Icons.skip_previous_rounded,
-                            color: _index > 0 ? Colors.white : Colors.white24,
-                          ),
-                        ),
-                      if (!_isMobile)
-                        IconButton(
-                          tooltip: _playing ? '暂停' : '播放',
-                          onPressed: _togglePlay,
-                          icon: Icon(
-                            _playing
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            color: Colors.white,
-                          ),
-                        ),
-                      if (!_isMobile && !_live)
-                        IconButton(
-                          tooltip: '下一集',
-                          onPressed: _index + 1 < _episodes.length
-                              ? () => _switchTo(_index + 1)
-                              : null,
-                          icon: Icon(
-                            Icons.skip_next_rounded,
-                            color: _index + 1 < _episodes.length
-                                ? Colors.white
-                                : Colors.white24,
-                          ),
-                        ),
-                      IconButton(
-                        tooltip: '刷新（重新取流）',
-                        onPressed: (_refreshing || _resolving)
-                            ? null
-                            : _refreshPlayback,
-                        icon: _refreshing
-                            ? const SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  valueColor: AlwaysStoppedAnimation<Color>(
-                                    Colors.white,
+                              SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  // 遥控器聚焦时加粗轨道，焦点落在进度条上要一眼可见。
+                                  trackHeight: _progressFocused
+                                      ? 8
+                                      : _tvSemantics
+                                      ? 6
+                                      : 4,
+                                  thumbShape: const RoundSliderThumbShape(
+                                    enabledThumbRadius: 6,
                                   ),
+                                  overlayShape: const RoundSliderOverlayShape(
+                                    overlayRadius: 12,
+                                  ),
+                                  activeTrackColor:
+                                      _progressFocused || !_tvSemantics
+                                      ? Theme.of(context).colorScheme.primary
+                                      : Colors.white,
+                                  inactiveTrackColor: Colors.white24,
+                                  thumbColor: Colors.white,
                                 ),
-                              )
-                            : Icon(
-                                Icons.refresh_rounded,
-                                color: (_resolving || _index < 0)
-                                    ? Colors.white24
-                                    : Colors.white,
-                              ),
-                      ),
-                      IconButton(
-                        tooltip: '音量 ${(_volume * 100).round()}%（↑/↓ 调节）',
-                        onPressed: _showVolume,
-                        icon: Icon(_volumeIcon, color: Colors.white),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: Wrap(
-                            alignment: WrapAlignment.end,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            spacing: 6,
-                            runSpacing: 4,
-                            children: [
-                              if (_app.watchParty.active)
-                                _barAction(
-                                  icon: Icons.sync_rounded,
-                                  label: '同步进度',
-                                  active: true,
-                                  onTap: _requestPartySync,
-                                  compact: compact,
-                                ),
-                              for (final id in _rowChromeActions(
-                                width: barConstraints.maxWidth,
-                              ))
-                                _buildChromeAction(
-                                  id,
-                                  compact:
-                                      compact || barConstraints.maxWidth < 760,
-                                ),
-                              if (!_live && _isMobile) ...[
-                                _barAction(
-                                  icon: Icons.first_page_rounded,
-                                  label: _skipIntro > 0
-                                      ? '片头 ${_fmt(Duration(seconds: _skipIntro))}'
-                                      : '片头',
-                                  active: _skipIntro > 0,
-                                  onTap: _markSkipIntroFromCurrent,
-                                  compact: true,
-                                  onLongPress: _showSkipSettings,
-                                ),
-                                _barAction(
-                                  icon: Icons.last_page_rounded,
-                                  label: _skipOutro > 0
-                                      ? '片尾 ${_fmt(Duration(seconds: _skipOutro))}'
-                                      : '片尾',
-                                  active: _skipOutro > 0,
-                                  onTap: _markSkipOutroFromCurrent,
-                                  compact: true,
-                                  onLongPress: _showSkipSettings,
-                                ),
-                              ],
-                              const SizedBox(width: 12),
-                              IconButton(
-                                key: ValueKey(
-                                  barConstraints.maxWidth < 900
-                                      ? 'narrow-more-button'
-                                      : 'player-more-button',
-                                ),
-                                tooltip: '更多',
-                                onPressed: _showMoreMenu,
-                                icon: const Icon(
-                                  Icons.more_horiz_rounded,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              if (_isAndroid && !kMisaTv)
-                                IconButton(
-                                  tooltip: _portraitFullscreen
-                                      ? '切换至横屏'
-                                      : '切换至竖屏',
-                                  onPressed: () {
-                                    unawaited(
-                                      _applyAndroidOrientation(
-                                        portrait: !_portraitFullscreen,
-                                        manual: true,
-                                      ),
-                                    );
+                                child: Listener(
+                                  onPointerDown: (_) {
+                                    _progressDragCancelled = false;
                                   },
-                                  icon: Icon(
-                                    _portraitFullscreen
-                                        ? Icons.stay_current_landscape_rounded
-                                        : Icons.stay_current_portrait_rounded,
-                                    color: Colors.white70,
-                                    size: 20,
+                                  onPointerCancel: (_) {
+                                    _progressDragCancelled = true;
+                                    if (_progressDragPreview == null) {
+                                      return;
+                                    }
+                                    setState(() => _progressDragPreview = null);
+                                  },
+                                  child: Slider(
+                                    focusNode: _sliderFocus,
+                                    value: value,
+                                    max: total.toDouble(),
+                                    onChangeStart: (v) {
+                                      _progressDragCancelled = false;
+                                      _progressDragGen++;
+                                      _progressDragOpenSeq = _openSeq;
+                                      _progressDragController = _controller;
+                                      setState(
+                                        () => _progressDragPreview = Duration(
+                                          milliseconds: v.round(),
+                                        ),
+                                      );
+                                    },
+                                    onChanged: (v) => setState(
+                                      () => _progressDragPreview = Duration(
+                                        milliseconds: v.round(),
+                                      ),
+                                    ),
+                                    onChangeEnd: (v) {
+                                      final target = Duration(
+                                        milliseconds: v.round(),
+                                      );
+                                      // 键盘/无障碍可能只触发 onChangeEnd（没有
+                                      // onChangeStart）：此时按当前打开会话绑定。
+                                      final hasDragStart =
+                                          _progressDragOpenSeq > 0;
+                                      final dragGen = _progressDragGen;
+                                      final dragOpenSeq = hasDragStart
+                                          ? _progressDragOpenSeq
+                                          : _openSeq;
+                                      final dragController = hasDragStart
+                                          ? _progressDragController
+                                          : _controller;
+                                      setState(
+                                        () => _progressDragPreview = null,
+                                      );
+                                      // Slider 在指针取消时同样调用
+                                      // onChangeEnd；等本次指针事件分发完
+                                      // 再判断是否真正提交，取消不 seek。
+                                      WidgetsBinding.instance
+                                          .addPostFrameCallback((_) {
+                                            if (!mounted) return;
+                                            if (_progressDragCancelled) {
+                                              _progressDragCancelled = false;
+                                              return;
+                                            }
+                                            // 帧末前切集/换源/重新拖动：旧定位作废。
+                                            if (dragGen != _progressDragGen ||
+                                                dragOpenSeq != _openSeq ||
+                                                !identical(
+                                                  dragController,
+                                                  _controller,
+                                                )) {
+                                              return;
+                                            }
+                                            _seekTo(target);
+                                          });
+                                    },
                                   ),
                                 ),
-                              if (!_androidImmersive)
-                                IconButton(
-                                  tooltip: _isAndroid
-                                      ? (_fullscreen ? '退出全屏' : '全屏')
-                                      : '全屏（F / Enter）',
-                                  onPressed: _toggleFullscreen,
-                                  icon: Icon(
-                                    _fullscreen
-                                        ? Icons.fullscreen_exit_rounded
-                                        : Icons.fullscreen_rounded,
-                                    color: Colors.white,
+                              ),
+                              if (previewEnabled)
+                                Positioned.fill(
+                                  child: IgnorePointer(
+                                    child: TimelinePreviewLayer(
+                                      key: const ValueKey(
+                                        'player-timeline-preview-layer',
+                                      ),
+                                      sessionKey: previewKey,
+                                      duration: _duration,
+                                      target: previewTarget,
+                                      trackInset: _progressInset,
+                                      spaceAbove: previewSpaceAbove,
+                                      marks: previewMarks,
+                                      source: _timelineSource,
+                                      lowMemory: _timelineLowMemory,
+                                      onStats: TimelinePreviewHooks.onStats,
+                                    ),
                                   ),
+                                ),
+                              // 指示线只占轨道带，画在预览层之上仍然
+                              // 不会穿过上方时间文字与下方按钮。
+                              if (_progressHoverX != null)
+                                ..._progressHoverOverlay(
+                                  _progressHoverX!,
+                                  constraints.maxWidth,
+                                  showTimeBubble: !previewEnabled,
                                 ),
                             ],
                           ),
                         ),
                       ),
-                    ],
-                  );
-                },
-              ),
-            ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          Text(
+            _fmt(_duration),
+            style: timeStyle.copyWith(color: Colors.white70),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 把播放、声音与内容工具作为两组布局。窄窗整体换行，避免
+  /// 右侧仅剩几十像素时让「更多」和全屏键逐个挤到画面中央。
+  Widget _transportControls(
+    BuildContext context,
+    BoxConstraints barConstraints,
+  ) {
+    final width = barConstraints.maxWidth;
+    final compact =
+        width < 1000 || MediaQuery.textScalerOf(context).scale(13) > 16;
+    final playback = <Widget>[
+      if (!_isMobile && !_live)
+        IconButton(
+          tooltip: '上一集',
+          onPressed: _index > 0 ? () => _switchTo(_index - 1) : null,
+          icon: Icon(
+            Icons.skip_previous_rounded,
+            color: _index > 0 ? Colors.white : Colors.white24,
           ),
         ),
+      if (!_isMobile)
+        IconButton(
+          tooltip: _playing ? '暂停' : '播放',
+          onPressed: _togglePlay,
+          icon: Icon(
+            _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            color: Colors.white,
+          ),
+        ),
+      if (!_isMobile && !_live)
+        IconButton(
+          tooltip: '下一集',
+          onPressed: _index + 1 < _episodes.length
+              ? () => _switchTo(_index + 1)
+              : null,
+          icon: Icon(
+            Icons.skip_next_rounded,
+            color: _index + 1 < _episodes.length
+                ? Colors.white
+                : Colors.white24,
+          ),
+        ),
+      IconButton(
+        tooltip: '刷新（重新取流）',
+        onPressed: (_refreshing || _resolving) ? null : _refreshPlayback,
+        icon: _refreshing
+            ? const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                ),
+              )
+            : Icon(
+                Icons.refresh_rounded,
+                color: (_resolving || _index < 0)
+                    ? Colors.white24
+                    : Colors.white,
+              ),
       ),
+      IconButton(
+        tooltip: '音量 ${(_volume * 100).round()}%（↑/↓ 调节）',
+        onPressed: _showVolume,
+        icon: Icon(_volumeIcon, color: Colors.white),
+      ),
+    ];
+    final shortcuts = <Widget>[
+      if (!_live && _isMobile) ...[
+        _barAction(
+          icon: Icons.first_page_rounded,
+          label: _skipIntro > 0
+              ? '片头 ${_fmt(Duration(seconds: _skipIntro))}'
+              : '片头',
+          active: _skipIntro > 0,
+          onTap: _markSkipIntroFromCurrent,
+          compact: true,
+          onLongPress: _showSkipSettings,
+        ),
+        _barAction(
+          icon: Icons.last_page_rounded,
+          label: _skipOutro > 0
+              ? '片尾 ${_fmt(Duration(seconds: _skipOutro))}'
+              : '片尾',
+          active: _skipOutro > 0,
+          onTap: _markSkipOutroFromCurrent,
+          compact: true,
+          onLongPress: _showSkipSettings,
+        ),
+      ],
+    ];
+    final tools = <Widget>[
+      if (_app.watchParty.active)
+        _barAction(
+          icon: Icons.sync_rounded,
+          label: '同步进度',
+          active: true,
+          onTap: _requestPartySync,
+          compact: compact,
+        ),
+      // 常用的选集、线路和倍速保留文字，其余工具保留原有入口和悬停提示。
+      for (final id in _rowChromeActions(width: barConstraints.maxWidth))
+        _buildChromeAction(
+          id,
+          compact:
+              compact ||
+              (!_tvSemantics &&
+                  id != ChromeActionId.episodes &&
+                  id != ChromeActionId.lines &&
+                  id != ChromeActionId.quality &&
+                  id != ChromeActionId.speed),
+        ),
+      IconButton(
+        key: ValueKey(
+          barConstraints.maxWidth < 900
+              ? 'narrow-more-button'
+              : 'player-more-button',
+        ),
+        tooltip: '更多',
+        onPressed: _showMoreMenu,
+        icon: const Icon(Icons.more_horiz_rounded, color: Colors.white),
+      ),
+      if (_isAndroid && !kMisaTv)
+        IconButton(
+          tooltip: _portraitFullscreen ? '切换至横屏' : '切换至竖屏',
+          onPressed: () {
+            unawaited(
+              _applyAndroidOrientation(
+                portrait: !_portraitFullscreen,
+                manual: true,
+              ),
+            );
+          },
+          icon: Icon(
+            _portraitFullscreen
+                ? Icons.stay_current_landscape_rounded
+                : Icons.stay_current_portrait_rounded,
+            color: Colors.white70,
+            size: 20,
+          ),
+        ),
+      if (!_androidImmersive)
+        IconButton(
+          tooltip: _isAndroid ? (_fullscreen ? '退出全屏' : '全屏') : '全屏（F / Enter）',
+          onPressed: _toggleFullscreen,
+          icon: Icon(
+            _fullscreen
+                ? Icons.fullscreen_exit_rounded
+                : Icons.fullscreen_rounded,
+            color: Colors.white,
+          ),
+        ),
+    ];
+    // 手机的片头尾标记与刷新、音量放在同侧，内容选择靠右拇指。
+    playback.addAll(shortcuts);
+    final spacing = width < 600 ? 0.0 : 4.0;
+    final stacked =
+        width < (playback.length + tools.length) * (48 + spacing) + 8;
+    Widget group(List<Widget> children, WrapAlignment alignment) => Wrap(
+      alignment: alignment,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: spacing,
+      children: children,
+    );
+    if (stacked) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          group(playback, WrapAlignment.center),
+          group(tools, WrapAlignment.center),
+        ],
+      );
+    }
+    return Row(
+      children: [
+        group(playback, WrapAlignment.start),
+        const SizedBox(width: 8),
+        Expanded(child: group(tools, WrapAlignment.end)),
+      ],
     );
   }
 
@@ -7718,20 +7772,30 @@ class _PlayerPageState extends State<PlayerPage>
     double size = 52,
     FocusNode? focusNode,
   }) {
+    final main = focusNode == _chromeEntry;
+    final accent = Theme.of(context).colorScheme.primary;
+    final diameter = MediaQuery.sizeOf(context).height < 400
+        ? (main ? 56.0 : 48.0)
+        : size;
     return Material(
-      color: Colors.black.withValues(alpha: 0.42),
+      color: main ? Colors.white.withValues(alpha: 0.94) : Colors.black45,
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
         focusNode: focusNode,
+        focusColor: accent.withValues(alpha: 0.78),
+        hoverColor: main ? Colors.black12 : Colors.white24,
         onTap: onTap,
-        child: SizedBox(
-          width: size,
-          height: size,
+        child: SizedBox.square(
+          dimension: diameter,
           child: Icon(
             icon,
-            color: onTap == null ? Colors.white24 : Colors.white,
-            size: size * 0.5,
+            color: onTap == null
+                ? Colors.white38
+                : main
+                ? Colors.black
+                : Colors.white,
+            size: diameter * 0.52,
           ),
         ),
       ),
@@ -7793,6 +7857,7 @@ class _PlayerPageState extends State<PlayerPage>
     bool autofocus = false,
   }) {
     return _PlayerBarAction(
+      tvSemantics: _tvSemantics,
       icon: icon,
       label: label,
       onTap: onTap,
@@ -8358,6 +8423,7 @@ class _PlayerPageState extends State<PlayerPage>
 /// 悬停仍有 tooltip（多数由调用方的 Tooltip 包裹），功能不丢。
 class _PlayerBarAction extends StatefulWidget {
   const _PlayerBarAction({
+    required this.tvSemantics,
     required this.icon,
     required this.label,
     required this.onTap,
@@ -8375,6 +8441,7 @@ class _PlayerBarAction extends StatefulWidget {
   final VoidCallback? onLongPress;
   final bool active;
   final bool compact;
+  final bool tvSemantics;
 
   /// 长按加速期间高亮当前的倍速数字（控制栏已显示时不弹额外小标）。
   final bool highlight;
@@ -8390,51 +8457,75 @@ class _PlayerBarActionState extends State<_PlayerBarAction> {
 
   @override
   Widget build(BuildContext context) {
-    final color = widget.active ? Colors.white : Colors.white70;
+    final color = widget.active
+        ? Colors.white
+        : Colors.white.withValues(alpha: 0.9);
     final accent = Theme.of(context).colorScheme.primary;
     // 普通模式（安卓 / Windows 常规播放器）没有遥控器：焦点环只会碍眼，
     // 只在遥控器语义（TV 版 / 沉浸模式）下画。
-    final ring = _focused && playerSheetTvSemantics(context);
-    return AnimatedContainer(
-      duration: ImmersiveTokens.focusDuration,
-      curve: ImmersiveTokens.focusCurve,
-      decoration: BoxDecoration(
-        color: widget.highlight
-            ? accent.withValues(alpha: 0.28)
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
-        border: Border.all(
-          color: ring ? ImmersiveTokens.focusRing(accent) : Colors.transparent,
-          width: ImmersiveTokens.ringWidth,
-        ),
-        boxShadow: ring ? ImmersiveTokens.focusShadow(accent) : null,
-      ),
-      child: InkWell(
-        focusNode: widget.focusNode,
-        autofocus: widget.autofocus,
-        onFocusChange: (value) {
-          if (mounted) setState(() => _focused = value);
-        },
-        borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
-        onTap: widget.onTap,
-        onLongPress: widget.onLongPress,
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: widget.compact ? 6 : 8,
-            vertical: 8,
+    final ring = _focused && widget.tvSemantics;
+    final radius = BorderRadius.circular(8);
+    return Tooltip(
+      message: widget.label,
+      triggerMode: widget.onLongPress == null
+          ? null
+          : TooltipTriggerMode.manual,
+      child: AnimatedContainer(
+        duration: ImmersiveTokens.focusDuration,
+        curve: ImmersiveTokens.focusCurve,
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        decoration: BoxDecoration(
+          color: widget.highlight || widget.active
+              ? accent.withValues(alpha: 0.28)
+              : _focused
+              ? Colors.white24
+              : Colors.transparent,
+          borderRadius: radius,
+          border: Border.all(
+            color: ring
+                ? ImmersiveTokens.focusRing(accent)
+                : Colors.transparent,
+            width: ImmersiveTokens.ringWidth,
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(widget.icon, color: color, size: 18),
-              if (!widget.compact) ...[
-                const SizedBox(width: 4),
-                Text(
-                  widget.label,
-                  style: TextStyle(color: color, fontSize: 12),
+          boxShadow: ring ? ImmersiveTokens.focusShadow(accent) : null,
+        ),
+        child: InkWell(
+          focusNode: widget.focusNode,
+          autofocus: widget.autofocus,
+          onFocusChange: (value) {
+            if (mounted) setState(() => _focused = value);
+          },
+          borderRadius: radius,
+          hoverColor: Colors.white12,
+          onTap: widget.onTap,
+          onLongPress: widget.onLongPress,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: widget.compact ? 4 : 8,
+              vertical: 8,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  widget.icon,
+                  color: color,
+                  size: widget.tvSemantics ? 24 : 21,
                 ),
+                if (!widget.compact) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    widget.label,
+                    style: TextStyle(
+                      color: color,
+                      fontSize: widget.tvSemantics ? 16 : 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),

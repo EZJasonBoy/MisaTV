@@ -30,7 +30,7 @@ class _ImmersiveFeaturesPageState extends State<ImmersiveFeaturesPage> {
     final m = ImmersiveMetrics.of(context);
     // 手机（竖屏 / 横屏）可视高度只有三四百像素：标题缩小、胶囊收成一行横向
     // 滚动，和设置页同一套收紧规则。
-    final tight = m.compact || m.short;
+    final tight = m.compact || m.short || m.size.height < 560;
     return ListenableBuilder(
       listenable: app,
       builder: (context, _) {
@@ -52,18 +52,11 @@ class _ImmersiveFeaturesPageState extends State<ImmersiveFeaturesPage> {
                           letterSpacing: -1,
                         ),
               ),
-              const SizedBox(height: 4),
-              Text(
-                '这里的功能一次设置、长期生效，状态一眼可见',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: Colors.white.withValues(alpha: 0.48),
-                ),
-              ),
               SizedBox(height: tight ? 12 : 18),
               // 分类胶囊：遥控器左右键在胶囊间移动，确定键切换分类。
               if (tight)
                 SizedBox(
-                  height: 46,
+                  height: 52,
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: groups.length,
@@ -91,6 +84,7 @@ class _ImmersiveFeaturesPageState extends State<ImmersiveFeaturesPage> {
               SizedBox(height: tight ? 12 : 18),
               Expanded(
                 child: ListView.separated(
+                  key: ValueKey(group.title),
                   padding: const EdgeInsets.only(bottom: 24),
                   itemCount: group.items.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 10),

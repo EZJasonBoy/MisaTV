@@ -54,38 +54,26 @@ class ImmersiveRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final width = metrics.railWidth(expanded);
-    // 展开时导航栏会盖住内容区左侧：收起态宽度之内保持实底，之后渐隐，
-    // 这样内容不会被生硬地切掉一条。
-    final solidWidth = metrics.railCollapsedWidth / width;
-
     return AnimatedContainer(
       key: const Key('immersive-rail'),
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
-      width: width,
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.centerLeft,
-          end: Alignment.centerRight,
-          colors: expanded
-              ? const <Color>[
-                  Color(0xFA050706),
-                  Color(0xFA050706),
-                  Color(0x00050706),
-                ]
-              : const <Color>[Color(0xFA050706), Color(0xFA050706)],
-          stops: expanded ? <double>[0, solidWidth, 1] : const <double>[0, 1],
-        ),
+      width: width + metrics.railSafeLeft,
+      decoration: const BoxDecoration(
+        color: ImmersiveTokens.canvas,
+        border: Border(right: BorderSide(color: ImmersiveTokens.stroke)),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final wide = constraints.maxWidth >= _wideThreshold;
+          final wide =
+              constraints.maxWidth - metrics.railSafeLeft >= _wideThreshold;
+          final tight = constraints.maxHeight - metrics.topPadding < 610;
           return Padding(
             padding: EdgeInsets.only(
               left: metrics.railSafeLeft + (wide ? 16 : 12),
               right: 12,
-              top: metrics.topPadding + 20,
-              bottom: 24,
+              top: metrics.topPadding + (tight ? 12 : 24),
+              bottom: tight ? 12 : 24,
             ),
             child: Column(
               crossAxisAlignment: wide
@@ -93,26 +81,40 @@ class ImmersiveRail extends StatelessWidget {
                   : CrossAxisAlignment.center,
               children: [
                 _Brand(expanded: wide, tvMode: tvMode),
-                const SizedBox(height: 28),
-                for (var i = 0; i < items.length; i++)
-                  _RailItem(
-                    item: items[i],
-                    selected: i == index,
-                    expanded: wide,
-                    focusNode: tabNodes[i],
-                    onTap: () => onSelect(i),
-                    onHorizontalStep: (direction) {
-                      if (direction < 0) {
-                        if (!expanded) return false;
-                        onExpandedChanged(false);
-                        return true;
-                      }
-                      if (!expanded) onExpandedChanged(true);
-                      // 返回 false：让焦点遍历把焦点带进右侧内容区。
-                      return false;
-                    },
+                SizedBox(height: tight ? 12 : 32),
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < items.length; i++) ...[
+                          if (i == 4)
+                            Divider(
+                              height: tight ? 12 : 28,
+                              color: ImmersiveTokens.stroke,
+                            ),
+                          _RailItem(
+                            tight: tight,
+                            item: items[i],
+                            selected: i == index,
+                            expanded: wide,
+                            focusNode: tabNodes[i],
+                            onTap: () => onSelect(i),
+                            onHorizontalStep: (direction) {
+                              if (direction < 0) {
+                                if (!expanded) return false;
+                                onExpandedChanged(false);
+                                return true;
+                              }
+                              if (!expanded) onExpandedChanged(true);
+                              // 返回 false：让焦点遍历把焦点带进右侧内容区。
+                              return false;
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
-                const Spacer(),
+                ),
                 _Clock(time: time, expanded: wide),
                 if (!tvMode) ...[
                   const SizedBox(height: 12),
@@ -152,21 +154,8 @@ class _Brand extends StatelessWidget {
       width: 38,
       height: 38,
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            theme.colorScheme.primary,
-            theme.colorScheme.primary.withValues(alpha: 0.58),
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(11),
-        boxShadow: [
-          BoxShadow(
-            color: theme.colorScheme.primary.withValues(alpha: 0.24),
-            blurRadius: 16,
-          ),
-        ],
+        color: theme.colorScheme.primary,
+        borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
       ),
       child: Icon(
         Icons.play_arrow_rounded,
@@ -220,6 +209,7 @@ class _Brand extends StatelessWidget {
 class _RailItem extends StatelessWidget {
   const _RailItem({
     required this.item,
+    required this.tight,
     required this.selected,
     required this.expanded,
     required this.focusNode,
@@ -228,6 +218,7 @@ class _RailItem extends StatelessWidget {
   });
 
   final ({IconData icon, String label}) item;
+  final bool tight;
   final bool selected;
   final bool expanded;
   final FocusNode focusNode;
@@ -243,31 +234,27 @@ class _RailItem extends StatelessWidget {
       onTap: onTap,
       onHorizontalStep: onHorizontalStep,
       builder: (context, active) {
-        final color = selected
-            ? accent
-            : Colors.white.withValues(alpha: active ? 0.96 : 0.62);
+        final color = active
+            ? theme.colorScheme.onPrimary
+            : (selected ? accent : Colors.white70);
         return AnimatedScale(
           scale: active ? ImmersiveTokens.scaleButton : 1,
           duration: ImmersiveTokens.focusDuration,
           curve: ImmersiveTokens.focusCurve,
           child: Container(
-            margin: const EdgeInsets.symmetric(vertical: 4),
+            margin: EdgeInsets.symmetric(
+              vertical: tight ? 2 : 4,
+              horizontal: 2,
+            ),
             padding: EdgeInsets.symmetric(
               horizontal: expanded ? 14 : 0,
-              vertical: 12,
+              vertical: tight ? 8 : 12,
             ),
             decoration: BoxDecoration(
-              color: selected
-                  ? accent.withValues(alpha: 0.16)
-                  : (active ? Colors.white.withValues(alpha: 0.08) : null),
+              color: active
+                  ? accent
+                  : (selected ? accent.withValues(alpha: 0.14) : null),
               borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
-              border: Border.all(
-                color: active
-                    ? ImmersiveTokens.focusRing(accent)
-                    : Colors.transparent,
-                width: active ? ImmersiveTokens.ringWidth : 1,
-              ),
-              boxShadow: active ? ImmersiveTokens.focusShadow(accent) : null,
             ),
             child: expanded
                 ? Row(
@@ -290,7 +277,14 @@ class _RailItem extends StatelessWidget {
                       ),
                     ],
                   )
-                : Center(child: Icon(item.icon, size: 24, color: color)),
+                : Center(
+                    child: Icon(
+                      item.icon,
+                      semanticLabel: item.label,
+                      size: 24,
+                      color: color,
+                    ),
+                  ),
           ),
         );
       },
@@ -307,13 +301,17 @@ class _Clock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Text(
-      time,
-      textAlign: expanded ? TextAlign.left : TextAlign.center,
-      style: theme.textTheme.titleMedium?.copyWith(
-        color: Colors.white.withValues(alpha: 0.56),
-        fontWeight: FontWeight.w600,
-        letterSpacing: 1.4,
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: expanded ? Alignment.centerLeft : Alignment.center,
+      child: Text(
+        time,
+        textAlign: expanded ? TextAlign.left : TextAlign.center,
+        style: theme.textTheme.titleMedium?.copyWith(
+          color: Colors.white.withValues(alpha: 0.56),
+          fontWeight: FontWeight.w600,
+          letterSpacing: 1.4,
+        ),
       ),
     );
   }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,6 +10,12 @@ import 'package:kniephos/core/app_variant.dart';
 import 'package:kniephos/core/net/app_http.dart';
 import 'package:kniephos/models/site_config.dart';
 import 'package:kniephos/models/vod.dart';
+import 'package:kniephos/models/user_data.dart';
+import 'package:kniephos/models/viewer_identity.dart';
+import 'package:kniephos/ui/detail_tv.dart';
+import 'package:kniephos/ui/pages/player_page.dart';
+import 'package:kniephos/services/viewer/member_runtime.dart';
+import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 import 'package:kniephos/services/cms_source.dart';
 import 'package:kniephos/services/jar_spider_service.dart';
 import 'package:kniephos/services/js_spider_service.dart';
@@ -20,6 +27,7 @@ import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/immersive/immersive_metrics.dart';
 import 'package:kniephos/ui/immersive/immersive_shell.dart';
+import 'package:kniephos/ui/immersive/immersive_search_page.dart';
 import 'package:kniephos/ui/immersive/settings/group_content.dart';
 import 'package:kniephos/ui/immersive/immersive_settings_widgets.dart';
 import 'package:kniephos/ui/immersive/immersive_widgets.dart';
@@ -60,12 +68,94 @@ class _UiSourceService extends SourceService {
         JarSpiderService(http: http),
       );
 
+  String? mediaPath;
+
+  @override
+  Future<PlayResult> resolvePlay({
+    required SourceBean site,
+    required SiteConfig config,
+    required String flag,
+    required String rawUrl,
+    bool jarReady = false,
+  }) async => PlayResult(url: mediaPath ?? rawUrl);
+
+  @override
+  Future<CmsResult> home(SourceBean site) async => CmsResult(
+    items: [
+      for (var i = 1; i <= 8; i++)
+        VodItem(id: 'vod-$i', name: '样片$i', sourceKey: site.key),
+    ],
+  );
+
   @override
   Future<VodDetail?> detail(
     SourceBean site,
     String id, {
     String name = '',
   }) async => _detail;
+}
+
+class _CinemaVideo extends VideoPlayerPlatform {
+  final List<StreamController<VideoEvent>> events = [];
+
+  @override
+  Future<void> init() async {}
+
+  @override
+  Future<int?> createWithOptions(VideoCreationOptions options) async {
+    final id = events.length;
+    // 在测试时钟所在的 Zone 完成取消，避免默认空 Future 跳到真实时钟。
+    events.add(StreamController<VideoEvent>(onCancel: () async {}));
+    return id;
+  }
+
+  @override
+  Stream<VideoEvent> videoEventsFor(int playerId) => events[playerId].stream;
+
+  @override
+  Future<void> dispose(int playerId) async {
+    if (!events[playerId].isClosed) unawaited(events[playerId].close());
+  }
+
+  @override
+  Future<void> setLooping(int playerId, bool looping) async {}
+
+  @override
+  Future<void> setVolume(int playerId, double volume) async {}
+
+  @override
+  Future<void> setPlaybackSpeed(int playerId, double speed) async {}
+
+  @override
+  Future<void> play(int playerId) async {}
+
+  @override
+  Future<void> pause(int playerId) async {}
+
+  @override
+  Future<void> seekTo(int playerId, Duration position) async {}
+
+  @override
+  Future<Duration> getPosition(int playerId) async =>
+      const Duration(seconds: 30);
+
+  @override
+  Widget buildViewWithOptions(VideoViewOptions options) => const SizedBox();
+
+  void initialized() => events.last.add(
+    VideoEvent(
+      eventType: VideoEventType.initialized,
+      duration: const Duration(minutes: 2),
+      size: const Size(640, 360),
+    ),
+  );
+
+  void playing(bool value) => events.last.add(
+    VideoEvent(
+      eventType: VideoEventType.isPlayingStateUpdate,
+      isPlaying: value,
+    ),
+  );
 }
 
 Future<AppState> _app() async {
@@ -210,6 +300,79 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(taps, 1);
+  });
+
+  testWidgets('推荐位右键先选次操作，再切片；返回前一张时主操作可用', (tester) async {
+    final app = await _app();
+    await _surface(tester, const Size(960, 540));
+    var calls = 0;
+    await tester.pumpWidget(
+      _wrap(
+        app,
+        Scaffold(
+          body: ImmersiveHero(
+            height: 335,
+            autoRotate: false,
+            items: [
+              for (var i = 0; i < 2; i++)
+                ImmersiveHeroItem(
+                  title: '',
+                  year: '2026',
+                  subtitle: '纪录片',
+                  actionLabel: '详情 $i',
+                  onTap: () {},
+                  secondaryLabel: '全源搜索',
+                  onSecondaryTap: () => calls++,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final action = find.ancestor(
+      of: find.text('详情 0'),
+      matching: find.byType(ImmersiveFocusable),
+    );
+    _focusUnder(tester, action).requestFocus();
+    await tester.pump();
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(primaryFocus?.debugLabel, 'immersive-hero-secondary-0');
+    await press(LogicalKeyboardKey.enter);
+    expect(calls, 1);
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(primaryFocus?.debugLabel, 'immersive-hero-action-0');
+    await press(LogicalKeyboardKey.arrowRight);
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(primaryFocus?.debugLabel, 'immersive-hero-action-1');
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(primaryFocus?.debugLabel, 'immersive-hero-action-0');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('搜索输入返回后焦点在搜索按钮，空查询确认可回到输入框', (tester) async {
+    await _surface(tester, const Size(960, 540));
+    await tester.pumpWidget(
+      _wrap(await _app(), const Scaffold(body: ImmersiveSearchPage())),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    expect(primaryFocus?.debugLabel, 'immersive-search-input');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(primaryFocus?.debugLabel, 'immersive-search-submit');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(primaryFocus?.debugLabel, 'immersive-search-input');
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('没有订阅时 TV 设置可用确定键打开导入面板', (tester) async {
@@ -494,7 +657,7 @@ void main() {
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'immersive-tab-1');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
-    expect(find.text('输入片名，跨源检索后可进入沉浸式详情页'), findsOneWidget);
+    expect(find.text('输入片名，搜索所有可用源'), findsOneWidget);
 
     // 焦点离开导航栏后收起成图标栏；导航始终在屏，不会像旧顶栏那样滑出去。
     FocusManager.instance.primaryFocus?.unfocus();
@@ -525,6 +688,190 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    '续看首屏 · 侧栏直达、队列、详情返回与同站点切档',
+    (tester) async {
+      await _surface(tester, const Size(960, 540));
+      final app = await _app();
+      app.viewerRuntime = await ViewerMemberRuntime.bootstrap(app.store);
+      const child = ViewerId('cinema-child');
+      await app.createViewerMember(
+        id: child.value,
+        displayName: '小童',
+        kind: ViewerKind.child,
+        maxRating: 10,
+        allowSearch: false,
+        allowDownloads: false,
+      );
+      app.debugSetConfig(const SiteConfig(sites: [_site]));
+      app.activeSiteKey = _site.key;
+      app.history = [
+        for (int i = 1; i <= 11; i++)
+          HistoryItem(
+            key: 'tv-ui-test|vod-$i',
+            sourceKey: _site.key,
+            vodId: 'vod-$i',
+            name: '第$i部没有海报的特别特别长的中文片名用于测试小屏截断',
+            updatedAt: 50 - i,
+            flag: '备用',
+            episodeName: '第 2 集',
+            episodeIndex: 1,
+            positionMs: 32000,
+            durationMs: 120000,
+          ),
+      ];
+      installTvDetailOpener();
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: MaterialApp(
+            theme: ThemeData.light(),
+            home: const ImmersiveShell(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> press(LogicalKeyboardKey key) async {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.text('继续观看'), findsOneWidget);
+      expect(tester.getTopLeft(find.text('片库推荐')).dy, lessThan(540));
+      expect(primaryFocus?.debugLabel, 'immersive-tab-0');
+      await press(LogicalKeyboardKey.arrowRight);
+      expect(primaryFocus?.debugLabel, 'immersive-home-play');
+      await press(LogicalKeyboardKey.arrowRight);
+      expect(primaryFocus?.debugLabel, 'immersive-home-details');
+      await press(LogicalKeyboardKey.enter);
+      expect(find.byType(TvDetailPage), findsOneWidget);
+      expect(
+        Theme.of(tester.element(find.text('选集'))).brightness,
+        Brightness.dark,
+      );
+      expect(primaryFocus?.debugLabel, 'tv-detail-play');
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(primaryFocus?.debugLabel, 'immersive-home-details');
+      await press(LogicalKeyboardKey.arrowRight);
+      expect(primaryFocus?.debugLabel, contains('vod-2'));
+      await press(LogicalKeyboardKey.arrowDown);
+      expect(primaryFocus?.debugLabel, contains('vod-3'));
+      for (int i = 4; i <= 11; i++) {
+        await press(LogicalKeyboardKey.arrowDown);
+        expect(primaryFocus?.debugLabel, contains('vod-$i'));
+      }
+      await press(LogicalKeyboardKey.arrowLeft);
+      await press(LogicalKeyboardKey.arrowRight);
+      expect(primaryFocus?.debugLabel, contains('vod-11'));
+      await press(LogicalKeyboardKey.arrowLeft);
+      await press(LogicalKeyboardKey.arrowLeft);
+      await press(LogicalKeyboardKey.arrowLeft);
+      expect(primaryFocus?.debugLabel, 'immersive-tab-0');
+      expect(await app.switchViewerMember(child), isTrue);
+      expect(app.familyRestrictedActive, isTrue);
+      await tester.pump();
+      expect(find.textContaining('没有海报'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('继续观看'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 20));
+    },
+    variant: TargetPlatformVariant.only(
+      kMisaTv ? TargetPlatform.android : TargetPlatform.windows,
+    ),
+  );
+
+  testWidgets(
+    'TV 续看 → 详情 → 播放器 → 返回，保留进度与原焦点',
+    (tester) async {
+      await _surface(tester, const Size(1280, 720));
+      final dir = Directory.systemTemp.createTempSync('cinema-tv-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/demo.mp4')..writeAsBytesSync([0, 1, 2]);
+      const window = MethodChannel('window_manager');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        window,
+        (call) async => switch (call.method) {
+          'isMaximized' || 'isFullScreen' || 'isPreventClose' => false,
+          _ => null,
+        },
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+      final previous = VideoPlayerPlatform.instance;
+      final platform = _CinemaVideo();
+      VideoPlayerPlatform.instance = platform;
+      addTearDown(() => VideoPlayerPlatform.instance = previous);
+      final app = await _app();
+      // 禁用原生 FFmpeg 注册，确保安卓与桌面都使用本测试的 video_player 内核。
+      app.playerSettings = app.playerSettings.copyWith(useFfmpeg: false);
+      app.viewerRuntime = await ViewerMemberRuntime.bootstrap(app.store);
+      app.debugSetConfig(const SiteConfig(sites: [_site]));
+      app.activeSiteKey = _site.key;
+      (app.sourceService as _UiSourceService).mediaPath = file.path;
+      app.history = const [
+        HistoryItem(
+          key: 'tv-ui-test|vod-1',
+          vodId: 'vod-1',
+          sourceKey: 'tv-ui-test',
+          name: '续看样片',
+          flag: '备用',
+          episodeName: '第 2 集',
+          episodeIndex: 1,
+          positionMs: 32000,
+          durationMs: 120000,
+          updatedAt: 1,
+        ),
+      ];
+      installTvDetailOpener();
+      await tester.pumpWidget(_wrap(app, const ImmersiveShell()));
+      await tester.pumpAndSettle();
+      Future<void> tick() async {
+        for (int i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 80));
+        }
+      }
+
+      for (final key in [
+        LogicalKeyboardKey.arrowRight,
+        LogicalKeyboardKey.arrowRight,
+        LogicalKeyboardKey.enter,
+        LogicalKeyboardKey.enter,
+      ]) {
+        await tester.sendKeyEvent(key);
+        await tick();
+      }
+      final session = tester
+          .widget<PlayerPage>(find.byType(PlayerPage))
+          .session;
+      expect(session.startPositionMs, 32000);
+      expect(session.episodeIndex, 1);
+      expect(session.flag, '备用');
+      platform.initialized();
+      await tick();
+      platform.playing(true);
+      await tick();
+      await tester.binding.handlePopRoute();
+      await tick();
+      expect(find.byType(TvDetailPage), findsOneWidget);
+      expect(primaryFocus?.debugLabel, 'tv-detail-play');
+      await tester.binding.handlePopRoute();
+      await tick();
+      expect(primaryFocus?.debugLabel, 'immersive-home-details');
+      await tick();
+      expect(platform.events.single.isClosed, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 20));
+    },
+    skip: !kMisaTv,
+    variant: const TargetPlatformVariant(<TargetPlatform>{
+      TargetPlatform.windows,
+      TargetPlatform.android,
+    }),
+  );
 
   testWidgets('TV 详情恢复历史线路与集数，主按钮自动聚焦且收藏可用', (tester) async {
     final support = Directory.systemTemp.createTempSync('kniephos-tv-ui-');
@@ -577,12 +924,27 @@ void main() {
     expect(find.text('选集'), findsOneWidget);
     expect(find.text('第 2 集'), findsOneWidget);
     expect(find.text('继续播放'), findsOneWidget);
+    expect(find.textContaining('00:32  / 02:00'), findsOneWidget);
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(
+            find.byKey(const Key('tv-detail-progress')),
+          )
+          .value,
+      closeTo(32 / 120, 0.001),
+    );
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'tv-detail-play');
 
     await tester.tap(find.text('收藏'));
     await tester.pumpAndSettle();
     expect(find.text('已收藏'), findsOneWidget);
     expect(app.isFavorite('tv-ui-test', 'vod-1'), isTrue);
+
+    // 切到另一条线路时实际从 0 起播，界面也不应给出旧进度。
+    await tester.tap(find.text('主线'));
+    await tester.pumpAndSettle();
+    expect(find.text('立即播放'), findsOneWidget);
+    expect(find.byKey(const Key('tv-detail-progress')), findsNothing);
 
     // 电视横屏和手机窄屏都不能出现布局溢出。
     await _surface(tester, const Size(960, 540));

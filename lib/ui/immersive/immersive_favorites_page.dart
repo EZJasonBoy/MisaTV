@@ -51,13 +51,14 @@ class ImmersiveFavoritesPage extends StatelessWidget {
                 ),
               ],
             ),
-          const SizedBox(height: 22),
+          if (!embedded) const SizedBox(height: 22),
           Expanded(
             child: items.isEmpty
                 ? const Center(
                     child: ImmersiveEmpty(
+                      icon: Icons.star_border_rounded,
                       title: '还没有收藏',
-                      message: '详情页右上角的星标可以收藏喜欢的影片',
+                      message: '在影片详情页选择「收藏」即可加入这里',
                     ),
                   )
                 : GridView.builder(

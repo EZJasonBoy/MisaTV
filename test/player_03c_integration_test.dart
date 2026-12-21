@@ -641,6 +641,10 @@ void main() {
       find.byKey(const Key('player-progress-hover-line')),
     );
     final sliderRect = tester.getRect(find.byType(Slider));
+    final badgeRect = tester.getRect(
+      find.byKey(const Key('timeline-preview-badge')),
+    );
+    expect(badgeRect.bottom, lessThanOrEqualTo(lineRect.top - 4));
     expect(lineRect.height, lessThanOrEqualTo(16));
     expect(lineRect.top, greaterThanOrEqualTo(sliderRect.top - 2));
     expect(lineRect.bottom, lessThanOrEqualTo(sliderRect.bottom + 2));
@@ -782,6 +786,10 @@ void main() {
     );
     final trackCenter = tester.getCenter(find.byType(Slider));
     expect(trackCenter.dy - bubbleRect.bottom, inInclusiveRange(8, 32));
+    final hoverLine = tester.getRect(
+      find.byKey(const Key('player-progress-hover-line')),
+    );
+    expect(bubbleRect.bottom, lessThanOrEqualTo(hoverLine.top - 4));
     await offHover.removePointer();
     // 关闭预览后仍可键盘/滑块定位：模拟 Slider 提交。
     final slider = tester.widget<Slider>(find.byType(Slider));

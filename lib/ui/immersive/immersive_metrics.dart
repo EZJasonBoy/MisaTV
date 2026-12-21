@@ -107,8 +107,10 @@ class ImmersiveMetrics {
       : (compact || short ? topBarHeight + 8.0 : 98.0);
 
   /// Hero 文字区左右 / 底部留白。
-  double get heroInset => compact ? 14.0 : (_shortHero ? 32.0 : 64.0);
-  double get heroBottom => compact ? 20.0 : (_shortHero ? 26.0 : 48.0);
+  double get heroInset =>
+      useRail ? gutter : (compact ? 14.0 : (_shortHero ? 32.0 : 64.0));
+  double get heroBottom =>
+      compact ? 20.0 : (_shortHero || size.height < 640 ? 26.0 : 40.0);
 
   /// Hero 不再独占整屏：宽屏首屏同时露出下面第一排推荐，
   /// 用户按「下」即可从主推进入内容，符合电视 / 大屏影院的内容货架习惯。
@@ -118,6 +120,8 @@ class ImmersiveMetrics {
     // 矮屏（手机横屏 / TV 窄横屏）：Hero 不能超过可视区。原来统一 clamp 到 420，
     // 只有三四百像素高时，Hero 底部的主按钮会被裁到屏幕外。
     if (_shortHero) return (size.height - contentTop).clamp(180.0, 420.0);
+    // 侧栏模式将第一排续看/海报保留在首屏，矮窗仍留出片名与操作空间。
+    if (useRail) return (size.height * 0.60).clamp(320.0, 740.0);
     return (size.height * 0.76).clamp(420.0, 820.0);
   }
 
@@ -126,17 +130,18 @@ class ImmersiveMetrics {
   /// 字号是按大屏海报定的（60–104），两三字的片名在手机横屏上就能占掉半屏，
   /// 把下面的简介和按钮挤出可视区。`DesignedTitle` 的字号、字距、装饰线都跟着
   /// 这个比例走；大屏保持 1（完全不变）。
-  double get heroTitleScale => compact ? 0.46 : (_shortHero ? 0.52 : 1.0);
+  double get heroTitleScale => compact
+      ? 0.46
+      : (_shortHero ? 0.52 : (heroHeight / 580).clamp(0.56, 1.0));
 
   /// 竖版海报货架：宽屏略放大，聚焦时仍有完整轮廓和呼吸空间。
   /// 高度含焦点放大与货架上下留白。
-  double get shelfHeight => compact ? 240.0 : (short ? 210.0 : 344.0);
+  double get shelfHeight => shelfCardWidth * 1.5 + 94;
   double get shelfCardWidth => compact ? 112.0 : (short ? 124.0 : 168.0);
 
   /// 继续观看使用 16:9 横卡，强调剧集画面和进度，不再挤在小海报里。
   double get landscapeCardWidth => compact ? 224.0 : (short ? 248.0 : 296.0);
-  double get landscapeShelfHeight =>
-      landscapeCardWidth * 9 / 16 + (compact ? 78.0 : 104.0);
+  double get landscapeShelfHeight => landscapeCardWidth * 9 / 16 + 44;
 
   /// 网格里的竖版海报卡片：宽度上限与整格高度（含片名）。
   double get posterMaxExtent => compact ? 110.0 : (short ? 128.0 : 210.0);

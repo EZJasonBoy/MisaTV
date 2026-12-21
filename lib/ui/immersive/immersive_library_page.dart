@@ -10,6 +10,7 @@ import 'immersive_favorites_page.dart';
 import 'immersive_history_page.dart';
 import 'immersive_metrics.dart';
 import 'immersive_widgets.dart';
+import 'immersive_tokens.dart';
 
 /// 沉浸观影 / TV 版的「追片」页：历史与收藏合并成一个 Tab 下的两个分页。
 ///
@@ -161,9 +162,16 @@ class _ImmersiveLibraryPageState extends State<ImmersiveLibraryPage> {
           Expanded(
             child: IndexedStack(
               index: _tab.index,
-              children: const [
-                ImmersiveHistoryPage(embedded: true),
-                ImmersiveFavoritesPage(embedded: true),
+              // 保留两页滚动位置，隐藏页的卡片和清空按钮不得参与遥控器遍历。
+              children: [
+                ExcludeFocus(
+                  excluding: _tab != LibraryTab.history,
+                  child: const ImmersiveHistoryPage(embedded: true),
+                ),
+                ExcludeFocus(
+                  excluding: _tab != LibraryTab.favorites,
+                  child: const ImmersiveFavoritesPage(embedded: true),
+                ),
               ],
             ),
           ),
@@ -200,7 +208,7 @@ class _LibraryTabPill extends StatelessWidget {
             ? theme.colorScheme.primary
             : Colors.white.withValues(alpha: active ? 0.96 : 0.58);
         return AnimatedScale(
-          scale: active ? 1.045 : 1,
+          scale: active ? ImmersiveTokens.scaleChip : 1,
           duration: const Duration(milliseconds: 160),
           curve: Curves.easeOutCubic,
           child: AnimatedContainer(
@@ -210,12 +218,12 @@ class _LibraryTabPill extends StatelessWidget {
               color: selected
                   ? theme.colorScheme.primary.withValues(alpha: 0.16)
                   : (active ? Colors.white.withValues(alpha: 0.10) : null),
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
               border: Border.all(
                 color: active
                     ? theme.colorScheme.primary.withValues(alpha: 0.72)
                     : Colors.transparent,
-                width: active ? 1.5 : 1,
+                width: ImmersiveTokens.ringWidth,
               ),
             ),
             child: Row(

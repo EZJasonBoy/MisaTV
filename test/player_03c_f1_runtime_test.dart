@@ -187,6 +187,7 @@ class _DelayedApp extends AppState {
     int durationMs, {
     ViewerId? viewerId,
     String? episodeToken,
+    bool notify = true,
   }) async {
     calls++;
     capturedKey = key;
@@ -202,6 +203,7 @@ class _DelayedApp extends AppState {
       durationMs,
       viewerId: viewerId,
       episodeToken: episodeToken,
+      notify: notify,
     );
   }
 }

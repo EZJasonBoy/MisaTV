@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app.dart';
 import '../../core/app_variant.dart';
+import '../../core/theme/app_theme.dart';
 import '../../models/user_data.dart';
 import '../../services/lan/lan_discovery.dart';
 import '../../state/app_state.dart';
@@ -26,28 +27,16 @@ class FeaturesPage extends StatelessWidget {
     final theme = Theme.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final narrow = constraints.maxWidth < 760;
+        final gutter = AppTheme.pageGutter(constraints.maxWidth);
         return Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1000),
             child: ListView(
-              padding: EdgeInsets.fromLTRB(
-                narrow ? 18 : 28,
-                8,
-                narrow ? 18 : 28,
-                120,
-              ),
+              padding: EdgeInsets.fromLTRB(gutter, 16, gutter, 48),
               children: [
                 Text(
                   '功能',
                   style: theme.textTheme.headlineSmall?.copyWith(fontSize: 26),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  '这里的功能一次设置、长期生效，状态一眼可见',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
-                  ),
                 ),
                 const SizedBox(height: 18),
                 _FeatureCard(
@@ -71,7 +60,7 @@ class FeaturesPage extends StatelessWidget {
                   ),
                   child: WatchPartyPanel(app: app),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 10),
                 _FeatureCard(
                   title: '推送',
                   icon: Icons.send_rounded,
@@ -161,7 +150,7 @@ class FeaturesPage extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 10),
                 _FeatureCard(
                   title: '接收设备流转',
                   icon: Icons.cast_connected_rounded,
@@ -176,7 +165,7 @@ class FeaturesPage extends StatelessWidget {
                   ),
                   child: _FlowReceiveSection(app: app),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 10),
                 _FeatureCard(
                   title: '内容过滤',
                   icon: Icons.shield_outlined,
@@ -191,7 +180,7 @@ class FeaturesPage extends StatelessWidget {
                   ),
                   child: ContentFilterSection(app: app),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 10),
                 _FeatureCard(
                   title: '无痕模式',
                   icon: Icons.visibility_off_outlined,
@@ -311,7 +300,7 @@ class _FeatureCardState extends State<_FeatureCard> {
     final theme = Theme.of(context);
     return GlassPanel(
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 14),
-      borderRadius: 24,
+      borderRadius: 12,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

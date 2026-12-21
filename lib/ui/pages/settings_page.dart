@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../app.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/app_version.dart';
 import '../../core/logging/app_log.dart';
 import '../../core/net/proxy_config.dart';
@@ -15,6 +16,7 @@ import '../../core/platform/player_window.dart';
 import '../../core/platform/window_service.dart';
 import '../../models/dav.dart';
 import '../../models/player_fit.dart';
+import '../../models/windows_render.dart';
 import '../../models/site_config.dart';
 import '../../models/source_health.dart';
 import '../../models/user_data.dart';
@@ -303,54 +305,36 @@ class SettingsPageState extends State<SettingsPage> {
         !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final narrow = constraints.maxWidth < 760;
+        final narrow =
+            constraints.maxWidth < 860 ||
+            MediaQuery.textScalerOf(context).scale(14) > 20;
+        final gutter = AppTheme.pageGutter(constraints.maxWidth);
+        final pager = _SettingsPager(
+          index: _pageIndex,
+          onChanged: _selectPage,
+          rail: !narrow,
+        );
+        final heading = Row(
+          children: [
+            Expanded(child: Text('设置', style: theme.textTheme.headlineSmall)),
+            if (_pageIndex == _contentPage)
+              FilledButton.tonalIcon(
+                onPressed: () => showImportConfigSheet(context),
+                icon: const Icon(Icons.add_rounded, size: 19),
+                label: const Text('导入源'),
+              ),
+          ],
+        );
         return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1000),
+          child: _SettingsLayout(
+            narrow: narrow,
+            gutter: gutter,
+            heading: heading,
+            pager: pager,
             child: ListView(
               controller: _scroll,
-              padding: EdgeInsets.fromLTRB(
-                isAndroid ? 14 : (narrow ? 18 : 28),
-                8,
-                isAndroid ? 14 : (narrow ? 18 : 28),
-                isAndroid ? 96 : 120,
-              ),
+              padding: const EdgeInsets.only(bottom: 72),
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '设置',
-                            style: theme.textTheme.headlineSmall?.copyWith(
-                              fontSize: isAndroid ? 22 : 26,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            '所有数据都只保存在这台设备上',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurface.withValues(
-                                alpha: 0.5,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (_pageIndex == _contentPage)
-                      FilledButton.tonalIcon(
-                        onPressed: () => showImportConfigSheet(context),
-                        icon: const Icon(Icons.add_rounded),
-                        label: const Text('导入源'),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-                _SettingsPager(index: _pageIndex, onChanged: _selectPage),
-                const SizedBox(height: 16),
                 if (_pageIndex == _contentPage) ...[
                   _Section(
                     title: '订阅配置',
@@ -466,7 +450,7 @@ class SettingsPageState extends State<SettingsPage> {
                             ],
                           ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: '站点',
                     icon: Icons.dns_rounded,
@@ -486,7 +470,7 @@ class SettingsPageState extends State<SettingsPage> {
                           )
                         : _SiteList(sites: app.config!.sites, app: app),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: 'Kazumi 规则',
                     icon: Icons.auto_awesome_rounded,
@@ -547,7 +531,7 @@ class SettingsPageState extends State<SettingsPage> {
                             ],
                           ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: '直播源',
                     icon: Icons.live_tv_rounded,
@@ -666,7 +650,7 @@ class SettingsPageState extends State<SettingsPage> {
                 ],
                 if (_pageIndex == _contentPage &&
                     app.activeReport.items.any((e) => e.status != 'OK')) ...[
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: '导入诊断',
                     icon: Icons.healing_rounded,
@@ -735,7 +719,7 @@ class SettingsPageState extends State<SettingsPage> {
                   ),
                 ],
                 if (_pageIndex == _contentPage) ...[
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: '源审计',
                     icon: Icons.manage_search_rounded,
@@ -897,7 +881,7 @@ class SettingsPageState extends State<SettingsPage> {
                   ),
                 ],
                 if (_pageIndex == _contentPage) ...[
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: '源健康',
                     icon: Icons.health_and_safety_outlined,
@@ -1033,7 +1017,10 @@ class SettingsPageState extends State<SettingsPage> {
                         Text('导航栏显示', style: theme.textTheme.labelMedium),
                         const SizedBox(height: 4),
                         Text(
-                          '常驻时为导航栏预留空间。自动隐藏时，鼠标靠近窗口${app.navBarPosition.effective.label}边缘即可唤出。',
+                          isAndroid ||
+                                  defaultTargetPlatform == TargetPlatform.iOS
+                              ? '自动隐藏后，轻点或上滑底部短条即可展开导航。'
+                              : '常驻时为导航栏预留空间。自动隐藏时，鼠标靠近窗口${app.navBarPosition.effective.label}边缘即可唤出。',
                           style: theme.textTheme.labelSmall?.copyWith(
                             color: theme.colorScheme.onSurface.withValues(
                               alpha: 0.55,
@@ -1198,7 +1185,7 @@ class SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: '界面与首页',
                     icon: Icons.dashboard_customize_outlined,
@@ -1355,7 +1342,7 @@ class SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     key: _playSectionKey,
                     title: '播放行为',
@@ -1507,6 +1494,24 @@ class SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                   const SizedBox(height: 16),
+                  if (!kIsWeb &&
+                      defaultTargetPlatform == TargetPlatform.windows) ...[
+                    _Section(
+                      title: '视频渲染',
+                      icon: Icons.display_settings_rounded,
+                      summary: Text(
+                        '${app.playerSettings.windowsRender.decoder.label} · ${app.playerSettings.windowsRender.limit.label}',
+                        style: theme.textTheme.labelSmall,
+                      ),
+                      child: _WindowsRenderSettings(
+                        value: app.playerSettings.windowsRender,
+                        update: (v) => app.setPlayerSettings(
+                          app.playerSettings.copyWith(windowsRender: v),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                  ],
                   // 解码内核只在 Android 有实际作用：桌面端固定走 FFmpeg/libmdk，
                   // 没有 ExoPlayer 可回落，player_page._ensureFvp() 在非 Android
                   // 直接 return，这个开关点了也不生效。
@@ -1625,7 +1630,7 @@ class SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: '画面与播放器',
                     icon: Icons.aspect_ratio_rounded,
@@ -1674,7 +1679,7 @@ class SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: '下载与网盘',
                     icon: Icons.cloud_download_outlined,
@@ -1750,7 +1755,7 @@ class SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: '协同与媒体',
                     icon: Icons.hub_outlined,
@@ -1810,7 +1815,7 @@ class SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: '网络',
                     icon: Icons.vpn_lock_outlined,
@@ -1844,7 +1849,7 @@ class SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
 
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: '字幕与弹幕',
                     icon: Icons.subtitles_outlined,
@@ -2181,7 +2186,7 @@ class SettingsPageState extends State<SettingsPage> {
                   ),
                 ],
                 if (_pageIndex == _safetyPage) ...[
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _Section(
                     title: '关于',
                     icon: Icons.info_outline_rounded,
@@ -2366,121 +2371,121 @@ class _SettingsCard extends StatelessWidget {
     }
     return GlassPanel(
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 4),
-      borderRadius: 24,
+      borderRadius: 12,
       child: child,
     );
   }
 }
 
-class _SettingsPager extends StatelessWidget {
-  const _SettingsPager({required this.index, required this.onChanged});
+class _SettingsLayout extends StatelessWidget {
+  const _SettingsLayout({
+    required this.narrow,
+    required this.gutter,
+    required this.heading,
+    required this.pager,
+    required this.child,
+  });
+  final bool narrow;
+  final double gutter;
+  final Widget heading, pager, child;
 
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 1160),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(gutter, narrow ? 12 : 24, gutter, 0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            heading,
+            SizedBox(height: narrow ? 8 : 20),
+            if (narrow) ...[pager, const SizedBox(height: 12)],
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (!narrow)
+                    SizedBox(
+                      width: 216,
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.only(right: 24),
+                        child: pager,
+                      ),
+                    ),
+                  Expanded(child: child),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsPager extends StatelessWidget {
+  const _SettingsPager({
+    required this.index,
+    required this.onChanged,
+    required this.rail,
+  });
   final int index;
   final ValueChanged<int> onChanged;
+  final bool rail;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    if (_androidSettingsUi) {
-      // 安卓：Material 顶部 Tab（下划线指示器，可横向滚动），
-      // 不再用玻璃胶囊按钮，点击区域也更接近原生控件。
-      return SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            for (final page in _visibleSettingsPages)
-              InkWell(
-                onTap: () => onChanged(page.$1),
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        width: 2,
-                        color: index == page.$1
-                            ? theme.colorScheme.primary
-                            : Colors.transparent,
-                      ),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        page.$2,
-                        size: 18,
-                        color: index == page.$1
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        page.$3,
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: index == page.$1
-                              ? theme.colorScheme.primary
-                              : theme.colorScheme.onSurfaceVariant,
-                          fontWeight: index == page.$1
-                              ? FontWeight.w700
-                              : FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        ),
-      );
-    }
-    return GlassPanel(
-      padding: const EdgeInsets.all(6),
-      borderRadius: 20,
-      child: Wrap(
-        spacing: 4,
-        runSpacing: 4,
-        children: [
-          for (final page in _visibleSettingsPages)
-            InkWell(
-              onTap: () => onChanged(page.$1),
-              borderRadius: BorderRadius.circular(14),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
+    final colors = theme.colorScheme;
+    final accent = AppTheme.accentForeground(colors);
+    final items = <Widget>[];
+    for (final (id, icon, label) in _visibleSettingsPages) {
+      final selected = id == index;
+      final fg = selected ? accent : colors.onSurfaceVariant;
+      items.add(
+        Semantics(
+          selected: selected,
+          button: true,
+          child: Material(
+            color: selected && rail
+                ? colors.primary.withValues(alpha: .12)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            child: InkWell(
+              onTap: () => onChanged(id),
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 48),
+                padding: EdgeInsets.symmetric(
+                  horizontal: rail ? 14 : 8,
                   vertical: 10,
                 ),
                 decoration: BoxDecoration(
-                  color: index == page.$1
-                      ? theme.colorScheme.primary.withValues(alpha: 0.16)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: index == page.$1
-                        ? theme.colorScheme.primary.withValues(alpha: 0.35)
-                        : Colors.transparent,
-                  ),
+                  border: rail
+                      ? null
+                      : Border(
+                          bottom: BorderSide(
+                            width: 2,
+                            color: selected ? accent : Colors.transparent,
+                          ),
+                        ),
                 ),
                 child: Row(
-                  mainAxisSize: MainAxisSize.min,
+                  mainAxisSize: rail ? MainAxisSize.max : MainAxisSize.min,
+                  mainAxisAlignment: rail
+                      ? MainAxisAlignment.start
+                      : MainAxisAlignment.center,
                   children: [
-                    Icon(
-                      page.$2,
-                      size: 16,
-                      color: index == page.$1
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.onSurface.withValues(alpha: 0.76),
-                    ),
-                    const SizedBox(width: 6),
+                    if (rail) ...[
+                      Icon(icon, size: 20, color: fg),
+                      const SizedBox(width: 12),
+                    ],
                     Text(
-                      page.$3,
+                      label,
                       style: theme.textTheme.labelLarge?.copyWith(
-                        color: index == page.$1
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.onSurface.withValues(
-                                alpha: 0.75,
-                              ),
-                        fontWeight: index == page.$1
+                        color: fg,
+                        fontWeight: selected
                             ? FontWeight.w700
                             : FontWeight.w500,
                       ),
@@ -2489,8 +2494,45 @@ class _SettingsPager extends StatelessWidget {
                 ),
               ),
             ),
+          ),
+        ),
+      );
+    }
+    if (rail) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final item in items)
+            Padding(padding: const EdgeInsets.only(bottom: 4), child: item),
         ],
-      ),
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, box) {
+        // 放大文字时给后两项换行，所有分类都能被发现。
+        final scaler = MediaQuery.textScalerOf(context);
+        final oneLine = scaler.scale(14) * 17 + 64;
+        if (box.maxWidth < oneLine &&
+            box.maxWidth >= scaler.scale(14) * 10 + 36 &&
+            MediaQuery.sizeOf(context).height > 490) {
+          return Wrap(
+            children: [
+              for (final item in items)
+                SizedBox(width: box.maxWidth / 2, child: item),
+            ],
+          );
+        }
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: box.maxWidth),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: items,
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -2568,8 +2610,12 @@ class _SectionState extends State<_Section> {
     final theme = Theme.of(context);
     final header = Row(
       children: [
-        Icon(widget.icon, size: 18, color: theme.colorScheme.primary),
-        const SizedBox(width: 8),
+        Icon(
+          widget.icon,
+          size: 21,
+          color: AppTheme.accentForeground(theme.colorScheme),
+        ),
+        const SizedBox(width: 12),
         Expanded(child: Text(widget.title, style: theme.textTheme.titleMedium)),
         ?widget.trailing,
         if (widget.collapsible) ...[
@@ -2586,78 +2632,111 @@ class _SectionState extends State<_Section> {
         ],
       ],
     );
-    final content = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (!widget.collapsible || _expanded) ...[
-          const SizedBox(height: 12),
-          widget.child,
-        ] else if (widget.summary != null) ...[
-          const SizedBox(height: 10),
-          widget.summary!,
-        ],
-      ],
+    final label = Padding(
+      padding: const EdgeInsets.fromLTRB(16, 15, 16, 15),
+      child: header,
     );
-    if (_androidSettingsUi) {
-      // 安卓：扁平 Material 分组 + 48dp 以上的点击行，去掉玻璃边框与阴影。
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: Material(
-          color: theme.colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(16),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (widget.collapsible)
-                InkWell(
-                  onTap: () => setState(() => _expanded = !_expanded),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 14,
-                    ),
-                    child: header,
-                  ),
-                )
-              else
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-                  child: header,
-                ),
-              if (!widget.collapsible || _expanded || widget.summary != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  child: content,
-                ),
-            ],
-          ),
-        ),
-      );
-    }
-    return GlassPanel(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-      borderRadius: 24,
+    return Material(
+      color: theme.colorScheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (widget.collapsible)
-            InkWell(
-              onTap: () => setState(() => _expanded = !_expanded),
-              borderRadius: BorderRadius.circular(12),
-              child: header,
+            Semantics(
+              expanded: _expanded,
+              button: true,
+              child: InkWell(
+                onTap: () => setState(() => _expanded = !_expanded),
+                child: label,
+              ),
             )
           else
-            header,
+            label,
           if (!widget.collapsible || _expanded) ...[
-            const SizedBox(height: 12),
-            widget.child,
-          ] else if (widget.summary != null) ...[
-            const SizedBox(height: 10),
-            widget.summary!,
-          ],
+            const Divider(height: 1, indent: 16, endIndent: 16),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: widget.child,
+            ),
+          ] else if (widget.summary != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(49, 0, 16, 14),
+              child: widget.summary!,
+            ),
         ],
       ),
+    );
+  }
+}
+
+class _WindowsRenderSettings extends StatelessWidget {
+  const _WindowsRenderSettings({required this.value, required this.update});
+  final WindowsRender value;
+  final ValueChanged<WindowsRender> update;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('适用于 Windows 内置 MDK 播放器。更改解码或纹理选项后，请重启应用。'),
+        const SizedBox(height: 16),
+        DropdownButtonFormField<WindowsDecoder>(
+          key: ValueKey(value.decoder),
+          initialValue: value.decoder,
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: '视频解码器'),
+          items: [
+            for (final item in WindowsDecoder.values)
+              DropdownMenuItem(value: item, child: Text(item.label)),
+          ],
+          onChanged: (v) {
+            if (v != null) update(value.copyWith(decoder: v));
+          },
+        ),
+        const SizedBox(height: 16),
+        DropdownButtonFormField<TextureLimit>(
+          key: ValueKey(value.limit),
+          initialValue: value.limit,
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: '输出纹理尺寸'),
+          items: [
+            for (final item in TextureLimit.values)
+              DropdownMenuItem(value: item, child: Text(item.label)),
+          ],
+          onChanged: (v) {
+            if (v != null) update(value.copyWith(limit: v));
+          },
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '限制输出可降低显存占用，不改变片源。匹配窗口仅在开播时取尺寸，之后全屏可能变模糊。',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('复用未变化的纹理（实验性）'),
+          subtitle: const Text('仅在两次取图间没有新渲染时跳过复制。出现画面异常时请关闭。'),
+          value: value.reuse,
+          onChanged: (v) => update(value.copyWith(reuse: v)),
+        ),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('视频性能统计'),
+          subtitle: const Text('点播时在播放诊断和本地日志中记录渲染、复制和界面耗时。下次播放生效。'),
+          value: value.statistics,
+          onChanged: (v) => update(value.copyWith(statistics: v)),
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            onPressed: () => update(const WindowsRender()),
+            child: const Text('恢复渲染默认值'),
+          ),
+        ),
+      ],
     );
   }
 }

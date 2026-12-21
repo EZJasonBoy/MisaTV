@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app.dart';
+import '../../core/theme/app_theme.dart';
 import '../widgets/library_tabs.dart';
 import 'favorites_page.dart';
 import 'follow_center_page.dart';
@@ -42,56 +43,135 @@ class _LibraryPageState extends State<LibraryPage> {
     final theme = Theme.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final narrow = constraints.maxWidth < 720;
+        final narrow =
+            constraints.maxWidth < 720 ||
+            constraints.maxWidth < MediaQuery.textScalerOf(context).scale(590);
+        final gutter = AppTheme.pageGutter(constraints.maxWidth);
+        final counts = {
+          LibraryTab.history: app.history.where(app.familyAllowsHistory).length,
+          LibraryTab.favorites: app.favorites
+              .where(app.familyAllowsFavorite)
+              .length,
+        };
+        Widget section(LibraryTab tab) {
+          final selected = _tab == tab;
+          final count = counts[tab] ?? 0;
+          return Semantics(
+            selected: selected,
+            button: true,
+            child: InkWell(
+              onTap: () => _select(tab),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 48),
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(
+                      color: selected
+                          ? theme.colorScheme.primary
+                          : Colors.transparent,
+                      width: 2,
+                    ),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      tab.label,
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontSize: narrow ? 21 : 24,
+                        color: selected
+                            ? theme.colorScheme.onSurface
+                            : theme.colorScheme.onSurfaceVariant,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                      ),
+                    ),
+                    if (count > 0) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        '$count',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        Widget action(
+          String id,
+          IconData icon,
+          String label,
+          VoidCallback tap,
+        ) {
+          final key = Key(id);
+          if (narrow) {
+            return IconButton(
+              key: key,
+              tooltip: label,
+              onPressed: tap,
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              icon: Icon(icon, size: 22),
+            );
+          }
+          return TextButton.icon(
+            key: key,
+            style: TextButton.styleFrom(
+              foregroundColor: theme.colorScheme.onSurfaceVariant,
+            ),
+            onPressed: tap,
+            icon: Icon(icon, size: 18),
+            label: Text(label),
+          );
+        }
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: EdgeInsets.fromLTRB(
-                narrow ? 18 : 28,
-                8,
-                narrow ? 18 : 28,
-                6,
-              ),
+              padding: EdgeInsets.fromLTRB(gutter, narrow ? 8 : 20, gutter, 8),
               child: Row(
                 children: [
-                  Text(
-                    '追片',
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      fontSize: 26,
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          section(LibraryTab.history),
+                          const SizedBox(width: 24),
+                          section(LibraryTab.favorites),
+                        ],
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 14),
-                  LibrarySegmentedTabs(
-                    value: _tab,
-                    counts: {
-                      LibraryTab.history: app.history
-                          .where(app.familyAllowsHistory)
-                          .length,
-                      LibraryTab.favorites: app.favorites
-                          .where(app.familyAllowsFavorite)
-                          .length,
-                    },
-                    onChanged: _select,
+                  action(
+                    'library-open-viewing-stats',
+                    Icons.insights_rounded,
+                    '年度报告',
+                    () => openViewingStatsPage(context),
                   ),
-                  const Spacer(),
-                  TextButton.icon(
-                    key: const Key('library-open-viewing-stats'),
-                    onPressed: () => openViewingStatsPage(context),
-                    icon: const Icon(Icons.insights_rounded, size: 18),
-                    label: const Text('年度报告'),
-                  ),
-                  TextButton.icon(
-                    key: const Key('library-open-follow'),
-                    onPressed: () => openFollowCenterPage(context),
-                    icon: const Icon(Icons.playlist_play_rounded, size: 18),
-                    label: const Text('追剧中心'),
+                  action(
+                    'library-open-follow',
+                    Icons.playlist_play_rounded,
+                    '追剧中心',
+                    () => openFollowCenterPage(context),
                   ),
                 ],
               ),
             ),
             Expanded(
               child: IndexedStack(
+                key: ValueKey((
+                  app.activeMemberKey,
+                  app.activeProfileId,
+                  app.familyRestrictedActive,
+                )),
                 index: _tab == LibraryTab.history ? 0 : 1,
                 children: const [
                   HistoryPage(embedded: true),

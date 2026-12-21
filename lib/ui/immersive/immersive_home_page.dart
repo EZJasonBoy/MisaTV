@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app.dart';
@@ -13,6 +14,7 @@ import '../../services/home_cache.dart';
 import '../../services/jar_spider/spider_failure.dart';
 import '../../state/app_state.dart';
 import '../widgets/mouse_drag_scroll.dart';
+import '../widgets/poster_image.dart';
 import '../widgets/repo_picker.dart';
 import 'focus_memory.dart';
 import 'hero_title_style.dart';
@@ -22,15 +24,34 @@ import 'immersive_picker.dart';
 import 'immersive_widgets.dart';
 import 'tv_assist_page.dart';
 
-/// 沉浸观影首页：大屏海报轮播 + 横图卡片横向货架。
+/// 最近观看与播放队列优先；首次使用时展示片库推荐。
 class ImmersiveHomePage extends StatefulWidget {
-  const ImmersiveHomePage({super.key});
+  const ImmersiveHomePage({
+    super.key,
+    this.railExpanded = false,
+    this.playFocus,
+    this.railFocus,
+  });
+
+  final FocusNode? playFocus;
+  final FocusNode? railFocus;
+
+  final bool railExpanded;
 
   @override
   State<ImmersiveHomePage> createState() => _ImmersiveHomePageState();
 }
 
 class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
+  int _generation = 0;
+  final ScrollController _queueController = ScrollController();
+  final FocusNode _detailsFocus = FocusNode(
+    debugLabel: 'immersive-home-details',
+  );
+  final FocusNode _localPlayFocus = FocusNode(
+    debugLabel: 'immersive-home-play',
+  );
+  FocusNode get _playFocus => widget.playFocus ?? _localPlayFocus;
   String _siteKey = '__init__';
   String _profileId = '__init__';
   String _viewerKey = '';
@@ -69,6 +90,9 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
     }
     _focusNodes.clear();
     _rootFocus.dispose();
+    _queueController.dispose();
+    _detailsFocus.dispose();
+    _localPlayFocus.dispose();
     _repoFocus.dispose();
     super.dispose();
   }
@@ -113,33 +137,21 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
     final key = app.activeSiteKey ?? '';
     final profileId = app.activeProfileId ?? '';
     final viewerKey = app.activeMemberKey;
-    if (viewerKey != _viewerKey) {
-      final switched = _viewerKey.isNotEmpty;
-      _viewerKey = viewerKey;
-      if (switched) {
-        // 切档先清空上一档案的标题、海报与焦点，再按新档案重载，
-        // 避免儿童档案在下一帧看到成人内容或旧返回栈。
-        setState(() {
-          _hero = const [];
-          _shelves = const [];
-          _classes = const [];
-          _total = 0;
-          _loading = true;
-        });
-        _syncFocusKeys();
-        unawaited(_load(force: true));
-      }
+    if (viewerKey == _viewerKey && key == _siteKey && profileId == _profileId) {
+      return;
     }
-    if (key == _siteKey && profileId == _profileId) return;
+    final switched = viewerKey != _viewerKey && _viewerKey.isNotEmpty;
+    _viewerKey = viewerKey;
     _siteKey = key;
     _profileId = profileId;
-    _load();
+    // 在同一帧清空旧档案内容，旧请求也不能在切换后写回。
+    unawaited(_load(force: switched));
   }
 
   Future<void> _load({bool force = false}) async {
     final app = AppScope.of(context);
     final site = app.activeSite;
-    final key = app.activeSiteKey ?? '';
+    final generation = ++_generation;
     setState(() {
       _loading = true;
       _error = null;
@@ -165,7 +177,7 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
         : null;
     if (cacheKey != null && !force) {
       final text = await homeCacheRead(cacheKey);
-      if (!mounted || key != (app.activeSiteKey ?? '')) return;
+      if (!mounted || generation != _generation) return;
       final cached = text == null
           ? null
           : decodeHomeCache(
@@ -211,8 +223,9 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
       }
     }
     try {
+      if (!mounted || generation != _generation) return;
       final data = await app.sourceService.home(site);
-      if (!mounted || key != (app.activeSiteKey ?? '')) return;
+      if (!mounted || generation != _generation) return;
       final fetched = data.items;
       // 首页推荐与普通首页共用同一份档案判定；受限档案先过滤再渲染。
       final items = fetched
@@ -261,7 +274,8 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
         );
       }
       if (items.isEmpty) {
-        await _loadDoubanFallback(app);
+        await _loadDoubanFallback(app, generation);
+        if (!mounted || generation != _generation) return;
         await _loadContinueWatching(app);
         return;
       }
@@ -272,9 +286,9 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
           for (final item in items.take(6)) (title: item.name, year: item.year),
         ]),
       );
-      unawaited(_loadCategoryShelves(app, site, data.classes, key));
+      unawaited(_loadCategoryShelves(app, site, data.classes, generation));
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _loading = false;
         _error = classifySpiderFailure(e).message;
@@ -309,11 +323,14 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
               ? item.sourceName
               : item.episodeName,
           fallback: item.pic,
-          badge: item.episodeName.isEmpty ? '' : item.episodeName,
+          badge: item.positionMs > 0 ? immersivePosition(item.positionMs) : '',
+          duration: item.durationMs > 0
+              ? immersivePosition(item.durationMs)
+              : '',
           progress: item.progress,
           resume: true,
           item: VodItem(
-            id: item.vodId,
+            id: item.detailLookupId,
             name: item.name,
             pic: item.pic,
             sourceKey: item.sourceKey,
@@ -336,7 +353,7 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
     AppState app,
     SourceBean site,
     List<SortClass> classes,
-    String key,
+    int generation,
   ) async {
     final picked = classes
         .where((cls) => cls.id.trim().isNotEmpty && cls.name.trim().isNotEmpty)
@@ -352,7 +369,7 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
           '1',
           const {},
         );
-        if (!mounted || key != (app.activeSiteKey ?? '')) return;
+        if (!mounted || generation != _generation) return;
         final items = result.items
             .where((item) => app.familyAllowsVod(item, surface: 'recommend'))
             .take(20)
@@ -374,10 +391,10 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
     }
   }
 
-  Future<void> _loadDoubanFallback(AppState app) async {
+  Future<void> _loadDoubanFallback(AppState app, int generation) async {
     try {
       final sections = await app.discoverService.loadSections();
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       _classes = const [];
       if (app.familyRestrictedActive) {
         // 外部推荐没有可信分级，受限档案不展示，避免未知内容默认放开。
@@ -438,7 +455,9 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
         _restoreFocusSoon();
       }
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _generation) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -511,6 +530,8 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
     List<({String title, String year})> entries,
   ) async {
     final app = AppScope.of(context);
+    if (app.history.any(app.familyAllowsHistory)) return;
+    final generation = _generation;
     for (final entry in entries) {
       final name = entry.title.trim();
       if (name.isEmpty) continue;
@@ -526,6 +547,7 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
         } catch (_) {
           info = null;
         }
+        if (!mounted || generation != _generation) return;
         if (info != null) break;
       }
       if (!mounted || info == null) continue;
@@ -652,31 +674,347 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
     );
   }
 
-  Widget _buildShelf(
-    BuildContext context,
-    int shelfIndex, {
-    required bool wide,
-  }) {
+  Widget _resumeSection(BuildContext context, ImmersiveMetrics m, int shelf) {
+    final items = _shelves[shelf].items;
+    final entry = items.first;
     final theme = Theme.of(context);
+    final tight = m.size.height < 640 || m.size.width < 1100;
+    final height = (m.size.height * .47).clamp(224.0, 490.0);
+    final inset = tight ? 18.0 : 28.0;
+    final rail = widget.railExpanded && m.useRail
+        ? m.railExpandedWidth - m.railCollapsedWidth
+        : 0.0;
+    final split = m.size.width - m.contentLeft - m.gutter * 2 - rail >= 590;
+    final pair = items.length == 3;
+    final rowHeight = height / (height < 285 || pair ? 2 : 3);
+    FocusNode queueFocus(int index) => _focusNodeFor(_shelfKey(shelf, index));
+    void focus(FocusNode target) {
+      target.requestFocus();
+      if (target.context != null) {
+        unawaited(
+          Scrollable.ensureVisible(
+            target.context!,
+            duration: const Duration(milliseconds: 160),
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          ),
+        );
+      }
+    }
+
+    final feature = ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ImmersiveBackdrop(
+            title: entry.title,
+            fallback: entry.fallback,
+            allowPoster: true,
+            scrim: true,
+          ),
+          Padding(
+            padding: EdgeInsets.all(inset),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                Flexible(
+                  child: Text(
+                    entry.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.displaySmall?.copyWith(
+                      color: Colors.white,
+                      fontSize: tight ? 31 : 42,
+                      height: 1.16,
+                      fontWeight: FontWeight.w700,
+                      shadows: const [
+                        Shadow(color: Colors.black87, blurRadius: 12),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  [
+                    entry.subtitle,
+                    entry.badge,
+                    if (entry.duration.isNotEmpty) '/ ${entry.duration}',
+                  ].where((e) => e.isNotEmpty).join('  '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: Colors.white,
+                  ),
+                ),
+                SizedBox(height: tight ? 14 : 20),
+                Row(
+                  children: [
+                    Flexible(
+                      flex: 6,
+                      child: ImmersiveAction(
+                        label: '继续播放',
+                        icon: Icons.play_arrow_rounded,
+                        focusNode: _playFocus,
+                        whitePrimary: true,
+                        onTap: () => _open(entry),
+                        onMenu: () => _showEntryMenu(entry),
+                        onHorizontalStep: (dir) {
+                          if (dir < 0 && widget.railFocus == null) return false;
+                          focus(dir < 0 ? widget.railFocus! : _detailsFocus);
+                          return true;
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Flexible(
+                      flex: 5,
+                      child: ImmersiveAction(
+                        label: '详情',
+                        icon: Icons.info_outline_rounded,
+                        primary: false,
+                        focusNode: _detailsFocus,
+                        onTap: () => _open(entry, autoPlay: false),
+                        onMenu: () => _showEntryMenu(entry),
+                        onHorizontalStep: (dir) {
+                          if (dir < 0) {
+                            focus(_playFocus);
+                            return true;
+                          }
+                          if (!split || items.length < 2) return false;
+                          // 队列可能已滚到末尾，第一项不在树内，重入时优先恢复原卡。
+                          final last = _focusNodes[_focusMemory.lastFocused];
+                          final visible = _queueController.hasClients
+                              ? (_queueController.offset / rowHeight).round() +
+                                    1
+                              : 1;
+                          focus(
+                            last?.context != null &&
+                                    _focusMemory.lastFocused!.startsWith(
+                                      '继续观看|',
+                                    )
+                                ? last!
+                                : queueFocus(
+                                    visible.clamp(1, items.length - 1),
+                                  ),
+                          );
+                          return true;
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (entry.progress > 0)
+            Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              child: LinearProgressIndicator(
+                value: entry.progress,
+                backgroundColor: Colors.white24,
+                color: theme.colorScheme.primary,
+              ),
+            ),
+        ],
+      ),
+    );
+    Widget queueRow(int index) {
+      final next = items[index];
+      return Focus(
+        skipTraversal: true,
+        canRequestFocus: false,
+        onKeyEvent: (_, event) {
+          if (!split || event is KeyUpEvent) return KeyEventResult.ignored;
+          if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+            focus(_detailsFocus);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: ImmersiveFocusable(
+          focusNode: queueFocus(index),
+          onFocusChange: (active) {
+            if (active) _focusMemory.remember(_shelfKey(shelf, index));
+          },
+          onTap: () => _open(next),
+          onLongPress: () => _showEntryMenu(next),
+          onSecondaryTap: () => _showEntryMenu(next),
+          builder: (context, active) => Container(
+            padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
+            decoration: BoxDecoration(
+              color: active ? Colors.white : null,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: tight
+                      ? 88
+                      : pair
+                      ? 154
+                      : 122,
+                  child: AspectRatio(
+                    aspectRatio: 1.56,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(5),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          PosterImage(
+                            name: next.title,
+                            year: next.year,
+                            sources: [(next.fallback, next.headers)],
+                            placeholder: const ColoredBox(
+                              color: Color(0xFF252932),
+                              child: Icon(
+                                Icons.movie_outlined,
+                                color: Colors.white54,
+                              ),
+                            ),
+                          ),
+                          if (next.progress > 0)
+                            Positioned(
+                              bottom: 0,
+                              left: 0,
+                              right: 0,
+                              child: LinearProgressIndicator(
+                                value: next.progress,
+                                color: theme.colorScheme.primary,
+                                backgroundColor: Colors.black38,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                SizedBox(width: tight ? 10 : 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          next.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontSize: tight ? 16 : 19,
+                            fontWeight: FontWeight.w600,
+                            color: active ? Colors.black : Colors.white,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Flexible(
+                        child: Text(
+                          [
+                            next.subtitle,
+                            next.badge,
+                          ].where((e) => e.isNotEmpty).join('   '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: active ? Colors.black87 : Colors.white70,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        m.gutter,
+        m.contentTop,
+        m.gutter + rail,
+        tight ? 18 : 30,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '继续观看',
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          SizedBox(height: tight ? 10 : 18),
+          SizedBox(
+            height: height,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(flex: 61, child: feature),
+                if (split && items.length > 1) ...[
+                  SizedBox(width: tight ? 14 : 24),
+                  Expanded(
+                    flex: 39,
+                    child: ListView.builder(
+                      primary: false,
+                      controller: _queueController,
+                      padding: EdgeInsets.zero,
+                      itemCount: items.length - 1,
+                      itemExtent: rowHeight,
+                      itemBuilder: (context, i) => queueRow(i + 1),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (!split && items.length > 1)
+            SizedBox(
+              height: 98,
+              child: ListView.builder(
+                scrollDirection: Axis.horizontal,
+                itemExtent: 270,
+                itemCount: items.length - 1,
+                itemBuilder: (context, i) => queueRow(i + 1),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildShelf(BuildContext context, int shelfIndex) {
     final m = ImmersiveMetrics.of(context);
     final shelf = _shelves[shelfIndex];
+    final watched = _shelves
+        .where((s) => s.title == '继续观看')
+        .expand((s) => s.items)
+        .map((e) => (e.item?.sourceKey, e.item?.id))
+        .toSet();
+    final indices = List.generate(shelf.items.length, (i) => i);
+    bool recent(int i) {
+      final item = shelf.items[i].item;
+      return item != null && watched.contains((item.sourceKey, item.id));
+    }
+
+    // 已经出现在续看区的作品仍可从片库打开，优先把首屏让给其他影片。
+    final order = [
+      ...indices.where((i) => !recent(i)),
+      ...indices.where(recent),
+    ];
     return Padding(
       padding: EdgeInsets.fromLTRB(m.gutter, 0, m.gutter, 0),
       child: ImmersiveShelf(
-        title: shelf.title,
+        title: shelf.title == '当前源 · 热门' ? '片库推荐' : shelf.title,
         itemCount: shelf.items.length,
-        height: wide ? m.landscapeShelfHeight : m.shelfHeight,
-        trailing: wide
-            ? Text(
-                '断点续播',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.primary.withValues(alpha: 0.82),
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1,
-                ),
-              )
-            : null,
-        itemBuilder: (context, index) {
+        height: m.shelfHeight,
+        itemBuilder: (context, position) {
+          final index = order[position];
           final entry = shelf.items[index];
           final key = _shelfKey(shelfIndex, index);
           void open() {
@@ -685,23 +1023,6 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
             _open(entry);
           }
 
-          if (wide) {
-            return ImmersiveWideCard(
-              title: entry.title,
-              subtitle: entry.subtitle,
-              fallback: entry.fallback,
-              historyPoster: entry.resume,
-              imageHeaders: entry.headers,
-              badge: entry.resume ? '继续观看' : entry.badge,
-              progress: entry.progress,
-              width: m.landscapeCardWidth,
-              focusNode: _focusNodeFor(key),
-              onFocus: () => _focusMemory.remember(key),
-              onTap: open,
-              onLongPress: entry.resume ? () => _showEntryMenu(entry) : null,
-              onSecondaryTap: entry.resume ? () => _showEntryMenu(entry) : null,
-            );
-          }
           return ImmersiveCard(
             title: entry.title,
             year: entry.year,
@@ -728,11 +1049,11 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final theme = Theme.of(context);
-    // Hero 只占宽屏约 68% 高度，让首屏同时露出继续观看；窄屏按响应式
-    // 指标收窄，避免按钮被挤出屏幕。
+    // 首排优先展示续看，否则先给海报，切换源与分类入口紧随其后。
     final m = ImmersiveMetrics.of(context);
-    final heroHeight = m.heroHeight;
+
     final continueShelf = _shelves.indexWhere((shelf) => shelf.title == '继续观看');
+    final firstShelf = _shelves.indexWhere((shelf) => shelf.title != '继续观看');
 
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
@@ -746,13 +1067,13 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
         ),
       );
     }
-    if (_hero.isEmpty) {
+    if (_hero.isEmpty && continueShelf < 0) {
       return Center(
         child: ImmersiveEmpty(
           title: '当前源没有内容',
           message: app.activeSite == null
               ? '先在设置里导入订阅，或用手机协助让手机提交订阅地址'
-              : '在右上角切换其它源，或到搜索页检索',
+              : '请选择其他内容源，或到搜索页检索',
           action: app.activeSite == null
               ? FilledButton.icon(
                   onPressed: () => Navigator.of(context).push(
@@ -783,29 +1104,34 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ImmersiveHero(
-                items: _hero,
-                height: heroHeight,
-                // TV 推荐位不自行跳页；桌面大屏保留缓慢轮播，鼠标 / 焦点
-                // 进入主按钮时自动暂停。
-                autoRotate: !kMisaTv,
-              ),
-              if (continueShelf >= 0) ...[
-                _buildShelf(context, continueShelf, wide: true),
-                const SizedBox(height: 24),
+              if (continueShelf >= 0)
+                _resumeSection(context, m, continueShelf)
+              else
+                ImmersiveHero(
+                  items: _hero,
+                  railExpanded: widget.railExpanded,
+                  height: m.heroHeight,
+                  // TV 推荐位不自行跳页；桌面大屏保留缓慢轮播，鼠标 / 焦点
+                  // 进入主按钮时自动暂停。
+                  autoRotate: !kMisaTv,
+                ),
+              if (firstShelf >= 0) ...[
+                _buildShelf(context, firstShelf),
+                const SizedBox(height: 8),
               ],
               Padding(
                 padding: EdgeInsets.fromLTRB(m.gutter, 4, m.gutter, 0),
                 child: Row(
                   children: [
-                    Text(
-                      '精选片库',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: Colors.white.withValues(alpha: 0.44),
-                        letterSpacing: 1.4,
+                    if (!m.compact) ...[
+                      Text(
+                        '片库',
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
+                      const SizedBox(width: 20),
+                    ],
                     TextButton.icon(
                       focusNode: _repoFocus,
                       onPressed: () => showImmersiveRepoPicker(context),
@@ -829,41 +1155,43 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
                       ),
                     ),
                     const SizedBox(width: 6),
-                    TextButton.icon(
-                      onPressed: () async {
-                        final key = await showImmersivePicker<String>(
-                          context,
-                          title: '切换源',
-                          options: [
-                            for (final site in app.usableSites)
-                              (label: site.displayName, value: site.key),
-                          ],
-                          selected: app.activeSiteKey,
-                        );
-                        if (key != null) app.setActiveSite(key);
-                      },
-                      style: TextButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
+                    Flexible(
+                      child: TextButton.icon(
+                        onPressed: () async {
+                          final key = await showImmersivePicker<String>(
+                            context,
+                            title: '切换源',
+                            options: [
+                              for (final site in app.usableSites)
+                                (label: site.displayName, value: site.key),
+                            ],
+                            selected: app.activeSiteKey,
+                          );
+                          if (key != null) app.setActiveSite(key);
+                        },
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
                         ),
-                      ),
-                      icon: Icon(
-                        Icons.tune_rounded,
-                        size: 18,
-                        color: Colors.white.withValues(alpha: 0.72),
-                      ),
-                      label: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: m.compact ? 140 : 320,
+                        icon: Icon(
+                          Icons.tune_rounded,
+                          size: 18,
+                          color: Colors.white.withValues(alpha: 0.72),
                         ),
-                        child: Text(
-                          app.activeSite?.displayName ?? '选择源',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
+                        label: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: m.compact ? 140 : 320,
+                          ),
+                          child: Text(
+                            app.activeSite?.displayName ?? '选择源',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                       ),
@@ -889,29 +1217,6 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
               ),
               const SizedBox(height: 18),
               if (_classes.isNotEmpty) ...[
-                Padding(
-                  padding: EdgeInsets.fromLTRB(m.gutter, 0, m.gutter, 0),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        '分类浏览',
-                        style: theme.textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.2,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Text(
-                        '按分类探索',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: Colors.white.withValues(alpha: 0.42),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
                 SizedBox(
                   height: 54,
                   child: ScrollConfiguration(
@@ -940,11 +1245,9 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
                 shelfIndex < _shelves.length;
                 shelfIndex++
               ) ...[
-                // 继续观看已经在 Hero 下方以宽卡展示，不重复占一排小海报。
-                if (shelfIndex == continueShelf) ...[
-                  const SizedBox(height: 30),
-                ] else ...[
-                  _buildShelf(context, shelfIndex, wide: false),
+                if (shelfIndex != firstShelf &&
+                    shelfIndex != continueShelf) ...[
+                  _buildShelf(context, shelfIndex),
                   const SizedBox(height: 30),
                 ],
               ],
@@ -1032,6 +1335,7 @@ class _HomeEntry {
     this.fallback = '',
     this.headers = const <String, String>{},
     this.badge = '',
+    this.duration = '',
     this.progress = 0,
     this.resume = false,
     this.item,
@@ -1043,6 +1347,7 @@ class _HomeEntry {
   final String fallback;
   final Map<String, String> headers;
   final String badge;
+  final String duration;
   final double progress;
 
   /// 继续观看 / 历史条目：点击直接续播，并带上下文菜单。

@@ -1,13 +1,19 @@
 import 'dart:async';
+import 'dart:ui' show FlutterView, FrameTiming;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
 import '../../app.dart';
 import '../../core/app_variant.dart';
+import '../../core/logging/app_log.dart';
 import '../../core/platform/window_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/nav_bar_position.dart';
+import '../../services/diagnostics/play_performance.dart';
+import '../../state/app_state.dart';
 import '../pages/features_page.dart';
 import '../pages/home_page.dart';
 import '../pages/library_page.dart';
@@ -15,7 +21,6 @@ import '../pages/live_page.dart';
 import '../pages/search_page.dart';
 import '../pages/settings_page.dart';
 import '../immersive/immersive_shell.dart';
-import '../widgets/glass.dart';
 
 class AppShell extends StatefulWidget {
   const AppShell({super.key});
@@ -26,6 +31,7 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
   int _index = 0;
+  final _visited = <int>{0};
   bool _eulaScheduled = false;
   bool _wasImmersive = false;
   int _handledSearchSeq = 0;
@@ -88,15 +94,82 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
     ),
   ];
 
+  // 只统计当前前台页面的批量帧耗时，不采集搜索词、片名或地址。
+  FlutterView? _view;
+  late AppState _app;
+  final _clock = Stopwatch();
+  FlutterFrameStats _frames = FlutterFrameStats();
+  String? _framePage;
+  int _fromMs = 0;
+  int _lastLogMs = -10000;
+  static const _pageNames = [
+    'home',
+    'search',
+    'live',
+    'library',
+    'features',
+    'settings',
+  ];
+
+  void _onTimings(List<FrameTiming> timings) {
+    if (_app.isPlayingSomething ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      _framePage = null;
+      return;
+    }
+    final page = !appTitleBarVisible.value
+        ? 'route'
+        : _app.playerSettings.immersiveMode
+        ? 'immersive'
+        : _pageNames[_index];
+    final now = _clock.elapsedMilliseconds;
+    if (page != _framePage || now - _fromMs >= 30000) {
+      _frames = FlutterFrameStats();
+      _framePage = page;
+      _fromMs = now;
+    }
+    final hz = _view!.display.refreshRate;
+    for (final t in timings) {
+      _frames.add(
+        t.buildDuration.inMicroseconds,
+        t.rasterDuration.inMicroseconds,
+        hz,
+      );
+    }
+    if (!_frames.notable || now - _lastLogMs < 10000) return;
+    _lastLogMs = now;
+    final stats = _frames
+        .toJson()
+        .entries
+        .map((e) => '${e.key}=${e.value}')
+        .join(' ');
+    AppLog.i(
+      'ui-perf',
+      'page=$page windowMs=${now - _fromMs} displayHz=$hz $stats',
+    );
+    _framePage = null;
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final app = AppScope.of(context);
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      _app = app;
+      if (_view == null) {
+        _clock.start();
+        WidgetsBinding.instance.addTimingsCallback(_onTimings);
+      }
+      _view = View.of(context);
+    }
     _syncNavAutoHide(app.navBarAutoHide, app.navBarPosition.effective);
   }
 
   @override
   void dispose() {
+    if (_view != null) {
+      WidgetsBinding.instance.removeTimingsCallback(_onTimings);
+    }
     _navHideTimer?.cancel();
     _navSlide.dispose();
     _indicator.dispose();
@@ -172,10 +245,11 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
 
   void _select(int index) {
     if (index == _index) return;
-    setState(() => _index = index);
+    setState(() {
+      _index = index;
+      _visited.add(index);
+    });
     _indicator.animateTo(index.toDouble(), curve: Curves.easeOutCubic);
-    // 收藏更新检查已下移到 LibraryPage.initState：合并后收藏是追片页的
-    // 第二个分页，点开 Tab 不等于打开收藏分页。
   }
 
   @override
@@ -230,6 +304,18 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
     if (kMisaTv || app.playerSettings.immersiveMode) {
       return const ImmersiveShell();
     }
+    return LayoutBuilder(
+      builder: (context, box) =>
+          _buildNavigation(context, app, theme, box.maxWidth),
+    );
+  }
+
+  Widget _buildNavigation(
+    BuildContext context,
+    AppState app,
+    ThemeData theme,
+    double width,
+  ) {
     // 外观设置里的导航栏尺寸：0 紧凑 / 1 标准 / 2 较大 / 3 超大。
     final navSize = app.navBarSize;
     final barHeight = switch (navSize) {
@@ -257,123 +343,216 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
       3 => 820.0,
       _ => 640.0,
     };
-    final navRadius = navSize >= 3 ? 26.0 : 22.0;
-    final itemRadius = navSize >= 3 ? 20.0 : 17.0;
-
+    // 首次访问才挂载，保留已访问页的滚动和输入状态，停掉隐藏页面的动画。
+    final tabs = [
+      const HomePage(),
+      const SearchPage(),
+      const LivePage(),
+      const LibraryPage(),
+      const FeaturesPage(),
+      SettingsPage(key: _settingsKey),
+    ];
     final pages = IndexedStack(
       index: _index,
       children: [
-        const HomePage(),
-        const SearchPage(),
-        const LivePage(),
-        const LibraryPage(),
-        const FeaturesPage(),
-        SettingsPage(key: _settingsKey),
+        for (var i = 0; i < tabs.length; i++)
+          if (_visited.contains(i))
+            TickerMode(enabled: i == _index, child: tabs[i])
+          else
+            const SizedBox.shrink(),
       ],
     );
 
     final position = app.navBarPosition.effective;
     final side = position != NavBarPosition.bottom;
+    final desktop = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+    final phone =
+        defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+    final inline = side ? width >= 1120 : desktop && width >= 760;
     final autoHide = app.navBarAutoHide;
-    final inset = side
-        ? 0.0
-        : MediaQuery.viewPaddingOf(context).bottom.clamp(0.0, 48.0);
-    // 面板两边各有 5 像素内边距及 1 像素描边，外侧间距 10，内侧 4。
-    final extent = barHeight + 26 + inset;
-    final (alignment, direction, margins, space) = switch (position) {
+    final inset = side ? 0.0 : MediaQuery.viewPaddingOf(context).bottom;
+    final railWidth = inline ? 156.0 + 8 * navSize : barHeight + 20;
+    final dockHeight = inline ? barHeight - 4 : barHeight + 6;
+    final extent = side ? railWidth : dockHeight + inset;
+    final (alignment, direction, space) = switch (position) {
       NavBarPosition.left => (
         Alignment.centerLeft,
         const Offset(-1, 0),
-        const EdgeInsets.fromLTRB(10, 12, 4, 12),
         EdgeInsets.only(left: extent),
       ),
       NavBarPosition.right => (
         Alignment.centerRight,
         const Offset(1, 0),
-        const EdgeInsets.fromLTRB(4, 12, 10, 12),
         EdgeInsets.only(right: extent),
       ),
       NavBarPosition.bottom => (
         Alignment.bottomCenter,
         const Offset(0, 1),
-        EdgeInsets.fromLTRB(12, 4, 12, 10 + inset),
         EdgeInsets.only(bottom: extent),
       ),
     };
-
-    final bar = Padding(
-      padding: margins,
-      child: SizedBox(
-        width: side ? barHeight + 12 : barMaxWidth,
-        height: side ? (barHeight + 14) * _items.length + 12 : barHeight + 12,
-        child: GlassPanel(
-          key: const ValueKey('main-navigation'),
-          padding: const EdgeInsets.all(5),
-          borderRadius: navRadius,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final slot =
-                  (side ? constraints.maxHeight : constraints.maxWidth) /
-                  _items.length;
-              final short = side && slot < iconSize + labelSize * 1.5 + 8;
-              return Stack(
-                fit: StackFit.expand,
-                children: [
-                  IgnorePointer(
-                    child: AnimatedBuilder(
-                      animation: _indicator,
-                      builder: (context, child) {
-                        final fraction = _indicator.value / (_items.length - 1);
-                        return FractionallySizedBox(
-                          widthFactor: side ? 1 : 1 / _items.length,
-                          heightFactor: side ? 1 / _items.length : 1,
-                          alignment: side
-                              ? Alignment(0, 2 * fraction - 1)
-                              : Alignment(2 * fraction - 1, 0),
-                          child: child,
-                        );
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.all(2),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.primary.withValues(
-                              alpha: 0.17,
-                            ),
-                            borderRadius: BorderRadius.circular(itemRadius),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  Flex(
-                    direction: side ? Axis.vertical : Axis.horizontal,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+    final colors = theme.colorScheme;
+    final edge = BorderSide(
+      color: colors.outlineVariant.withValues(alpha: .72),
+    );
+    final showBrand = side && MediaQuery.sizeOf(context).height > 560;
+    final bar = Material(
+      color: side ? colors.surfaceContainerLowest : colors.surfaceContainerLow,
+      child: Container(
+        width: side ? railWidth : double.infinity,
+        height: side ? double.infinity : extent,
+        padding: side
+            ? const EdgeInsets.symmetric(horizontal: 8, vertical: 12)
+            : EdgeInsets.fromLTRB(phone ? 4 : 8, 4, phone ? 4 : 8, inset + 4),
+        decoration: BoxDecoration(
+          border: switch (position) {
+            NavBarPosition.left => Border(right: edge),
+            NavBarPosition.right => Border(left: edge),
+            NavBarPosition.bottom => Border(top: edge),
+          },
+        ),
+        alignment: side ? Alignment.topCenter : Alignment.center,
+        child: Column(
+          children: [
+            if (showBrand)
+              SizedBox(
+                height: 72,
+                child: Padding(
+                  padding: EdgeInsets.only(left: inline ? 16 : 0, bottom: 18),
+                  child: Row(
+                    mainAxisAlignment: inline
+                        ? MainAxisAlignment.start
+                        : MainAxisAlignment.center,
                     children: [
-                      for (var i = 0; i < _items.length; i++)
-                        Expanded(
-                          child: _NavButton(
-                            item: _items[i],
-                            selected: _index == i,
-                            iconSize: iconSize,
-                            labelSize: labelSize,
-                            compact: short,
-                            borderRadius: itemRadius,
-                            onTap: () => _select(i),
+                      Icon(
+                        Icons.play_circle_filled_rounded,
+                        size: 29,
+                        color: colors.onSurface,
+                      ),
+                      if (inline) ...[
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              'MisaTV',
+                              style: theme.textTheme.titleLarge?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -.7,
+                              ),
+                            ),
                           ),
                         ),
+                      ],
                     ],
                   ),
-                ],
-              );
-            },
-          ),
+                ),
+              ),
+            Flexible(
+              child: SizedBox(
+                key: const ValueKey('main-navigation'),
+                width: side || phone ? double.infinity : barMaxWidth,
+                height: side
+                    ? (inline ? barHeight - 6 : barHeight + 8) * _items.length
+                    : double.infinity,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final slot =
+                        (side ? constraints.maxHeight : constraints.maxWidth) /
+                        _items.length;
+                    final short =
+                        side &&
+                        !inline &&
+                        slot < iconSize + labelSize * 1.5 + 8;
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        IgnorePointer(
+                          child: AnimatedBuilder(
+                            animation: _indicator,
+                            builder: (context, child) {
+                              final fraction =
+                                  _indicator.value / (_items.length - 1);
+                              return FractionallySizedBox(
+                                widthFactor: side ? 1 : 1 / _items.length,
+                                heightFactor: side ? 1 / _items.length : 1,
+                                alignment: side
+                                    ? Alignment(0, 2 * fraction - 1)
+                                    : Alignment(2 * fraction - 1, 0),
+                                child: child,
+                              );
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: colors.primary.withValues(
+                                    alpha: side ? 0.10 : 0.0,
+                                  ),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Align(
+                                  alignment: side
+                                      ? Alignment.centerLeft
+                                      : Alignment.topCenter,
+                                  child: Container(
+                                    width: side ? 3 : 24,
+                                    height: side ? 18 : 2,
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.accentForeground(colors),
+                                      borderRadius: BorderRadius.circular(2),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Flex(
+                          direction: side ? Axis.vertical : Axis.horizontal,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (var i = 0; i < _items.length; i++)
+                              Expanded(
+                                child: _NavButton(
+                                  item: _items[i],
+                                  selected: _index == i,
+                                  iconSize: iconSize,
+                                  labelSize: inline ? labelSize + 2 : labelSize,
+                                  compact: short,
+                                  inline: inline,
+                                  rail: side,
+                                  shortcut: desktop ? 'Ctrl+${i + 1}' : null,
+                                  onFocus: (focused) {
+                                    if (!autoHide) return;
+                                    if (focused) {
+                                      _showNav();
+                                    } else {
+                                      _scheduleNavHide();
+                                    }
+                                  },
+                                  onTap: () {
+                                    _select(i);
+                                    if (phone && autoHide) _scheduleNavHide();
+                                  },
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
 
     // 保持页面树不变，切换位置和显示方式时保留当前页、滚动位置与设置展开状态。
-    return Scaffold(
+    final shell = Scaffold(
       backgroundColor: Colors.transparent,
       body: SafeArea(
         bottom: false,
@@ -397,6 +576,38 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
                     padding: autoHide ? EdgeInsets.zero : space,
                     child: pages,
                   ),
+                  if (autoHide && phone)
+                    Align(
+                      alignment: Alignment.bottomCenter,
+                      child: Padding(
+                        padding: EdgeInsets.only(bottom: inset),
+                        child: Semantics(
+                          button: true,
+                          label: '展开导航',
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _showNav,
+                            onVerticalDragUpdate: (event) {
+                              if (event.delta.dy < 0) _showNav();
+                            },
+                            child: SizedBox(
+                              width: 96,
+                              height: 28,
+                              child: Center(
+                                child: Container(
+                                  width: 40,
+                                  height: 4,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(2),
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   Align(
                     alignment: alignment,
                     child: AnimatedBuilder(
@@ -420,6 +631,28 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
         ),
       ),
     );
+    if (!desktop) return shell;
+    const digits = [
+      LogicalKeyboardKey.digit1,
+      LogicalKeyboardKey.digit2,
+      LogicalKeyboardKey.digit3,
+      LogicalKeyboardKey.digit4,
+      LogicalKeyboardKey.digit5,
+      LogicalKeyboardKey.digit6,
+    ];
+    return CallbackShortcuts(
+      bindings: {
+        for (var i = 0; i < _items.length; i++)
+          SingleActivator(digits[i], control: true): () {
+            _select(i);
+            if (autoHide) {
+              _showNav();
+              _scheduleNavHide(const Duration(milliseconds: 1200));
+            }
+          },
+      },
+      child: Focus(autofocus: true, skipTraversal: true, child: shell),
+    );
   }
 }
 
@@ -440,64 +673,79 @@ class _NavButton extends StatelessWidget {
     required this.selected,
     required this.onTap,
     required this.compact,
-    this.iconSize = 21,
-    this.labelSize = 10.5,
-    this.borderRadius = 17,
+    required this.iconSize,
+    required this.labelSize,
+    required this.inline,
+    required this.rail,
+    required this.onFocus,
+    this.shortcut,
   });
   final _NavItem item;
-  final bool compact;
-  final bool selected;
+  final bool selected, compact, inline, rail;
   final VoidCallback onTap;
-  final double iconSize;
-  final double labelSize;
-  final double borderRadius;
+  final ValueChanged<bool> onFocus;
+  final double iconSize, labelSize;
+  final String? shortcut;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final scheme = Theme.of(context).colorScheme;
     final color = selected
-        ? theme.colorScheme.primary
-        : theme.colorScheme.onSurface.withValues(alpha: 0.72);
-    final button = InkWell(
-      borderRadius: BorderRadius.circular(borderRadius),
-      onTap: onTap,
-      child: Center(
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              AnimatedScale(
-                scale: selected ? 1.08 : 1,
-                duration: const Duration(milliseconds: 220),
-                curve: Curves.easeOutBack,
-                child: Icon(
-                  selected ? item.icon : item.outline,
-                  size: iconSize,
-                  color: color,
-                ),
-              ),
-              if (!compact) ...[
-                const SizedBox(height: 2),
-                AnimatedDefaultTextStyle(
-                  duration: const Duration(milliseconds: 180),
-                  style: TextStyle(
-                    fontFamily: AppTheme.bodyFontFamily,
-                    fontFamilyFallback: AppTheme.bodyFontFamilyFallback,
-                    fontSize: labelSize,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        ? AppTheme.accentForeground(scheme)
+        : scheme.onSurfaceVariant;
+    final button = Semantics(
+      selected: selected,
+      button: true,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        focusColor: scheme.primary.withValues(alpha: .25),
+        onFocusChange: onFocus,
+        onTap: onTap,
+        child: Padding(
+          padding: EdgeInsets.only(left: inline && rail ? 18 : 0),
+          child: Align(
+            alignment: inline && rail ? Alignment.centerLeft : Alignment.center,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Flex(
+                direction: inline ? Axis.horizontal : Axis.vertical,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    selected ? item.icon : item.outline,
+                    size: iconSize,
                     color: color,
                   ),
-                  child: Text(item.label),
-                ),
-              ],
-            ],
+                  if (!compact) ...[
+                    SizedBox(
+                      width: inline ? (rail ? 14 : 8) : 0,
+                      height: inline ? 0 : 3,
+                    ),
+                    Text(
+                      item.label,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        fontSize: labelSize,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: color,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
       ),
     );
-    return compact ? Tooltip(message: item.label, child: button) : button;
+    if (compact) return Tooltip(message: item.label, child: button);
+    if (shortcut == null) return button;
+    return Tooltip(
+      message: '${item.label}  $shortcut',
+      excludeFromSemantics: true,
+      child: button,
+    );
   }
 }
 

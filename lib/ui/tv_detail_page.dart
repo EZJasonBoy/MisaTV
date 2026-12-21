@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import '../app.dart';
 import '../models/site_config.dart';
 import '../models/vod.dart';
-import '../services/discover/cover_images.dart';
 import '../services/jar_spider/spider_failure.dart';
 import 'immersive/immersive_metrics.dart';
 import 'immersive/immersive_picker.dart';
@@ -209,9 +208,13 @@ class _TvDetailPageState extends State<TvDetailPage> {
       unawaited(app.markFavoriteSeen('${detail.sourceKey}|${detail.id}'));
       if (widget.autoPlay) {
         await _play(_defaultEpisode);
-      } else if (episodes.isNotEmpty) {
+      }
+      // 自动续播结束后详情仍在栈内，给遥控器一个可见的返回落点。
+      if (mounted && episodes.isNotEmpty) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _playFocus.requestFocus();
+          if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
+            _playFocus.requestFocus();
+          }
         });
       }
     } catch (e) {
@@ -314,6 +317,14 @@ class _TvDetailPageState extends State<TvDetailPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 详情路由由根 Navigator 压入，不继承沉浸外壳内部的深色 Theme。
+    return Theme(
+      data: immersiveTheme(context),
+      child: Builder(builder: _buildPage),
+    );
+  }
+
+  Widget _buildPage(BuildContext context) {
     final detail = _detail;
     final m = ImmersiveMetrics.of(context);
     return Focus(
@@ -327,56 +338,37 @@ class _TvDetailPageState extends State<TvDetailPage> {
         return KeyEventResult.handled;
       },
       child: Scaffold(
-        backgroundColor: Colors.black,
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            _TvBackdrop(
-              image: detail?.pic.isNotEmpty == true
-                  ? detail!.pic
-                  : widget.item.cleanPic,
-              title: detail?.name ?? widget.item.name,
-            ),
-            SafeArea(
-              child: CustomScrollView(
-                slivers: [
-                  SliverToBoxAdapter(child: _buildTopBar(context, m)),
-                  if (_error != null)
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: _buildError(context),
-                    )
-                  else if (detail == null)
-                    const SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            CircularProgressIndicator(strokeWidth: 3),
-                            SizedBox(height: 18),
-                            Text('正在准备影片…'),
-                          ],
-                        ),
-                      ),
-                    )
-                  else ...[
-                    SliverToBoxAdapter(
-                      child: _buildOverview(context, detail, m),
+        backgroundColor: ImmersiveTokens.canvas,
+        body: SafeArea(
+          child: CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(child: _buildTopBar(context, m)),
+              if (_error != null)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: _buildError(context),
+                )
+              else if (detail == null)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(strokeWidth: 3),
+                        SizedBox(height: 18),
+                        Text('正在准备影片…'),
+                      ],
                     ),
-                    if (detail.flags.length > 1)
-                      SliverToBoxAdapter(
-                        child: _buildFlags(context, detail, m),
-                      ),
-                    SliverToBoxAdapter(
-                      child: _buildEpisodes(context, detail, m),
-                    ),
-                  ],
-                  const SliverToBoxAdapter(child: SizedBox(height: 56)),
-                ],
-              ),
-            ),
-          ],
+                  ),
+                )
+              else ...[
+                SliverToBoxAdapter(child: _buildOverview(context, detail, m)),
+                SliverToBoxAdapter(child: _buildEpisodes(context, detail, m)),
+              ],
+              const SliverToBoxAdapter(child: SizedBox(height: 56)),
+            ],
+          ),
         ),
       ),
     );
@@ -421,24 +413,6 @@ class _TvDetailPageState extends State<TvDetailPage> {
               ),
             ),
           ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primary.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(7),
-              border: Border.all(
-                color: theme.colorScheme.primary.withValues(alpha: 0.28),
-              ),
-            ),
-            child: Text(
-              'TV',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: theme.colorScheme.primary,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 1.4,
-              ),
-            ),
-          ),
         ],
       ),
     );
@@ -453,18 +427,39 @@ class _TvDetailPageState extends State<TvDetailPage> {
     final app = AppScope.of(context);
     final episodes = _episodes;
     final favorite = app.isFavorite(detail.sourceKey, detail.id);
+    final history = app.historyFor(detail.sourceKey, detail.id);
+    // 按实际起播使用的线路和集数展示续看进度。切到别的线路不会沿用旧时间。
+    final canResume =
+        !widget.fromStart &&
+        history != null &&
+        history.flag == _flag &&
+        history.episodeIndex == _defaultEpisode &&
+        history.positionMs > 0 &&
+        episodes.isNotEmpty;
+    final metadata = [detail.year, detail.area, detail.type, detail.remarks]
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .join('   ·   ');
     return Padding(
       padding: EdgeInsets.fromLTRB(m.gutter, 18, m.gutter, 26),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final sideBySide = constraints.maxWidth >= 760;
-          final posterWidth = sideBySide
-              ? (constraints.maxWidth * 0.18).clamp(164.0, 224.0)
-              : (constraints.maxWidth * 0.25).clamp(104.0, 144.0);
-          final poster = _Poster(
-            image: detail.pic,
-            title: detail.name,
-            width: posterWidth,
+          final sideBySide = constraints.maxWidth >= 730;
+          final compact = m.size.height < 640;
+          final still = ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: AspectRatio(
+              aspectRatio: 1.74,
+              child: ImmersiveBackdrop(
+                title: detail.name,
+                year: detail.year,
+                fallback: detail.pic.isEmpty
+                    ? widget.item.cleanPic
+                    : detail.pic,
+                allowPoster: true,
+              ),
+            ),
           );
           final info = Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -479,34 +474,32 @@ class _TvDetailPageState extends State<TvDetailPage> {
                             ? theme.textTheme.displaySmall
                             : theme.textTheme.headlineSmall)
                         ?.copyWith(
-                          fontSize: sideBySide ? 38 : 27,
+                          fontSize: sideBySide ? (compact ? 34 : 46) : 29,
                           height: 1.12,
-                          fontWeight: FontWeight.w900,
+                          fontWeight: FontWeight.w700,
                           letterSpacing: -0.8,
                           shadows: const [
                             Shadow(blurRadius: 18, color: Colors.black),
                           ],
                         ),
               ),
-              const SizedBox(height: 13),
-              Wrap(
-                spacing: 8,
-                runSpacing: 7,
-                children: [
-                  for (final value in [
-                    detail.year,
-                    detail.area,
-                    detail.type,
-                    detail.remarks,
-                  ])
-                    if (value.trim().isNotEmpty) _MetaChip(text: value),
-                ],
-              ),
+              if (metadata.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  metadata,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: Colors.white70,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
               if (detail.des.trim().isNotEmpty) ...[
                 const SizedBox(height: 16),
                 Text(
                   detail.des,
-                  maxLines: sideBySide ? 4 : 3,
+                  maxLines: m.size.height < 640 ? 2 : 3,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodyLarge?.copyWith(
                     color: Colors.white.withValues(alpha: 0.76),
@@ -517,35 +510,29 @@ class _TvDetailPageState extends State<TvDetailPage> {
                   ),
                 ),
               ],
-              const SizedBox(height: 22),
+              const SizedBox(height: 18),
               Wrap(
                 spacing: 12,
                 runSpacing: 12,
                 children: [
-                  _TvActionButton(
+                  ImmersiveAction(
                     label: _playing
                         ? '正在解析…'
                         : (widget.fromStart
                               ? '从头播放'
-                              : (app
-                                            .historyFor(
-                                              detail.sourceKey,
-                                              detail.id,
-                                            )
-                                            ?.positionMs ??
-                                        0) >
-                                    0
+                              : canResume
                               ? '继续播放'
                               : '立即播放'),
                     icon: _playing
                         ? Icons.hourglass_top_rounded
                         : Icons.play_arrow_rounded,
+                    whitePrimary: true,
                     focusNode: _playFocus,
                     autofocus: episodes.isNotEmpty && !widget.autoPlay,
                     enabled: episodes.isNotEmpty && !_playing,
                     onTap: () => _play(_defaultEpisode),
                   ),
-                  _TvActionButton(
+                  ImmersiveAction(
                     label: favorite ? '已收藏' : '收藏',
                     icon: favorite
                         ? Icons.star_rounded
@@ -555,34 +542,51 @@ class _TvDetailPageState extends State<TvDetailPage> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
-              Text(
-                episodes.isEmpty
-                    ? '暂无可播放集数'
-                    : '${detail.flags.isEmpty ? '' : '$_flag · '}${episodes.length} 集可选',
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: Colors.white.withValues(alpha: 0.50),
-                  letterSpacing: 0.4,
+              if (canResume) ...[
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: 380,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        [
+                          if (episodes.length > 1)
+                            episodes[_defaultEpisode].name,
+                          immersivePosition(history.positionMs),
+                          if (history.durationMs > 0)
+                            '/ ${immersivePosition(history.durationMs)}',
+                        ].join('  '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: Colors.white70,
+                        ),
+                      ),
+                      if (history.durationMs > 0) ...[
+                        const SizedBox(height: 8),
+                        LinearProgressIndicator(
+                          key: const Key('tv-detail-progress'),
+                          value: history.progress,
+                          color: theme.colorScheme.primary,
+                          backgroundColor: Colors.white24,
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-              ),
+              ] else if (episodes.isEmpty)
+                const Text('暂无可播放集数'),
             ],
           );
           if (!sideBySide) {
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                poster,
-                const SizedBox(width: 20),
-                Expanded(child: info),
-              ],
-            );
+            return Column(children: [still, const SizedBox(height: 20), info]);
           }
           return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              poster,
-              const SizedBox(width: 34),
-              Expanded(child: info),
+              Expanded(flex: 47, child: info),
+              SizedBox(width: compact ? 26 : 48),
+              Expanded(flex: 53, child: still),
             ],
           );
         },
@@ -590,78 +594,51 @@ class _TvDetailPageState extends State<TvDetailPage> {
     );
   }
 
-  Widget _buildFlags(
-    BuildContext context,
-    VodDetail detail,
-    ImmersiveMetrics m,
-  ) {
-    return Padding(
-      padding: EdgeInsets.fromLTRB(m.gutter, 0, m.gutter, 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '播放线路',
-            style: Theme.of(context).textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              for (final flag in detail.flags)
-                ImmersiveFocusable(
-                  onTap: () {
-                    if (_flag == flag) return;
-                    setState(() {
-                      _flag = flag;
-                      _initialEpisode = 0;
-                    });
-                  },
-                  builder: (context, active) => AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 12,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _flag == flag
-                          ? Theme.of(context).colorScheme.primary
-                                .withValues(alpha: 0.20)
-                          : Colors.white.withValues(alpha: 0.07),
-                      borderRadius: BorderRadius.circular(
-                        ImmersiveTokens.radiusButton,
-                      ),
-                      border: Border.all(
-                        color: active || _flag == flag
-                            ? ImmersiveTokens.focusRing(
-                                Theme.of(context).colorScheme.primary,
-                              )
-                            : ImmersiveTokens.stroke,
-                        width: active ? ImmersiveTokens.ringWidth : 1,
-                      ),
-                      boxShadow: active
-                          ? ImmersiveTokens.focusShadow(
-                              Theme.of(context).colorScheme.primary,
-                            )
-                          : const [],
-                    ),
-                    child: Text(
-                      flag,
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        color: _flag == flag
-                            ? Theme.of(context).colorScheme.primary
-                            : Colors.white.withValues(alpha: 0.72),
-                      ),
-                    ),
+  Widget _buildFlags(BuildContext context, VodDetail detail) {
+    final theme = Theme.of(context);
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      children: [
+        const Text('播放线路', style: TextStyle(color: Colors.white54)),
+        for (final flag in detail.flags)
+          ImmersiveFocusable(
+            onTap: () {
+              if (_flag == flag) return;
+              setState(() {
+                _flag = flag;
+                _initialEpisode = 0;
+              });
+            },
+            builder: (context, active) => Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                color: active ? Colors.white : null,
+                border: Border(
+                  bottom: BorderSide(
+                    width: 3,
+                    color: active || flag != _flag
+                        ? Colors.transparent
+                        : theme.colorScheme.primary,
                   ),
                 ),
-            ],
+              ),
+              child: Text(
+                flag,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: active
+                      ? Colors.black
+                      : flag == _flag
+                      ? Colors.white
+                      : Colors.white60,
+                ),
+              ),
+            ),
           ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -678,21 +655,14 @@ class _TvDetailPageState extends State<TvDetailPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          const Divider(height: 1, color: Colors.white12),
+          const SizedBox(height: 16),
           Row(
             children: [
-              Container(
-                width: 4,
-                height: 24,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.primary,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              ),
-              const SizedBox(width: 12),
               Text(
                 '选集',
                 style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w900,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
               const SizedBox(width: 10),
@@ -702,6 +672,13 @@ class _TvDetailPageState extends State<TvDetailPage> {
                   color: Colors.white.withValues(alpha: 0.46),
                 ),
               ),
+              if (detail.flags.length > 1)
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: _buildFlags(context, detail),
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 14),
@@ -763,9 +740,9 @@ class _TvDetailPageState extends State<TvDetailPage> {
                   padding: const EdgeInsets.only(top: 6, bottom: 12),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: columns,
-                    mainAxisExtent: 58,
-                    crossAxisSpacing: 12,
-                    mainAxisSpacing: 12,
+                    mainAxisExtent: 54,
+                    crossAxisSpacing: 8,
+                    mainAxisSpacing: 8,
                   ),
                   itemCount: episodes.length,
                   itemBuilder: (_, index) {
@@ -821,256 +798,6 @@ class _TvDetailPageState extends State<TvDetailPage> {
   }
 }
 
-class _TvBackdrop extends StatelessWidget {
-  const _TvBackdrop({required this.image, required this.title});
-
-  final String image;
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    final url = doubanImageDisplayUrl(image);
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF101A13), Color(0xFF060906), Color(0xFF10140F)],
-            ),
-          ),
-        ),
-        // 背景优先用横版剧照（豆瓣 / TMDB 补图），比模糊的竖版海报更有影院感；
-        // 拿不到横图时 ImmersiveBackdrop 自己退到渐变占位。
-        Positioned.fill(
-          child: ImmersiveBackdrop(
-            title: title,
-            fallback: image,
-            fit: BoxFit.cover,
-          ),
-        ),
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.centerLeft,
-              end: Alignment.centerRight,
-              colors: [Color(0xF2080C08), Color(0xA2080C08), Color(0x40080C08)],
-              stops: [0, 0.52, 1],
-            ),
-          ),
-        ),
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Color(0x77000000),
-                Colors.transparent,
-                Color(0xEE050805),
-              ],
-              stops: [0, 0.34, 1],
-            ),
-          ),
-        ),
-        if (url.isEmpty)
-          Center(
-            child: Text(
-              title,
-              maxLines: 2,
-              textAlign: TextAlign.center,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 54,
-                fontWeight: FontWeight.w900,
-                color: Colors.white.withValues(alpha: 0.045),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _Poster extends StatelessWidget {
-  const _Poster({
-    required this.image,
-    required this.title,
-    required this.width,
-  });
-
-  final String image;
-  final String title;
-  final double width;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final url = doubanImageDisplayUrl(image);
-    return Container(
-      width: width,
-      height: width * 1.5,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x99000000),
-            blurRadius: 30,
-            offset: Offset(0, 16),
-          ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: url.isEmpty
-          ? DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    theme.colorScheme.primary.withValues(alpha: 0.34),
-                    theme.colorScheme.primary.withValues(alpha: 0.08),
-                  ],
-                ),
-              ),
-              child: Center(
-                child: Icon(
-                  Icons.movie_rounded,
-                  size: width * 0.28,
-                  color: Colors.white.withValues(alpha: 0.42),
-                ),
-              ),
-            )
-          : Image.network(
-              url,
-              fit: BoxFit.cover,
-              cacheWidth: (width * 2).round(),
-              errorBuilder: (_, _, _) => Center(
-                child: Icon(
-                  Icons.movie_rounded,
-                  size: width * 0.28,
-                  color: Colors.white.withValues(alpha: 0.42),
-                ),
-              ),
-            ),
-    );
-  }
-}
-
-class _MetaChip extends StatelessWidget {
-  const _MetaChip({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.09),
-        borderRadius: BorderRadius.circular(7),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
-      ),
-      child: Text(
-        text,
-        style: theme.textTheme.labelMedium?.copyWith(
-          color: Colors.white.withValues(alpha: 0.82),
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-}
-
-class _TvActionButton extends StatelessWidget {
-  const _TvActionButton({
-    required this.label,
-    required this.icon,
-    required this.onTap,
-    this.primary = true,
-    this.enabled = true,
-    this.autofocus = false,
-    this.focusNode,
-  });
-
-  final String label;
-  final IconData icon;
-  final VoidCallback onTap;
-  final bool primary;
-  final bool enabled;
-  final bool autofocus;
-  final FocusNode? focusNode;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return ImmersiveFocusable(
-      focusNode: focusNode,
-      autofocus: autofocus,
-      onTap: enabled ? onTap : () {},
-      builder: (context, active) => AnimatedScale(
-        scale: active ? ImmersiveTokens.scaleButton : 1,
-        duration: ImmersiveTokens.focusDuration,
-        curve: ImmersiveTokens.focusCurve,
-        child: Opacity(
-          opacity: enabled ? 1 : 0.48,
-          child: Container(
-            height: 64,
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            decoration: BoxDecoration(
-              color: primary
-                  ? (active
-                        ? theme.colorScheme.primary
-                        : const Color(0xFFF2F5EF))
-                  : Colors.white.withValues(alpha: active ? 0.18 : 0.09),
-              borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
-              border: Border.all(
-                color: !primary && active
-                    ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
-                    : Colors.transparent,
-                width: active ? ImmersiveTokens.ringWidth : 1,
-              ),
-              boxShadow: primary && active
-                  ? ImmersiveTokens.focusShadow(theme.colorScheme.primary)
-                  : null,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  icon,
-                  size: 25,
-                  color: primary
-                      ? (active
-                            ? theme.colorScheme.onPrimary
-                            : const Color(0xFF111710))
-                      : Colors.white,
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  label,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w900,
-                    color: primary
-                        ? (active
-                              ? theme.colorScheme.onPrimary
-                              : const Color(0xFF111710))
-                        : Colors.white,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _TvEpisodeTile extends StatelessWidget {
   const _TvEpisodeTile({
     required this.label,
@@ -1100,26 +827,21 @@ class _TvEpisodeTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: active
-                ? theme.colorScheme.primary.withValues(alpha: 0.24)
-                : Colors.white.withValues(alpha: selected ? 0.13 : 0.07),
-            borderRadius: BorderRadius.circular(ImmersiveTokens.radiusButton),
-            border: Border.all(
-              color: active
-                  ? ImmersiveTokens.focusRing(theme.colorScheme.primary)
-                  : (selected
-                        ? theme.colorScheme.primary.withValues(alpha: 0.52)
-                        : ImmersiveTokens.stroke),
-              width: active ? ImmersiveTokens.ringWidth : 1,
-            ),
-            boxShadow: active
-                ? ImmersiveTokens.focusShadow(theme.colorScheme.primary)
-                : const [],
+                ? Colors.white
+                : selected
+                ? theme.colorScheme.primary.withValues(alpha: .14)
+                : const Color(0xff1a1d22),
+            borderRadius: BorderRadius.circular(4),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              if (active) ...[
-                const Icon(Icons.play_arrow_rounded, size: 18),
+              if (active || selected) ...[
+                Icon(
+                  Icons.play_arrow_rounded,
+                  size: 18,
+                  color: active ? Colors.black : theme.colorScheme.primary,
+                ),
                 const SizedBox(width: 5),
               ],
               Flexible(
@@ -1128,9 +850,11 @@ class _TvEpisodeTile extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleSmall?.copyWith(
-                    fontSize: 14.5,
-                    fontWeight: active ? FontWeight.w900 : FontWeight.w700,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
                     color: active
+                        ? Colors.black
+                        : selected
                         ? theme.colorScheme.primary
                         : Colors.white.withValues(alpha: 0.84),
                   ),

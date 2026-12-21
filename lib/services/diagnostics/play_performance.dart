@@ -1,6 +1,38 @@
 import 'dart:math' as math;
 
-/// 一段播放中的观测值。Flutter 的界面帧不等于视频内核呈现的帧。
+/// 主界面与播放器共用同一帧预算。Flutter 的界面帧不等于视频内核呈现的帧。
+class FlutterFrameStats {
+  int _flutterFrames = 0;
+  int _slowBuilds = 0;
+  int _slowRasters = 0;
+  int _maxBuildUs = 0;
+  int _maxRasterUs = 0;
+
+  bool get notable =>
+      _slowBuilds >= 3 ||
+      _slowRasters >= 3 ||
+      _maxBuildUs >= 50000 ||
+      _maxRasterUs >= 50000;
+
+  void add(int buildUs, int rasterUs, double refreshHz) {
+    if (!refreshHz.isFinite || refreshHz <= 0) return;
+    final budgetUs = 1000000 / refreshHz;
+    _flutterFrames++;
+    if (buildUs > budgetUs) _slowBuilds++;
+    if (rasterUs > budgetUs) _slowRasters++;
+    _maxBuildUs = math.max(_maxBuildUs, buildUs);
+    _maxRasterUs = math.max(_maxRasterUs, rasterUs);
+  }
+
+  Map<String, int> toJson() => {
+    'flutterFrames': _flutterFrames,
+    'flutterSlowBuilds': _slowBuilds,
+    'flutterSlowRasters': _slowRasters,
+    'maxBuildUs': _maxBuildUs,
+    'maxRasterUs': _maxRasterUs,
+  };
+}
+
 class PlayPerformanceSample {
   PlayPerformanceSample._(this._startMs);
 
@@ -10,15 +42,11 @@ class PlayPerformanceSample {
   int _maxCallbackGapMs = 0;
   int _maxUnchangedMs = 0;
   int _maxBufferingMs = 0;
-  int _flutterFrames = 0;
-  int _slowBuilds = 0;
-  int _slowRasters = 0;
-  int _maxBuildUs = 0;
-  int _maxRasterUs = 0;
+  final _frames = FlutterFrameStats();
 
   bool get _empty =>
       _callbacks == 0 &&
-      _flutterFrames == 0 &&
+      _frames._flutterFrames == 0 &&
       _maxCallbackGapMs == 0 &&
       _maxBufferingMs == 0;
 
@@ -27,10 +55,7 @@ class PlayPerformanceSample {
       _maxCallbackGapMs >= 500 ||
       _maxUnchangedMs >= 800 ||
       _maxBufferingMs >= 500 ||
-      _slowBuilds >= 3 ||
-      _slowRasters >= 3 ||
-      _maxBuildUs >= 50000 ||
-      _maxRasterUs >= 50000;
+      _frames.notable;
 
   Map<String, int> toJson() => {
     'fromMs': _startMs,
@@ -39,11 +64,7 @@ class PlayPerformanceSample {
     'maxCallbackGapMs': _maxCallbackGapMs,
     'maxUnchangedPositionMs': _maxUnchangedMs,
     'maxBufferingMs': _maxBufferingMs,
-    'flutterFrames': _flutterFrames,
-    'flutterSlowBuilds': _slowBuilds,
-    'flutterSlowRasters': _slowRasters,
-    'maxBuildUs': _maxBuildUs,
-    'maxRasterUs': _maxRasterUs,
+    ..._frames.toJson(),
   };
 }
 
@@ -115,13 +136,7 @@ class PlayPerformance {
     required int rasterUs,
     required double refreshHz,
   }) {
-    if (!trackingFrames || !refreshHz.isFinite || refreshHz <= 0) return;
-    final budgetUs = 1000000 / refreshHz;
-    _window._flutterFrames++;
-    if (buildUs > budgetUs) _window._slowBuilds++;
-    if (rasterUs > budgetUs) _window._slowRasters++;
-    _window._maxBuildUs = math.max(_window._maxBuildUs, buildUs);
-    _window._maxRasterUs = math.max(_window._maxRasterUs, rasterUs);
+    if (trackingFrames) _window._frames.add(buildUs, rasterUs, refreshHz);
   }
 
   /// 正常每 30 秒汇总，异常提前输出且间隔至少 10 秒。退出或手动查看时结算。

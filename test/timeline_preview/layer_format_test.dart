@@ -350,6 +350,43 @@ void main() {
       expect(negative.loadCalls, isEmpty);
     });
 
+    testWidgets('小时级悬停时间按实际字距和缩放留足末位宽度', (tester) async {
+      for (final scale in [1.0, 1.5]) {
+        for (final hour in [0, 1, 2]) {
+          await tester.pumpWidget(
+            MediaQuery(
+              data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+              child: DefaultTextStyle(
+                style: const TextStyle(letterSpacing: 1.5),
+                child: layerHarness(
+                  width: 360,
+                  height: 192,
+                  sessionKey: 'scaled',
+                  duration: const Duration(hours: 2),
+                  target: Duration(hours: hour),
+                ),
+              ),
+            ),
+          );
+          final time = find.byKey(const Key('timeline-preview-time'));
+          expect(tester.widget<Text>(time).data, '$hour:00:00');
+          final text = tester.renderObject<RenderParagraph>(time);
+          expect(
+            text.size.width,
+            greaterThanOrEqualTo(
+              text.getMaxIntrinsicWidth(double.infinity) - 0.01,
+            ),
+          );
+          final badge = tester.getRect(
+            find.byKey(const Key('timeline-preview-badge')),
+          );
+          expect(badge.left, greaterThanOrEqualTo(0));
+          expect(badge.right, lessThanOrEqualTo(360));
+          expect(badge.bottom, lessThanOrEqualTo(96 - 12));
+        }
+      }
+    });
+
     testWidgets(
       'badge stays fully inside the layer for edge targets and narrow windows',
       (tester) async {
