@@ -1048,34 +1048,7 @@ _NamePick _pickByName(List<BaiduShareItem> items, String innerName) {
 }
 
 List<BaiduShareItem> _sortByNaturalName(List<BaiduShareItem> items) {
-  return items..sort((a, b) => _naturalCompare(a.name, b.name));
-}
-
-int _naturalCompare(String a, String b) {
-  final chunksA = RegExp(r'(\d+|\D+)')
-      .allMatches(a)
-      .map((m) => m.group(0)!)
-      .toList();
-  final chunksB = RegExp(r'(\d+|\D+)')
-      .allMatches(b)
-      .map((m) => m.group(0)!)
-      .toList();
-  final length = chunksA.length < chunksB.length
-      ? chunksA.length
-      : chunksB.length;
-  for (var i = 0; i < length; i++) {
-    final left = chunksA[i];
-    final right = chunksB[i];
-    final leftNumber = int.tryParse(left);
-    final rightNumber = int.tryParse(right);
-    if (leftNumber != null && rightNumber != null) {
-      if (leftNumber != rightNumber) return leftNumber.compareTo(rightNumber);
-    } else {
-      final diff = left.toLowerCase().compareTo(right.toLowerCase());
-      if (diff != 0) return diff;
-    }
-  }
-  return chunksA.length.compareTo(chunksB.length);
+  return items..sort((a, b) => compareDriveNames(a.name, b.name));
 }
 
 String _stem(String name) =>

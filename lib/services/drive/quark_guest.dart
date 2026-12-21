@@ -14,6 +14,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import '../../models/vod.dart' show SourceException;
+import '../torrent/magnet.dart' show isVideoFile;
 import 'drive_descriptor.dart';
 import 'drive_guest.dart';
 import 'quark_native.dart' show QuarkShareRef, extractQuarkShare;
@@ -52,6 +54,7 @@ final _chain = GuestChain();
 /// [transport] 仅供单测注入；[validate] 关掉后跳过 Range 探针（单测用）。
 Future<NativeDriveLink> resolveQuarkGuest(
   String text, {
+  GuestShareFile? selectedFile,
   String flag = '',
   String episodeName = '',
   GuestTransport? transport,
@@ -62,6 +65,7 @@ Future<NativeDriveLink> resolveQuarkGuest(
     try {
       return await _resolveInner(
         text,
+        selectedFile: selectedFile,
         flag: flag,
         episodeName: episodeName,
         send: send,
@@ -75,6 +79,7 @@ Future<NativeDriveLink> resolveQuarkGuest(
 
 Future<NativeDriveLink> _resolveInner(
   String text, {
+  required GuestShareFile? selectedFile,
   required String flag,
   required String episodeName,
   required GuestTransport send,
@@ -95,11 +100,11 @@ Future<NativeDriveLink> _resolveInner(
   }
 
   // 2) 定位目标文件：集参数自带 fid + share_fid_token 时无需列目录。
-  var fid = ref.fileId.trim();
-  var fileToken = ref.fileToken.trim();
-  var fileName = ref.name.trim();
-  var size = 0;
-  if (fid.isEmpty || fileToken.isEmpty) {
+  var fid = selectedFile?.fid ?? ref.fileId.trim();
+  var fileToken = selectedFile?.token ?? ref.fileToken.trim();
+  var fileName = selectedFile?.name ?? ref.name.trim();
+  var size = selectedFile?.size ?? 0;
+  if (selectedFile == null && (fid.isEmpty || fileToken.isEmpty)) {
     final located = await _locateFile(
       send,
       ref: ref,
@@ -166,25 +171,92 @@ Future<String> _shareToken(GuestTransport send, QuarkShareRef ref) async {
   return guestStr(guestDig(res.json, <Object>['data', 'stoken']));
 }
 
-/// 列分享目录树并定位目标文件。
+/// 分享令牌只保存在当前页面的内存中，不能用作剧集地址或历史记录。
+typedef QuarkShareEntry = ({GuestShareFile file, String folder});
+
+class QuarkShareListing {
+  const QuarkShareListing(this.title, this.entries, {this.truncated = false});
+  final String title;
+  final List<QuarkShareEntry> entries;
+  final bool truncated;
+}
+
+/// 公开分享只申请分享令牌、列目录。不取播放地址，也不使用登录 Cookie。
+Future<QuarkShareListing> listQuarkShare(
+  String text, {
+  GuestTransport? transport,
+  bool Function()? canceled,
+}) async {
+  final ref = extractQuarkShare(text);
+  if (ref == null || ref.pwdId.isEmpty) throw SourceException('未识别夸克分享');
+  final send = transport ?? defaultGuestTransport;
+  try {
+    final token = await _shareToken(send, ref);
+    if (token.isEmpty) throw SourceException('无法打开夸克分享，请检查链接和提取码');
+    final listing = await _readTree(
+      send,
+      ref: ref,
+      stoken: token,
+      videosOnly: true,
+      canceled: canceled,
+    );
+    if (listing.entries.isEmpty) {
+      throw SourceException(
+        listing.truncated ? '已读取的目录中没有视频，请尝试分享更小的文件夹' : '分享中没有可播放的视频',
+      );
+    }
+    return listing;
+  } on SourceException {
+    rethrow;
+  } catch (_) {
+    throw SourceException('读取夸克分享失败，请检查网络后重试');
+  }
+}
+
 Future<GuestShareFile?> _locateFile(
   GuestTransport send, {
   required QuarkShareRef ref,
   required String stoken,
   required String preferName,
 }) async {
-  final queue = <(String fid, String token)>[
-    (ref.dirFid.isEmpty ? '0' : ref.dirFid, ''),
+  final tree = await _readTree(
+    send,
+    ref: ref,
+    stoken: stoken,
+    videosOnly: false,
+  );
+  return pickGuestShareFile(
+    tree.entries.map((e) => e.file).toList(),
+    preferFid: ref.fileId.trim(),
+    preferName: preferName,
+  );
+}
+
+Future<QuarkShareListing> _readTree(
+  GuestTransport send, {
+  required QuarkShareRef ref,
+  required String stoken,
+  required bool videosOnly,
+  bool Function()? canceled,
+}) async {
+  final queue = <(String, String, String)>[
+    (ref.dirFid.isEmpty ? '0' : ref.dirFid, '', ''),
   ];
   final visited = <String>{};
-  final all = <GuestShareFile>[];
+  final files = <String, QuarkShareEntry>{};
+  var title = '';
+  var truncated = false;
   var pages = 0;
   outer:
   while (queue.isNotEmpty) {
-    final (dir, dirToken) = queue.removeAt(0);
+    final (dir, dirToken, folder) = queue.removeAt(0);
     if (!visited.add(dir)) continue;
     for (var page = 1; page <= _maxPages; page++) {
-      if (pages >= _maxTotalPages) break outer;
+      if (canceled?.call() == true) throw SourceException('已取消读取分享');
+      if (pages >= _maxTotalPages) {
+        truncated = true;
+        break outer;
+      }
       pages++;
       final res = await send(
         GuestRequest(
@@ -197,7 +269,7 @@ Future<GuestShareFile?> _locateFile(
               'pdir_fid': dir,
               'force': '0',
               '_fetch_banner': '0',
-              '_fetch_share': '0',
+              '_fetch_share': videosOnly && pages == 1 ? '1' : '0',
               '_fetch_total': '1',
               '_sort': 'file_type:asc,file_name:asc',
               'share_fid_token': dirToken,
@@ -208,34 +280,60 @@ Future<GuestShareFile?> _locateFile(
           headers: _apiHeaders(),
         ),
       );
-      if (!res.ok) return null;
-      final list = guestDig(res.json, <Object>['data', 'list']);
-      if (list is! List || list.isEmpty) break;
+      if (!res.ok) throw SourceException('无法读取夸克分享目录，请检查分享是否有效');
+      final data = res.json;
+      if (pages == 1) {
+        title = guestStr(guestDig(data, ['data', 'share', 'title']));
+      }
+      final list = guestDig(data, ['data', 'list']);
+      if (list is! List) throw SourceException('夸克分享目录格式异常');
+      if (list.isEmpty) break;
       for (final raw in list) {
         if (raw is! Map) continue;
         final fid = guestStr(raw['fid']);
         if (fid.isEmpty) continue;
-        final isDir = raw['dir'] == true || guestInt(raw['file_type']) == 0;
-        if (isDir) {
-          queue.add((fid, guestStr(raw['share_fid_token'])));
+        final name = guestStr(raw['file_name']);
+        final token = guestStr(raw['share_fid_token']);
+        if (raw['dir'] == true || guestInt(raw['file_type']) == 0) {
+          queue.add((fid, token, folder.isEmpty ? name : '$folder / $name'));
           continue;
         }
-        all.add(
-          GuestShareFile(
+        if (videosOnly &&
+            !isVideoFile(name) &&
+            raw['obj_category'] != 'video' &&
+            !guestStr(raw['format_type']).startsWith('video/')) {
+          continue;
+        }
+        files[fid] = (
+          file: GuestShareFile(
             fid: fid,
-            token: guestStr(raw['share_fid_token']),
-            name: guestStr(raw['file_name']),
+            token: token,
+            name: name,
             size: guestInt(raw['size']) ?? 0,
           ),
+          folder: folder,
         );
       }
-      if (list.length < _pageSize) break;
+      final total = guestInt(guestDig(data, ['metadata', '_total']));
+      if (list.length < _pageSize ||
+          (total != null && page * _pageSize >= total)) {
+        break;
+      }
+      if (page == _maxPages) truncated = true;
     }
   }
-  return pickGuestShareFile(
-    all,
-    preferFid: ref.fileId.trim(),
-    preferName: preferName,
+  final entries = files.values.toList();
+  if (videosOnly) {
+    entries.sort((a, b) {
+      final dir = compareDriveNames(a.folder, b.folder);
+      return dir != 0 ? dir : compareDriveNames(a.file.name, b.file.name);
+    });
+  }
+  if (title.isEmpty && entries.isNotEmpty) title = entries.first.folder;
+  return QuarkShareListing(
+    title.isEmpty ? '夸克网盘分享' : title,
+    entries,
+    truncated: truncated,
   );
 }
 

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/models/user_data.dart';
@@ -36,8 +37,148 @@ class _Fake {
 }
 
 void main() {
+  test('游客目录请求能解析压缩的 JSON 响应', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((req) async {
+      req.response.headers.set(HttpHeaders.contentEncodingHeader, 'gzip');
+      req.response.add(
+        gzip.encode(utf8.encode('{"code":0,"data":{"list":[]}}')),
+      );
+      await req.response.close();
+    });
+    final result = await defaultGuestTransport(
+      GuestRequest(uri: Uri.parse('http://127.0.0.1:${server.port}/detail')),
+    );
+    expect(result.ok, isTrue);
+  });
+
   group('夸克免登录（游客）取链', () {
     const link = 'https://pan.quark.cn/s/abcdef123456?pwd=ab12';
+
+    test('匿名浏览子目录：保留提取码、过滤非视频、去重，按所选文件 ID 而非同名文件取链', () async {
+      final fake = _Fake((request) {
+        final q = request.uri.queryParameters;
+        expect(
+          request.headers.keys.map((k) => k.toLowerCase()),
+          isNot(contains('cookie')),
+        );
+        if (request.uri.path.endsWith('/token')) {
+          expect(jsonDecode(request.body!)['passcode'], 'ab12');
+          return _json({
+            'code': 0,
+            'data': {'stoken': 'st'},
+          });
+        }
+        if (request.uri.path.endsWith('/detail')) {
+          final dir = q['pdir_fid'];
+          if (dir == '0') {
+            return _json({
+              'code': 0,
+              'data': {
+                'share': {'title': '测试分享'},
+                'list': [
+                  for (final folder in ['B', 'A'])
+                    {
+                      'fid': folder,
+                      'dir': true,
+                      'file_name': folder,
+                      'share_fid_token': 'dir-$folder',
+                    },
+                  {'fid': 'sub', 'file_name': '字幕.srt', 'file_type': 1},
+                ],
+              },
+            });
+          }
+          expect(q['share_fid_token'], 'dir-$dir');
+          final video = {
+            'fid': 'video-$dir',
+            'file_name': '01.mp4',
+            'file_type': 1,
+            'share_fid_token': 'token-$dir',
+          };
+          return _json({
+            'code': 0,
+            'data': {
+              'list': [video, video],
+            },
+          });
+        }
+        expect(request.uri.path, endsWith('/rich_text/preview'));
+        expect(q['fid'], 'video-B');
+        expect(q['fid_token'], 'token-B');
+        return _json({
+          'code': 0,
+          'data': {'download_url': 'https://example.org/video-B.mp4'},
+        });
+      });
+      final listing = await listQuarkShare(
+        '$link#/list/share',
+        transport: fake.send,
+      );
+      expect(listing.title, '测试分享');
+      expect(listing.entries.map((e) => e.folder), ['A', 'B']);
+      expect(fake.calls.map((c) => c.uri.pathSegments.last), [
+        'token',
+        'detail',
+        'detail',
+        'detail',
+      ]);
+      final result = await resolveQuarkGuest(
+        link,
+        selectedFile: listing.entries.last.file,
+        transport: fake.send,
+        validate: false,
+      );
+      expect(result.url, 'https://example.org/video-B.mp4');
+      expect(fake.calls, hasLength(6));
+    });
+
+    test('夸克视频超过一页时继续读取，同一目录不重复遍历', () async {
+      final fake = _Fake((request) {
+        if (request.method == 'POST') {
+          return _json({
+            'code': 0,
+            'data': {'stoken': 'st'},
+          });
+        }
+        final second = request.uri.queryParameters['_page'] == '2';
+        return _json({
+          'code': 0,
+          'metadata': {'_total': 51},
+          'data': {
+            'list': [
+              for (var i = second ? 50 : 0; i < (second ? 51 : 50); i++)
+                {'fid': 'fid$i', 'file_name': '$i.mkv', 'file_type': 1},
+            ],
+          },
+        });
+      });
+      final result = await listQuarkShare(link, transport: fake.send);
+      expect(result.entries.length, 51);
+      expect(result.entries.last.file.name, '50.mkv');
+      expect(result.truncated, isFalse);
+      expect(fake.calls, hasLength(3));
+    });
+
+    test('没有视频时停留在目录错误，不进入取链', () async {
+      final fake = _Fake(
+        (req) => _json({
+          'code': 0,
+          'data': {
+            'stoken': 'st',
+            'list': [
+              {'file_type': 1, 'file_name': '说明.txt', 'fid': 'doc'},
+            ],
+          },
+        }),
+      );
+      await expectLater(
+        listQuarkShare(link, transport: fake.send),
+        throwsA(isA<SourceException>()),
+      );
+      expect(fake.calls, hasLength(2));
+    });
 
     test('token → detail → rich_text/preview，全程不带 Cookie', () async {
       final fake = _Fake((request) {
