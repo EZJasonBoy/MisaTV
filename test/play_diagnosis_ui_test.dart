@@ -34,7 +34,9 @@ void main() {
     );
     recorder.setMediaBitrate(req, 6000000);
     recorder.endAttempt(req, tok, AttemptOutcome.success);
-    recorder.endRequest(req, outcome: RequestOutcome.success);
+    recorder.freezeStartup(req);
+    recorder.setPlaybackRates(req, sourceFps: 25, displayRefreshHz: 60);
+    recorder.closePlayback(req);
 
     String? copiedText;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -77,6 +79,7 @@ void main() {
       find.byKey(const Key('play-diagnosis-headline')),
     );
     expect(headline.data, contains('成功起播'));
+    expect(find.text('片源 25.00 fps · 屏幕 60.00 Hz'), findsOneWidget);
     expect(find.text('播放中缓冲：未发生'), findsOneWidget);
     final firstFrame = tester.widget<Text>(
       find.byKey(const Key('play-diagnosis-first-frame')),

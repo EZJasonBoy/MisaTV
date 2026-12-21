@@ -17,6 +17,7 @@ import '../spider_action_opener.dart';
 import '../widgets/drive_config_sheet.dart';
 import '../widgets/drive_share_push.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/source_web_fallback.dart';
 import '../widgets/glass.dart';
 import '../widgets/import_sheet.dart';
 import '../widgets/mouse_drag_scroll.dart';
@@ -62,6 +63,7 @@ class _HomePageState extends State<HomePage> {
   ///
   /// 这时不再显示骨架屏（已有内容可看），只在网格上方挂一条「正在更新」。
   bool _revalidating = false;
+  bool _cachedOnly = false;
 
   /// 配置源（云盘配置 / 配置中心）拉不到原生首页时，回落到宿主自建的网盘面板。
   bool _driveConfigFallback = false;
@@ -228,6 +230,7 @@ class _HomePageState extends State<HomePage> {
     final seq = ++_loadSeq;
     _loadedSiteKey =
         '${app.activeProfileId ?? ''}|${site.key}|${_filterSignature(app)}';
+    _cachedOnly = false;
     setState(() {
       _loading = true;
       _loadingMore = false;
@@ -303,6 +306,20 @@ class _HomePageState extends State<HomePage> {
           );
       if (!mounted || seq != _loadSeq) return;
       _stopSlowHint();
+      if (_revalidating &&
+          _items.isNotEmpty &&
+          result.items.isEmpty &&
+          !configSource) {
+        final freshClasses = _visibleClasses(app, result.classes);
+        setState(() {
+          if (freshClasses.isNotEmpty) {
+            _data = CmsResult(classes: freshClasses, items: _items.toList());
+          }
+          _loading = _slowLoading = _revalidating = false;
+          _cachedOnly = true;
+        });
+        return;
+      }
       final visible = _visibleItems(app, result.items);
       final classes = _visibleClasses(app, result.classes);
       setState(() {
@@ -870,6 +887,8 @@ class _HomePageState extends State<HomePage> {
                             runSpacing: 8,
                             alignment: WrapAlignment.center,
                             children: [
+                              if (sourceWebPage(site) case final page?)
+                                SourceWebButton(page: page, title: '打开站点目录'),
                               FilledButton.tonalIcon(
                                 onPressed: _retry,
                                 icon: const Icon(Icons.refresh_rounded),
@@ -889,13 +908,53 @@ class _HomePageState extends State<HomePage> {
                         hasScrollBody: false,
                         child: EmptyState(
                           icon: Icons.movie_filter_outlined,
-                          title: _hidden > 0 ? '内容被过滤规则隐藏' : '这个站点暂时没有内容',
+                          title: _hidden > 0 ? '内容被过滤规则隐藏' : '未读取到站点内容',
                           message: _hidden > 0
                               ? '本页 $_hidden 条内容命中了屏蔽词，可在 设置 → 内容过滤 里调整'
+                              : site.api == 'csp_Czsapp'
+                              ? '站点可能需要网页验证，可打开站点目录查看'
+                              : site.api == 'csp_HDmoli'
+                              ? '站点未返回影片，请检查订阅中的域名是否仍可用'
                               : '换一个站点或分类看看',
+                          action: _hidden > 0
+                              ? null
+                              : Wrap(
+                                  spacing: 8,
+                                  alignment: WrapAlignment.center,
+                                  children: [
+                                    if (sourceWebPage(site) case final page?)
+                                      SourceWebButton(
+                                        page: page,
+                                        title: '打开站点目录',
+                                      ),
+                                    TextButton.icon(
+                                      onPressed: _retry,
+                                      icon: const Icon(Icons.refresh_rounded),
+                                      label: const Text('重试'),
+                                    ),
+                                    TextButton.icon(
+                                      onPressed: () =>
+                                          showSourcePicker(context),
+                                      icon: const Icon(
+                                        Icons.swap_horiz_rounded,
+                                      ),
+                                      label: const Text('换源'),
+                                    ),
+                                  ],
+                                ),
                         ),
                       )
                     else ...[
+                      if (_cachedOnly && _tid == null)
+                        SliverToBoxAdapter(
+                          child: ListTile(
+                            title: const Text('站点未返回新内容，正在显示上次的目录'),
+                            trailing: TextButton(
+                              onPressed: _retry,
+                              child: const Text('刷新'),
+                            ),
+                          ),
+                        ),
                       if (_revalidating)
                         SliverToBoxAdapter(
                           child: Padding(

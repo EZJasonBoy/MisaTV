@@ -646,8 +646,8 @@ void main() {
       platform.emitPlaying(0, true);
       await _pump(tester, 4);
 
-      // 打开播放设置入口执行截图。
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      // 打开更多菜单执行截图。
+      await _tap(tester, find.byTooltip('更多'));
       expect(find.text('保存当前画面'), findsOneWidget);
       await _tap(tester, find.text('保存当前画面'));
       await _pump(tester, 8);
@@ -663,7 +663,7 @@ void main() {
 
       // 无帧：明确提示，不写文件。
       snapshotMode = 'null';
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      await _tap(tester, find.byTooltip('更多'));
       await _tap(tester, find.text('保存当前画面'));
       await _pump(tester, 8);
       expect(stored, hasLength(1));
@@ -672,7 +672,7 @@ void main() {
       // 超时：不写文件。
       snapshotMode = 'timeout';
       pendingSnapshot = Completer<Uint8List?>();
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      await _tap(tester, find.byTooltip('更多'));
       await _tap(tester, find.text('保存当前画面'));
       await tester.pump(const Duration(seconds: 4));
       await _pump(tester, 10);
@@ -682,7 +682,7 @@ void main() {
       // 切集：挂起截图完成后必须丢弃，不写旧帧。
       snapshotMode = 'pending';
       pendingSnapshot = Completer<Uint8List?>();
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      await _tap(tester, find.byTooltip('更多'));
       await _tap(tester, find.text('保存当前画面'));
       await _pump(tester, 4);
       await _openEpisodes(tester);
@@ -931,7 +931,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 450));
 
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      await _tap(tester, find.byTooltip('更多'));
+      await _tap(tester, find.byKey(const ValueKey('more-action-settings')));
       expect(
         find.textContaining('音量标准化'),
         findsNothing,

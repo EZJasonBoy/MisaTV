@@ -877,7 +877,7 @@ class _AppearanceSummary extends StatelessWidget {
         Flexible(
           child: Text(
             // 首页列数 / 浏览方式已挪到「界面与首页」，这里只描述外观本身。
-            '横条${switch (app.navBarSize) {
+            '${app.navBarPosition.effective.label}导航 · ${switch (app.navBarSize) {
               0 => '紧凑',
               2 => '较大',
               3 => '超大',

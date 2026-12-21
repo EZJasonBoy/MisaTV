@@ -43,6 +43,7 @@ import '../../services/py_runtime_service.dart';
 import '../../services/relay/local_relay.dart';
 import '../../services/playback/cache_download_identity.dart';
 import '../../state/app_state.dart';
+import '../../models/nav_bar_position.dart';
 import '../widgets/drive_cookie_dialog.dart';
 import '../widgets/drive_web_login_dialog.dart';
 import '../widgets/empty_state.dart';
@@ -999,10 +1000,40 @@ class SettingsPageState extends State<SettingsPage> {
                           ],
                         ),
                         const SizedBox(height: 18),
-                        Text('底部横条', style: theme.textTheme.labelMedium),
+                        if (NavBarPosition.configurable) ...[
+                          Text('导航栏位置', style: theme.textTheme.labelMedium),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final position in NavBarPosition.values)
+                                ChoiceChip(
+                                  key: ValueKey(
+                                    'nav-position-${position.name}',
+                                  ),
+                                  avatar: Icon(switch (position) {
+                                    NavBarPosition.bottom =>
+                                      Icons.border_bottom_rounded,
+                                    NavBarPosition.left =>
+                                      Icons.border_left_rounded,
+                                    NavBarPosition.right =>
+                                      Icons.border_right_rounded,
+                                  }, size: 18),
+                                  showCheckmark: false,
+                                  label: Text(position.label),
+                                  selected: app.navBarPosition == position,
+                                  onSelected: (_) =>
+                                      app.setNavBarPosition(position),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        Text('导航栏显示', style: theme.textTheme.labelMedium),
                         const SizedBox(height: 4),
                         Text(
-                          '常驻时固定在底部；自动隐藏时只在鼠标靠近窗口底部时滑出，并可遮住上方封面',
+                          '常驻时为导航栏预留空间。自动隐藏时，鼠标靠近窗口${app.navBarPosition.effective.label}边缘即可唤出。',
                           style: theme.textTheme.labelSmall?.copyWith(
                             color: theme.colorScheme.onSurface.withValues(
                               alpha: 0.55,
@@ -1027,7 +1058,7 @@ class SettingsPageState extends State<SettingsPage> {
                           ],
                         ),
                         const SizedBox(height: 12),
-                        Text('横条大小', style: theme.textTheme.labelMedium),
+                        Text('导航栏大小', style: theme.textTheme.labelMedium),
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
@@ -1336,9 +1367,16 @@ class SettingsPageState extends State<SettingsPage> {
                       ' · 换线 ${app.playerSettings.autoSwitchLine ? '开' : '关'}',
                       style: theme.textTheme.labelSmall,
                     ),
-                    summary: _PlaySummary(app: app),
+                    summary: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _PlaySummary(app: app),
+                        _HoldRateSelector(app: app),
+                      ],
+                    ),
                     child: Column(
                       children: [
+                        _HoldRateSelector(app: app),
                         SwitchListTile.adaptive(
                           value: app.playerSettings.autoPlayNext,
                           onChanged: (v) => app.setPlayerSettings(
@@ -1443,30 +1481,6 @@ class SettingsPageState extends State<SettingsPage> {
                           title: const Text('双击画面暂停或继续'),
                           subtitle: const Text('适用于内置点播播放器，关闭时双击切换全屏'),
                           contentPadding: EdgeInsets.zero,
-                        ),
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('长按快进倍率'),
-                          subtitle: const Text('按住画面临时加速，松开恢复原倍速；关闭后长按不变速'),
-                          trailing: DropdownButton<double>(
-                            value: app.playerSettings.holdToSpeedRate,
-                            underline: const SizedBox.shrink(),
-                            items: [
-                              for (final rate in kHoldToSpeedRateChoices)
-                                DropdownMenuItem(
-                                  value: rate,
-                                  child: Text(holdToSpeedRateLabel(rate)),
-                                ),
-                            ],
-                            onChanged: (value) {
-                              if (value == null) return;
-                              app.setPlayerSettings(
-                                app.playerSettings.copyWith(
-                                  holdToSpeedRate: value,
-                                ),
-                              );
-                            },
-                          ),
                         ),
                         SwitchListTile.adaptive(
                           value: app.playerSettings.chromeOnMouseMove,
@@ -2479,6 +2493,37 @@ class _SettingsPager extends StatelessWidget {
       ),
     );
   }
+}
+
+class _HoldRateSelector extends StatelessWidget {
+  const _HoldRateSelector({required this.app});
+
+  final AppState app;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    leading: const Icon(Icons.fast_forward_rounded),
+    title: const Text('长按快进倍率'),
+    subtitle: const Text('按住画面临时加速，松开恢复原倍速'),
+    trailing: DropdownButton<double>(
+      value: app.playerSettings.holdToSpeedRate,
+      underline: const SizedBox.shrink(),
+      items: [
+        for (final rate in kHoldToSpeedRateChoices)
+          DropdownMenuItem(
+            value: rate,
+            child: Text(holdToSpeedRateLabel(rate)),
+          ),
+      ],
+      onChanged: (value) {
+        if (value == null) return;
+        app.setPlayerSettings(
+          app.playerSettings.copyWith(holdToSpeedRate: value),
+        );
+      },
+    ),
+  );
 }
 
 class _Section extends StatefulWidget {

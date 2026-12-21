@@ -3,9 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/platform/player_window.dart';
 import '../../../core/platform/window_service.dart';
 import '../../../state/app_state.dart';
+import '../../../models/nav_bar_position.dart';
 import '../immersive_settings_widgets.dart';
 
-/// 「外观」分类：主题、主题色、底部横条、沉浸观影相关开关。
+/// 「外观」分类：主题、主题色、导航栏、沉浸观影相关开关。
 ///
 /// 与桌面设置页的差别只在交互：桌面用分段按钮 / 色点 / ChoiceChip（鼠标点），
 /// 这里统一成「OK 打开可聚焦列表」或「OK 直接翻转」。
@@ -39,10 +40,22 @@ TvGroup appearanceGroup(AppState app) => TvGroup(
         (label: '莓红', value: 4),
       ],
     ),
+    if (NavBarPosition.configurable)
+      TvChoiceItem<NavBarPosition>(
+        icon: Icons.dock_outlined,
+        title: '导航栏位置',
+        hint: '退出沉浸观影模式后生效',
+        read: () => app.navBarPosition,
+        write: app.setNavBarPosition,
+        options: [
+          for (final pos in NavBarPosition.values)
+            (label: pos.label, value: pos),
+        ],
+      ),
     TvChoiceItem<bool>(
       icon: Icons.dock_outlined,
-      title: '底部横条',
-      hint: '常驻固定在底部；自动隐藏时只在鼠标靠近窗口底部时滑出',
+      title: '导航栏显示',
+      hint: '常规模式下自动隐藏时，鼠标靠近所选边缘即可唤出',
       read: () => app.navBarAutoHide,
       write: app.setNavBarAutoHide,
       options: const [
@@ -52,7 +65,7 @@ TvGroup appearanceGroup(AppState app) => TvGroup(
     ),
     TvChoiceItem<int>(
       icon: Icons.format_size_rounded,
-      title: '横条大小',
+      title: '导航栏大小',
       read: () => app.navBarSize,
       write: app.setNavBarSize,
       options: const [

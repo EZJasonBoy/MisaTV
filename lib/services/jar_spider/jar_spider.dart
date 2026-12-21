@@ -21,6 +21,7 @@ import '../../core/utils/file_url.dart';
 import '../../models/site_config.dart';
 import '../../models/spider_dialog.dart';
 import '../../models/vod.dart';
+import 'catalog_fallback.dart';
 import '../bundled_runtime.dart';
 import '../drive/baidu_native.dart';
 import '../drive/drive_descriptor.dart';
@@ -606,35 +607,30 @@ class JarSpiderService {
     _throwIfError(text);
     final body = MovieParser.parseJson(text);
     var items = MovieParser.toItems(body.movie, site.key);
-    final classes = body.classes;
-    if (items.isEmpty) {
-      final extra = await _invokeWithAowuFallback(
-        site,
-        'homeVideoContent',
-        const [],
-      );
-      if (extra.trim().isNotEmpty) {
-        final more = MovieParser.parseJson(extra);
-        final extraItems = MovieParser.toItems(more.movie, site.key);
-        if (extraItems.isNotEmpty) items = extraItems;
+    var classes = body.classes;
+    if (items.isEmpty || classes.isEmpty) {
+      try {
+        final extra = await _invokeWithAowuFallback(
+          site,
+          'homeVideoContent',
+          const [],
+        );
+        if (extra.trim().isNotEmpty) {
+          final more = MovieParser.parseJson(extra);
+          if (classes.isEmpty) classes = more.classes;
+          if (items.isEmpty) items = MovieParser.toItems(more.movie, site.key);
+        }
+      } catch (_) {
+        if (classes.isEmpty && items.isEmpty) rethrow;
+        // 可选的推荐接口失败时保留已有分类和首页条目。
       }
     }
     if (items.isEmpty && classes.isNotEmpty) {
-      try {
-        final fallback = await category(site, classes.first.id, '1', const {});
-        if (fallback.items.isNotEmpty) {
-          return CmsResult(
-            classes: classes,
-            items: fallback.items,
-            page: fallback.page,
-            pagecount: fallback.pagecount == 0 ? 1 : fallback.pagecount,
-            total: fallback.total == 0 ? fallback.items.length : fallback.total,
-            homeFallback: true,
-          );
-        }
-      } catch (_) {
-        // 回退失败不影响分类浏览
-      }
+      final fallback = await firstAvailableCategory(
+        classes,
+        (id) => category(site, id, '1', const {}),
+      );
+      if (fallback != null) return fallback;
     }
     return CmsResult(
       classes: classes,

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show FlutterView, FrameTiming;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -14,6 +15,7 @@ import 'package:video_player/video_player.dart';
 
 import '../../app.dart';
 import '../../core/app_variant.dart';
+import '../../core/utils/text_utils.dart' show splitUrlHeadersClean;
 import '../../services/player/local_media_open_path.dart';
 import '../../services/player/media_server_item_identity.dart';
 import '../../services/player/audio_loudness_processor.dart';
@@ -91,10 +93,14 @@ import '../../services/player/sleep_timer.dart';
 import '../../services/player/track_language.dart';
 import '../../services/party/party_media.dart';
 import '../../services/relay/local_relay.dart';
+import '../../services/relay/play_response_watch.dart';
+import '../../services/player/episode_qualities.dart';
+import '../widgets/source_web_fallback.dart';
 import '../../services/relay/play_seek_probe.dart';
 import '../../services/relay/play_speed_meter.dart';
 import '../../services/relay/relay_access.dart';
 import '../../services/diagnostics/play_diagnosis.dart';
+import '../../services/diagnostics/play_performance.dart';
 import '../widgets/play_diagnosis_panel.dart';
 import '../../services/jar_spider/hyms_native.dart';
 import '../../services/mpv_extension.dart';
@@ -122,6 +128,7 @@ part 'player/download_part.dart';
 part 'player/flow_part.dart';
 part 'player/party_part.dart';
 part 'player/playback_part.dart';
+part 'player/performance_part.dart';
 part 'player/assistant_part.dart';
 part 'player/subtitle_part.dart';
 
@@ -305,6 +312,11 @@ class _PlayerPageState extends State<PlayerPage>
 
   String _error = '';
   Duration _position = Duration.zero;
+  // Windows 的纹理由内核独立提交。进度回调只通知实际需要刷新的区域，
+  // 不反复构建视频、焦点树和整组控制栏。
+  final _timelineTick = ValueNotifier<int>(0);
+  final _danmakuTick = ValueNotifier<int>(0);
+  final _detailsTick = ValueNotifier<int>(0);
   Duration _duration = Duration.zero;
   double _rate = 1.0;
   double _volume = 1.0;
@@ -895,6 +907,22 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 当前这一集已解析出的播放地址（投屏时据此解出真实上游地址）。
   PlayResult? _currentPlay;
+  EpisodeQualities? _episodeQualities;
+  Future<void>? _prefsReady;
+
+  List<PlayResult> get _qualityOptions {
+    final current = _currentPlay;
+    if (current == null || _currentPlayIndex != _index || _resolving || _live) {
+      return const [];
+    }
+    return _episodeQualities?.options(current) ?? const [];
+  }
+
+  String get _qualitySummary {
+    final label = _currentPlay?.qualityLabel ?? '';
+    if (label.isNotEmpty) return label;
+    return _resolutionLabel.isNotEmpty ? _resolutionLabel : '默认';
+  }
 
   /// `_currentPlay` 在线路中的集数下标，换线路或换源时清空。
   int? _currentPlayIndex;
@@ -919,6 +947,7 @@ class _PlayerPageState extends State<PlayerPage>
   // 02A 播放诊断：请求/尝试句柄只用于记录相对耗时与固定枚举。
   int? _diagRequestId;
   _DiagHandle? _diag;
+  _PerformanceLog? _performanceLog;
   bool _diagInitialized = false;
   bool _diagBufferingActive = false;
   int _diagLastPositionMs = 0;
@@ -1019,7 +1048,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 顶栏显示的当前视频分辨率（`宽×高`）；未知时为空串。
   ///
-  /// 只在播放器尺寸变化时重算：[_onPlayerValue] 每次回调都会 setState，
+  /// 只在播放器尺寸变化时重算：[_onPlayerValue] 回调频繁，
   /// 直接在 build 里读 fvp 的 MediaInfo 太浪费。
   String _resolutionLabel = '';
 
@@ -1471,7 +1500,7 @@ class _PlayerPageState extends State<PlayerPage>
       _assistantPrefs = PlaybackAssistantPrefs.load(_app.store);
       _countdownTotalSeconds = _assistantPrefs.countdownSeconds;
     }
-    unawaited(_loadQualityPrefs());
+    _prefsReady = _loadQualityPrefs();
     // 观众从「一起看」面板自动打开房主地址时，首播已经是共享媒体：
     // 标记为已消费，避免 _onPartyUpdate 再弹一次取链。
     final shared = _app.watchParty.sharedMedia;
@@ -1741,6 +1770,7 @@ class _PlayerPageState extends State<PlayerPage>
         if (mounted) unawaited(_captureCurrentFrame());
       });
     }
+    final previousResolution = _resolutionLabel;
     _syncResolutionLabel(value);
     // libmdk 对未知时长的直播会给一个接近 Duration 上限的时长；识别到以后
     // 不再显示进度、弹幕与片头片尾逻辑。
@@ -1753,18 +1783,45 @@ class _PlayerPageState extends State<PlayerPage>
     }
     if (value.isPlaying && !_wasPlaying) _pauseIntroDismissed = false;
     _wasPlaying = value.isPlaying;
-    setState(() {
-      _live = live;
+    final positionChanged = _position != value.position;
+    final progressOnly =
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.windows &&
+        value.isInitialized &&
+        !_resolving &&
+        !value.hasError &&
+        !value.isCompleted &&
+        _error.isEmpty &&
+        _playing == value.isPlaying &&
+        _buffering == value.isBuffering &&
+        _live == live &&
+        _duration == value.duration &&
+        previousResolution == _resolutionLabel &&
+        (value.isPlaying || _cursorVisible);
+    if (progressOnly) {
       _position = value.position;
-      _duration = value.duration;
-      _playing = value.isPlaying;
-      _buffering = value.isBuffering;
-      if (!value.isPlaying) _cursorVisible = true;
-      if (value.hasError) {
-        _error = value.errorDescription ?? '播放失败';
-        _buffering = false;
+      if (_controls && !_mini && !live) _timelineTick.value++;
+      if (positionChanged &&
+          _danmakuEnabled &&
+          _danmaku.isNotEmpty &&
+          !live &&
+          !_mini) {
+        _danmakuTick.value++;
       }
-    });
+    } else {
+      setState(() {
+        _live = live;
+        _position = value.position;
+        _duration = value.duration;
+        _playing = value.isPlaying;
+        _buffering = value.isBuffering;
+        if (!value.isPlaying) _cursorVisible = true;
+        if (value.hasError) {
+          _error = value.errorDescription ?? '播放失败';
+          _buffering = false;
+        }
+      });
+    }
     final prefetch = _downloadSettings.prefetch;
     _syncInUsePath(_currentPlay?.url);
     // 唯一预取入口：B 的 PrefetchController 负责成员/网络/预算/取消门控；
@@ -1795,6 +1852,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
     _syncBufferingHint(_buffering);
     _diagTrackBuffering(value);
+    _performanceLog?.update(value);
     if (value.hasError) {
       _diagNotePlaybackFailure();
     }
@@ -1857,6 +1915,9 @@ class _PlayerPageState extends State<PlayerPage>
     int? retryOf,
     int? validateSourceDurationMs,
     bool ignoreQualityPreference = false,
+    List<PlayResult>? remainingChoices,
+    bool stayPaused = false,
+    bool manualQualityChange = false,
   }) async {
     final app = _app;
     if (!mounted || index < 0 || index >= _episodes.length) return false;
@@ -1916,6 +1977,15 @@ class _PlayerPageState extends State<PlayerPage>
     }
     _saveTimer?.cancel();
     setState(() {
+      // 切集后取链可能先于建播放器失败。诊断、重试和自动换线必须指向
+      // 刚选的那一集，不得沿用上一集的时间轴或清晰度。
+      if (_index != index) {
+        _index = index;
+        _currentPlayIndex = null;
+        _episodeQualities = null;
+        _position = _duration = Duration.zero;
+        _lastGoodPositionMs = _lastGoodDurationMs = 0;
+      }
       _playing = false;
       _resolving = true;
       _error = '';
@@ -2004,6 +2074,16 @@ class _PlayerPageState extends State<PlayerPage>
       return false;
     }
     var target = resolved;
+    if (remainingChoices == null) {
+      _episodeQualities = null;
+      if (resolved.alternatives.isNotEmpty) {
+        await _prefsReady;
+        if (!mounted || seq != _openSeq) return false;
+        final options = EpisodeQualities(resolved);
+        _episodeQualities = options;
+        target = options.preferred(_qualityPrefs.preferQuality);
+      }
+    }
     if (target.parse != 0 && target.externalLink.isEmpty) {
       _diagStageStart(diag, PlayStage.resolve);
     } else {
@@ -2264,6 +2344,7 @@ class _PlayerPageState extends State<PlayerPage>
           'url=${redactUrl(source.url)}',
     );
     var attemptInitialized = false;
+    PlayResponseWatch? responseWatch;
     try {
       // 本地文件必须走 DataSourceType.file：fvp 只在该类型下解码百分号编码，
       // 否则中文目录/文件名的 file URI 会被当成不可播放的网络地址。
@@ -2312,6 +2393,9 @@ class _PlayerPageState extends State<PlayerPage>
       final initSw = Stopwatch()..start();
       _diagStageStart(diag, PlayStage.init);
       final deathWatch = _watchSequentialOnly(source.url);
+      if (LocalRelay.instance.isRelayUrl(playbackUrl)) {
+        responseWatch = PlayResponseWatch.start(playbackUrl);
+      }
       try {
         await Future.any<void>([
           controller.initialize().timeout(const Duration(seconds: 25)),
@@ -2338,6 +2422,7 @@ class _PlayerPageState extends State<PlayerPage>
           );
         }
       } finally {
+        responseWatch?.close();
         deathWatch.cancel();
       }
       _diagStageEnd(diag, PlayStage.init);
@@ -2458,7 +2543,7 @@ class _PlayerPageState extends State<PlayerPage>
       if (!isCurrent()) return false;
       _requestedStartMs = appliedStart;
       _firstStablePositionLogged = false;
-      await controller.play();
+      if (!stayPaused) await controller.play();
       if (!isCurrent()) return false;
       _diagFreezeStartup(diag);
       AppLog.i(
@@ -2477,6 +2562,7 @@ class _PlayerPageState extends State<PlayerPage>
         _duration = controller.value.duration;
         _playing = controller.value.isPlaying;
       });
+      _startPerformanceLog(diag, controller);
       _syncSleepInhibitor();
       _syncAudioTracks(controller);
       if (!live) unawaited(_autoRestoreSubtitle(controller));
@@ -2542,14 +2628,13 @@ class _PlayerPageState extends State<PlayerPage>
         return false;
       }
       final timedOut = e is TimeoutException;
-      final diagFailure = timedOut
+      final upstreamStatus = attemptInitialized ? null : responseWatch?.status;
+      final rejected = upstreamStatus != null && upstreamStatus >= 400;
+      final diagFailure = timedOut && !rejected
           ? DiagnoseFailure.initTimeout
           : PlayDiagnosisRecorder.classifyFailure(
-              kind:
-                  _looksLikeDashUrl(target.url) ||
-                      PlayPageUnwrap.isDriveCdnUrl(target.url)
-                  ? 'format'
-                  : 'init',
+              upstreamStatus: upstreamStatus,
+              kind: _looksLikeDashUrl(target.url) ? 'format' : 'init',
               message: '$e',
             );
       if (diag != null && diag.startupSucceeded) {
@@ -2645,6 +2730,32 @@ class _PlayerPageState extends State<PlayerPage>
       final localSpiderUrl =
           target.url.contains('127.0.0.1') &&
           (target.url.contains('/chunk') || target.url.contains('/proxy'));
+      // 已经明确收到 HTTP 拒绝，先用源在同一集提供的其他清晰度。
+      // 只消费本次取链的去重候选，不循环重取同一个失效地址。
+      final choices =
+          remainingChoices ??
+          _episodeQualities?.backups(target) ??
+          const <PlayResult>[];
+      if (!autoAttempt &&
+          (manualQualityChange ||
+              const {403, 404, 410}.contains(upstreamStatus)) &&
+          choices.isNotEmpty) {
+        if (manualQualityChange) {
+          _toast('所选清晰度无法播放，正在恢复原清晰度');
+        } else {
+          AppLog.w('player', '上游 HTTP $upstreamStatus，尝试同集备用清晰度');
+        }
+        return _openEpisode(
+          index: index,
+          play: choices.first,
+          startMs: startMs,
+          retryOf: seq,
+          remainingChoices: choices.skip(1).toList(growable: false),
+          stayPaused: stayPaused,
+          ignoreQualityPreference: true,
+          validateSourceDurationMs: validateSourceDurationMs,
+        );
+      }
       // 4K / 大码率清单经中继初始化超时：再试一次直连上游，避免一直转圈。
       // 自动换线尝试不再占用时间做直连重试，直接交给下一条线路。
       if (!autoAttempt &&
@@ -2703,6 +2814,7 @@ class _PlayerPageState extends State<PlayerPage>
           !_looksLikeDashUrl(target.url);
       if (!autoAttempt &&
           mediaOpenFailed &&
+          remainingChoices == null &&
           canResolveAgain &&
           _mediaRetriedEpisode != index) {
         _mediaRetriedEpisode = index;
@@ -2730,7 +2842,9 @@ class _PlayerPageState extends State<PlayerPage>
       // 网络或防盗链问题，换线路才有用 —— 给出可操作的说明，而不是英文原文。
       // 实测：wex 的 BiliGuard（高中课堂 / 少儿教育）只下发 dash+xml。
       final dashLine = _looksLikeDashUrl(target.url);
-      final message = timedOut
+      final message = rejected
+          ? '上游服务器返回 HTTP $upstreamStatus，请切换线路或更新订阅'
+          : timedOut
           ? '播放器加载超时：该线路可能是 4K / HDR 或编码不受支持，请换线路或改用外部播放器'
           : dashLine
           ? '该线路是 DASH(MPD) 格式，内置播放内核不支持；请切换到其它线路'
@@ -3680,6 +3794,7 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _disposeControllerForSwitch({
     Duration wait = const Duration(seconds: 5),
   }) async {
+    _stopPerformanceLog();
     final old = _controller;
     _controller = null;
     if (old == null) return;
@@ -4679,6 +4794,7 @@ class _PlayerPageState extends State<PlayerPage>
       _persistViewingEventsFrom(tracker);
       if (tracker.isRunning) _markViewingSegmentStart();
     }
+    _performanceLog?.seek();
     controller.seekTo(safe);
     // 一起看：显式拖动必须带 doSeek 上报（房主与观众都要发），否则对方只能
     // 等 1.5 秒心跳被动对齐，还会被随后到达的旧位置广播拽回去。
@@ -5350,6 +5466,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _performanceLog?.lifecycle(state);
     // 切后台、锁屏或窗口失焦：结束长按加速并恢复普通倍速，不留下临时状态。
     if (state != AppLifecycleState.resumed && _holdingRate) {
       unawaited(_endHoldRate());
@@ -5476,6 +5593,9 @@ class _PlayerPageState extends State<PlayerPage>
       unawaited(_app.sourceService.jar.stopPlayback());
     }
     _nextCountdown.dispose();
+    _timelineTick.dispose();
+    _danmakuTick.dispose();
+    _detailsTick.dispose();
     _hideTimer?.cancel();
     _chromeAutoHide.dispose();
     _chromeFocus.removeListener(_syncChromeFocusHolding);
@@ -5764,13 +5884,12 @@ class _PlayerPageState extends State<PlayerPage>
     if (!_detailsVisible) {
       _mediaStats = null;
       _netSmoother.reset();
-      _live = false;
       return;
     }
     _updateDetailsStats();
     _detailsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       _updateDetailsStats();
-      if (mounted) setState(() {});
+      if (mounted) _detailsTick.value++;
     });
   }
 
@@ -5942,6 +6061,7 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   void _diagNotePlaybackFailure() {
+    _stopPerformanceLog();
     final diag = _diag;
     if (diag == null || !_diagInitialized) return;
     PlayDiagnosisRecorder.instance.notePlaybackFailure(diag.requestId);
@@ -5950,6 +6070,7 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   void _diagClosePlayback() {
+    _stopPerformanceLog();
     final diag = _diag;
     if (diag == null) return;
     PlayDiagnosisRecorder.instance.closePlayback(diag.requestId);
@@ -5970,6 +6091,21 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   Future<void> _showPlayDiagnosis() async {
+    _performanceLog?.flush(force: true);
+    final diag = _diag;
+    // 查看时刷新片源信息，避免在播放进度回调里查询原生媒体信息。
+    if (!kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.windows &&
+        !_ephemeral &&
+        diag != null &&
+        _diagInitialized &&
+        _controller?.value.isInitialized == true) {
+      PlayDiagnosisRecorder.instance.setPlaybackRates(
+        diag.requestId,
+        sourceFps: _readMediaStats()?.fps,
+        displayRefreshHz: View.of(context).display.refreshRate,
+      );
+    }
     await showPlayDiagnosisSheet(
       context,
       recorder: PlayDiagnosisRecorder.instance,
@@ -6523,22 +6659,25 @@ class _PlayerPageState extends State<PlayerPage>
                   fit: StackFit.expand,
                   children: [
                     _videoView(),
-                    DanmakuOverlay(
-                      items: _danmaku,
-                      position:
-                          _position +
-                          Duration(
-                            milliseconds: (_app.danmakuSettings.offset * 1000)
-                                .round(),
-                          ),
-                      enabled: _danmakuEnabled && !_live && !_mini,
-                      playing: _playing && !_buffering && !_resolving,
-                      rate: _rate,
-                      fontSize: _app.danmakuSettings.fontSize,
-                      opacity: _app.danmakuSettings.opacity,
-                      speed: _app.danmakuSettings.speed,
-                      density: _app.danmakuSettings.density,
-                      regionRatio: _app.danmakuSettings.regionRatio,
+                    ListenableBuilder(
+                      listenable: _danmakuTick,
+                      builder: (context, _) => DanmakuOverlay(
+                        items: _danmaku,
+                        position:
+                            _position +
+                            Duration(
+                              milliseconds: (_app.danmakuSettings.offset * 1000)
+                                  .round(),
+                            ),
+                        enabled: _danmakuEnabled && !_live && !_mini,
+                        playing: _playing && !_buffering && !_resolving,
+                        rate: _rate,
+                        fontSize: _app.danmakuSettings.fontSize,
+                        opacity: _app.danmakuSettings.opacity,
+                        speed: _app.danmakuSettings.speed,
+                        density: _app.danmakuSettings.density,
+                        regionRatio: _app.danmakuSettings.regionRatio,
+                      ),
                     ),
                     // 一起看：聊天消息像弹幕一样滚过（独立泳道 + 胶囊底，
                     // 与弹幕区分开）。
@@ -6588,6 +6727,18 @@ class _PlayerPageState extends State<PlayerPage>
                                     icon: const Icon(Icons.refresh_rounded),
                                     label: const Text('重试'),
                                   ),
+                                  if (!_ephemeral &&
+                                      _index >= 0 &&
+                                      _index < _episodes.length)
+                                    if (sourceWebPage(
+                                          _site,
+                                          episode: _episodes[_index].url,
+                                        )
+                                        case final page?)
+                                      SourceWebButton(
+                                        page: page,
+                                        title: '打开本集网页',
+                                      ),
                                   if (!_ephemeral)
                                     FilledButton.tonalIcon(
                                       onPressed: _switchSource,
@@ -6673,7 +6824,10 @@ class _PlayerPageState extends State<PlayerPage>
                                   ],
                                 ),
                               ),
-                            _bottomBar(context),
+                            ListenableBuilder(
+                              listenable: _timelineTick,
+                              builder: (context, _) => _bottomBar(context),
+                            ),
                           ],
                         ),
                       ),
@@ -6737,7 +6891,11 @@ class _PlayerPageState extends State<PlayerPage>
                     _androidBrightnessHud(),
                     if (!_mini) _nextCountdownOverlay(context),
                     if (!_mini) _pauseIntroOverlay(context),
-                    if (_detailsVisible && !_mini) _detailsOverlay(context),
+                    if (_detailsVisible && !_mini)
+                      ListenableBuilder(
+                        listenable: _detailsTick,
+                        builder: (context, _) => _detailsOverlay(context),
+                      ),
                     if (_gestureLocked) _gestureLockOverlay(context),
                   ],
                 ),
@@ -7600,12 +7758,16 @@ class _PlayerPageState extends State<PlayerPage>
 
     add(ChromeActionId.episodes);
     if (width >= 760) add(ChromeActionId.lines);
+    add(ChromeActionId.quality);
     add(ChromeActionId.speed);
     if (width >= 760) add(ChromeActionId.danmaku);
     if (width >= 1120) {
       for (final id in _chromePrefs.visibleOrder) {
-        // 刷新/音量已在左侧/更多中，避免同一层重复；其余工具宽屏直接可达。
-        if (id == ChromeActionId.refresh || id == ChromeActionId.volume) {
+        // 刷新和音量在左侧，诊断和播放设置只在「更多」中显示。
+        if (id == ChromeActionId.refresh ||
+            id == ChromeActionId.volume ||
+            id == ChromeActionId.diagnosis ||
+            id == ChromeActionId.settings) {
           continue;
         }
         add(id);
@@ -7643,6 +7805,56 @@ class _PlayerPageState extends State<PlayerPage>
     );
   }
 
+  Future<void> _showQuality() async {
+    final options = _qualityOptions;
+    final current = _currentPlay;
+    if (options.length < 2 || current == null) return;
+    final seq = _openSeq;
+    final index = _index;
+    final picked = await showPlayerSheet<PlayResult>(
+      context,
+      title: '清晰度',
+      builder: (ctx) => SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final option in options)
+              PlayerSheetTile(
+                key: ValueKey('quality-${option.qualityLabel}'),
+                leading: Icon(
+                  option.url == current.url
+                      ? Icons.check_circle_rounded
+                      : Icons.high_quality_outlined,
+                ),
+                title: option.qualityLabel,
+                subtitle: option.url == current.url ? '当前清晰度' : null,
+                onTap: () => Navigator.of(ctx).pop(option),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted ||
+        seq != _openSeq ||
+        index != _index ||
+        _resolving ||
+        picked == null ||
+        picked.url == current.url) {
+      return;
+    }
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    await _openEpisode(
+      index: index,
+      play: picked,
+      startMs: controller.value.position.inMilliseconds,
+      stayPaused: !controller.value.isPlaying,
+      manualQualityChange: true,
+      remainingChoices: [current],
+      ignoreQualityPreference: true,
+    );
+  }
+
   /// 聚合面板：遥控器菜单键的入口。
   Future<void> _showPlayerMenu() {
     return showPlayerMenuSheet(
@@ -7659,6 +7871,15 @@ class _PlayerPageState extends State<PlayerPage>
           title: '线路',
           subtitle: _flag.isEmpty ? '默认线路' : _flag,
           onTap: _showLines,
+        ),
+        PlayerMenuEntry(
+          icon: Icons.high_quality_outlined,
+          title: '清晰度',
+          subtitle: _qualityOptions.length > 1
+              ? _qualitySummary
+              : '$_qualitySummary · 暂无其他清晰度',
+          enabled: _qualityOptions.length > 1,
+          onTap: _showQuality,
         ),
         PlayerMenuEntry(
           icon: Icons.aspect_ratio_rounded,

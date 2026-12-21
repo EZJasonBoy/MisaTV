@@ -752,7 +752,11 @@ void main() {
     expect(platform.openedUris.length, 1, reason: '预览交互不新增控制器');
 
     // 关闭预览：不渲染层、不取图，悬停保留原时间提示，定位仍可用。
-    await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+    await _tap(tester, find.byTooltip('更多'));
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('more-action-timeline-preview')),
+    );
+    await tester.pump();
     await _tap(tester, find.text('时间轴缩略图预览'));
     await _pump(tester, 8);
     expect(find.byType(TimelinePreviewLayer), findsNothing);

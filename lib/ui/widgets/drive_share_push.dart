@@ -13,7 +13,7 @@ import '../../services/drive/uc_guest.dart';
 import '../../services/drive/uc_native.dart';
 import '../../state/app_state.dart';
 import '../raw_play.dart';
-import '../pages/quark_share_page.dart';
+import '../pages/drive_share_page.dart';
 
 /// 支持 HTTP(S) 媒体直链和已适配的网盘分享。
 ///
@@ -172,8 +172,8 @@ class DriveBindStatus extends StatelessWidget {
         const SizedBox(height: 8),
         Text(
           app.playerSettings.driveGuestLinks
-              ? '夸克分享可免登录查看选集。未绑定的夸克 / UC 播放时尝试免登录直链，百度仍需登录。'
-              : '夸克分享可免登录查看选集。播放时可绑定账号，或在功能页开启「网盘免登录直链」。百度仍需登录。',
+              ? '夸克、UC、百度和光鸭可先查看分享目录，迅雷使用官方页面。未绑定的夸克 / UC 播放时尝试免登录直链，百度播放需登录。'
+              : '夸克、UC、百度和光鸭可先查看分享目录，迅雷使用官方页面。夸克 / UC 播放可开启「网盘免登录直链」，百度播放需登录。',
           style: theme.textTheme.labelSmall?.copyWith(
             color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
             height: 1.5,
@@ -217,6 +217,10 @@ String? directPushUrl(String input) {
   if (links.length > 1) return null;
   if (links.isEmpty) {
     // 兼容无协议分享、已有的网盘描述符。
+    final public = publicDriveShare(text);
+    if (public != null) {
+      return (link: public.uri.toString(), provider: public.provider);
+    }
     final provider = _providerOf(text);
     return provider == null ? null : (link: text, provider: provider);
   }
@@ -235,7 +239,7 @@ String? directPushUrl(String input) {
   ).firstMatch(text.replaceRange(match.start, match.end, ' '))?.group(1);
   if (passcode != null &&
       !RegExp(
-        r'[?&](?:pwd|password|passcode)=',
+        r'[?&](?:pwd|password|passcode|code)=',
         caseSensitive: false,
       ).hasMatch(link)) {
     final fragment = link.indexOf('#');
@@ -249,18 +253,42 @@ String? directPushUrl(String input) {
   return (link: link, provider: provider);
 }
 
-/// 打开分享详情或播放会话。浏览夸克公开分享不要求播放权限。
+/// 只有官方分享地址进入详情页。播放描述符、嵌套代理继续走原来的单文件入口。
+({String provider, Uri uri})? publicDriveShare(String text) {
+  final uri = Uri.tryParse(text.contains('://') ? text : 'https://$text');
+  if (uri == null ||
+      !{'http', 'https'}.contains(uri.scheme) ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasPort) {
+    return null;
+  }
+  final provider = switch (uri.host) {
+    'pan.quark.cn' => 'quark',
+    'drive.uc.cn' || 'fast.uc.cn' => 'uc',
+    'pan.baidu.com' || 'yun.baidu.com' => 'baidu',
+    'www.guangyapan.com' || 'guangyapan.com' => 'guangya',
+    'pan.xunlei.com' => 'thunder',
+    _ => null,
+  };
+  if (provider == null ||
+      !RegExp(r'^/s/[A-Za-z0-9_-]+/?$').hasMatch(uri.path)) {
+    return null;
+  }
+  return (provider: provider, uri: uri.replace(scheme: 'https'));
+}
+
+/// 打开分享详情或播放会话。
 Future<bool> playDriveShare(
   BuildContext context,
   AppState app,
   String text, {
-  GuestTransport? quarkTransport,
+  GuestTransport? shareTransport,
 }) async {
   final messenger = ScaffoldMessenger.of(context);
   final target = parsePushInput(text);
   if (target == null) {
     messenger.showSnackBar(
-      const SnackBar(content: Text('请提供 HTTP(S) 视频直链或夸克、UC、百度网盘分享链接')),
+      const SnackBar(content: Text('请提供 HTTP(S) 视频直链或夸克、UC、百度、光鸭、迅雷分享链接')),
     );
     return false;
   }
@@ -277,11 +305,16 @@ Future<bool> playDriveShare(
     );
     return true;
   }
-  if (provider == 'quark' && extractQuarkShare(target.link)?.fileId == '') {
+  final share = publicDriveShare(target.link);
+  if (share != null) {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            QuarkSharePage(link: target.link, transport: quarkTransport),
+        builder: (_) => DriveSharePage(
+          link: share.uri.toString(),
+          provider: share.provider,
+          label: _labelOf(share.provider),
+          transport: shareTransport,
+        ),
       ),
     );
     return true;
@@ -367,6 +400,8 @@ String driveSharePushStatus(AppState app) {
 }
 
 String? _providerOf(String text) {
+  final share = publicDriveShare(text);
+  if (share != null) return share.provider;
   if (looksLikeBaiduShare(text)) return 'baidu';
   if (looksLikeUcShare(text)) return 'uc';
   if (looksLikeQuarkShare(text)) return 'quark';
@@ -377,5 +412,7 @@ String _labelOf(String provider) => switch (provider) {
   'quark' => '夸克',
   'uc' => 'UC',
   'baidu' => '百度',
+  'guangya' => '光鸭云盘',
+  'thunder' => '迅雷云盘',
   _ => provider,
 };

@@ -1,4 +1,5 @@
-﻿import 'dart:async';
+import 'dart:async';
+import 'dart:ui' show FrameTiming;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -69,7 +70,8 @@ class _RuntimeVideoPlatform extends VideoPlayerPlatform {
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async {
     final id = _events.length;
-    _events.add(StreamController<VideoEvent>());
+    // 与播放器生命周期测试一致，让假平台在测试时钟内完成取消订阅。
+    _events.add(StreamController<VideoEvent>(onCancel: () async {}));
     openedUris.add(options.dataSource.uri);
     return id;
   }
@@ -495,6 +497,20 @@ void main() {
       expect(report.playbackObserved, isFalse, reason: '仍在播放，不能宣称未发生');
       expect(report.elapsedMs, 1500);
 
+      // 模拟一次慢构建。隐藏时上报的另一帧不应进入播放窗口。
+      final slow = FrameTiming(
+        vsyncStart: 0,
+        buildStart: 0,
+        buildFinish: 55000,
+        rasterStart: 55000,
+        rasterFinish: 56000,
+        rasterFinishWallTime: 56000,
+      );
+      tester.platformDispatcher.onReportTimings!([slow]);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.platformDispatcher.onReportTimings!([slow]);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
       // 正常播放 5 秒 → 卡顿 2 秒 → 恢复。
       now += 5000 * 1000;
       platform.bufferingStart(0);
@@ -523,6 +539,11 @@ void main() {
       await _pump(tester, 3);
       report = recorder.reportForMember('default')!;
       expect(report.playbackObserved, isTrue);
+      final metrics = report.performance!.toJson();
+      expect(metrics['flutterFrames'], 1);
+      expect(metrics['flutterSlowBuilds'], 1);
+      expect(metrics['flutterSlowRasters'], 0);
+      expect(metrics['maxBuildUs'], 55000);
       expect(report.bufferingCount, 1);
       expect(report.bufferingTotalMs, 2000);
       expect(report.elapsedMs, 1500);
@@ -589,7 +610,7 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
     }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
-    testWidgets('A2 旧回调：旧线路取链挂起时自动换线到新尝试，旧回调成功/失败/超时都不改写新尝试', (tester) async {
+    testWidgets('A2 旧回调：取链超时后自动换线，旧内核和迟到的取链结果都不改写新尝试', (tester) async {
       final previousPlatform = VideoPlayerPlatform.instance;
       addTearDown(() => VideoPlayerPlatform.instance = previousPlatform);
       await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -603,7 +624,11 @@ void main() {
         final http = AppHttp();
         final gates = <String, Completer<PlayResult>>{};
         final source = _RuntimeSource(http, (raw) {
-          return (gates[raw] = Completer<PlayResult>()).future;
+          final pending = (gates[raw] = Completer<PlayResult>()).future;
+          // 模拟取链服务的超时，底层请求可能仍在继续。
+          return raw == 'A2'
+              ? pending.timeout(const Duration(seconds: 4))
+              : pending;
         });
         final app = await _app(source, http);
         await app.setPlayerSettings(
@@ -640,15 +665,18 @@ void main() {
         expect(pendingReport.outcome, RequestOutcome.inProgress);
         expect(pendingReport.attempts.length, 1);
 
-        // 旧控制器内核报错 → 自动换线到 B 线路（同请求新尝试，序号前进）。
+        // 切集已释放旧控制器，迟到的内核报错不能抢占 A2 的取链。
         // 时间推进 1000ms：若旧 A 尝试耗时被错误沿用到 B，B 起播耗时会多 1000ms。
         now += 1000 * 1000;
-        platform.emitError(0);
+        expect(platform._events[0].isClosed, isTrue, reason: '旧内核的事件通道必须已关闭');
         await _pump(tester, 10);
+        expect(source.resolveRequests, ['A2']);
+        expect(recorder.reportForMember('default')!.attempts, hasLength(1));
+        // 当前请求自己的超时才应启动备用线路。
         await tester.pump(const Duration(seconds: 6));
         await _pump(tester, 20);
-        expect(source.resolveRequests, contains('B1'));
-        final b1Gate = gates['B1']!;
+        expect(source.resolveRequests, ['A2', 'B2']);
+        final b2Gate = gates['B2']!;
         final afterSwitch = recorder.reportForMember('default')!;
         expect(afterSwitch.attempts.length, 2, reason: mode);
         expect(afterSwitch.outcome, RequestOutcome.inProgress);
@@ -676,14 +704,14 @@ void main() {
         expect(current.bufferingCount, 0, reason: mode);
         expect(current.attempts.last.mediaBitrateBps, isNull, reason: mode);
 
-        // 新尝试 B1 正常取链并起播。
-        b1Gate.complete(
-          const PlayResult(url: 'https://example.invalid/B1.mp4', flag: 'B'),
+        // 备用线路仍须播放同一集，不能跳回第一集。
+        b2Gate.complete(
+          const PlayResult(url: 'https://example.invalid/B2.mp4', flag: 'B'),
         );
         await _pump(tester, 8);
         expect(
           platform.openedUris.last,
-          'https://example.invalid/B1.mp4',
+          'https://example.invalid/B2.mp4',
           reason: mode,
         );
         now += 700 * 1000;

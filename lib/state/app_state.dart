@@ -17,6 +17,7 @@ import '../models/dav.dart';
 import '../models/drive_account.dart';
 import '../models/live.dart';
 import '../models/media_server.dart';
+import '../models/nav_bar_position.dart';
 import '../models/site_config.dart';
 import '../models/source_health.dart';
 import '../models/sync_settings.dart';
@@ -613,10 +614,12 @@ class AppState extends ChangeNotifier {
   ThemeMode themeMode = ThemeMode.system;
   int accentIndex = 0;
 
-  /// 底部导航栏尺寸：0 紧凑 / 1 标准 / 2 较大 / 3 超大。
+  NavBarPosition navBarPosition = NavBarPosition.bottom;
+
+  /// 导航栏尺寸：0 紧凑 / 1 标准 / 2 较大 / 3 超大。
   int navBarSize = 1;
 
-  /// 底部导航栏是否自动隐藏（只在鼠标靠近窗口底部时滑出）。
+  /// 自动隐藏时从所选边缘滑出。
   bool navBarAutoHide = false;
 
   /// 首页每行封面数：0 = 自动（按窗口宽度），4-8 = 固定列数。
@@ -1387,6 +1390,7 @@ class AppState extends ChangeNotifier {
     };
     accentIndex = store.accentIndex.clamp(0, accentPalette.length - 1);
     navBarSize = store.navBarSize.clamp(0, 3);
+    navBarPosition = store.navBarPosition;
     navBarAutoHide = store.navBarAutoHide;
     homeColumns = store.homeColumns <= 0 ? 0 : store.homeColumns.clamp(4, 8);
     homeBrowseMode = store.homeBrowseMode == 1 ? 1 : 0;
@@ -4281,6 +4285,7 @@ class AppState extends ChangeNotifier {
     },
     'accentIndex': accentIndex,
     'navBarSize': navBarSize,
+    'navBarPosition': navBarPosition.name,
     'navBarAutoHide': navBarAutoHide,
     'homeColumns': homeColumns,
     'homeBrowseMode': homeBrowseMode,
@@ -4463,6 +4468,9 @@ class AppState extends ChangeNotifier {
       3,
     );
     navBarAutoHide = data['navBarAutoHide'] as bool? ?? navBarAutoHide;
+    if (data.containsKey('navBarPosition')) {
+      navBarPosition = NavBarPosition.parse(data['navBarPosition']);
+    }
     homeColumns = (data['homeColumns'] as num?)?.toInt() ?? homeColumns;
     homeColumns = homeColumns <= 0 ? 0 : homeColumns.clamp(4, 8);
     homeBrowseMode =
@@ -4533,6 +4541,7 @@ class AppState extends ChangeNotifier {
       }),
       'accentIndex': () => store.setAccentIndex(accentIndex),
       'navBarSize': () => store.setNavBarSize(navBarSize),
+      'navBarPosition': () => store.setNavBarPosition(navBarPosition),
       'navBarAutoHide': () => store.setNavBarAutoHide(navBarAutoHide),
       'homeColumns': () => store.setHomeColumns(homeColumns),
       'homeBrowseMode': () => store.setHomeBrowseMode(homeBrowseMode),
@@ -4605,7 +4614,14 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 调整底部导航栏尺寸（0 紧凑 / 1 标准 / 2 较大 / 3 超大）。
+  Future<void> setNavBarPosition(NavBarPosition value) async {
+    if (value == navBarPosition) return;
+    navBarPosition = value;
+    await store.setNavBarPosition(value);
+    notifyListeners();
+  }
+
+  /// 调整导航栏尺寸（0 紧凑 / 1 标准 / 2 较大 / 3 超大）。
   Future<void> setNavBarSize(int value) async {
     final next = value.clamp(0, 3);
     if (next == navBarSize) return;
@@ -4614,7 +4630,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 常驻 / 自动隐藏底部导航栏。
+  /// 常驻 / 自动隐藏导航栏。
   Future<void> setNavBarAutoHide(bool value) async {
     if (value == navBarAutoHide) return;
     navBarAutoHide = value;
@@ -6658,6 +6674,7 @@ List<String> _backupRestoreStorageKeys(LocalStore store) => [
   LocalStore.kThemeMode,
   LocalStore.kAccentIndex,
   LocalStore.kNavBarSize,
+  LocalStore.kNavBarPosition,
   LocalStore.kNavBarAutoHide,
   LocalStore.kHomeColumns,
   LocalStore.kHomeBrowseMode,
@@ -6689,6 +6706,7 @@ class _BackupRollbackState {
     this.themeMode,
     this.accentIndex,
     this.navBarSize,
+    this.navBarPosition,
     this.navBarAutoHide,
     this.homeColumns,
     this.homeBrowseMode,
@@ -6720,6 +6738,7 @@ class _BackupRollbackState {
     s.themeMode,
     s.accentIndex,
     s.navBarSize,
+    s.navBarPosition,
     s.navBarAutoHide,
     s.homeColumns,
     s.homeBrowseMode,
@@ -6750,6 +6769,7 @@ class _BackupRollbackState {
   final ThemeMode themeMode;
   final int accentIndex;
   final int navBarSize;
+  final NavBarPosition navBarPosition;
   final bool navBarAutoHide;
   final int homeColumns;
   final int homeBrowseMode;
@@ -6780,6 +6800,7 @@ class _BackupRollbackState {
     s.themeMode = themeMode;
     s.accentIndex = accentIndex;
     s.navBarSize = navBarSize;
+    s.navBarPosition = navBarPosition;
     s.navBarAutoHide = navBarAutoHide;
     s.homeColumns = homeColumns;
     s.homeBrowseMode = homeBrowseMode;

@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../core/utils/file_url.dart';
 import '../../models/site_config.dart';
 import '../../models/vod.dart';
+import 'catalog_fallback.dart';
 import '../drive/drive_ext.dart';
 import '../jvm/jvm_runtime.dart';
 import '../movie_parser.dart';
@@ -472,6 +473,7 @@ class JarSpiderAndroidService extends JarSpiderService {
         final extra = await _invoke(site, 'homeVideoContent', const []);
         if (extra.trim().isNotEmpty) {
           final more = MovieParser.parseJson(extra);
+          if (classes.isEmpty) classes = more.classes;
           final extraItems = MovieParser.toItems(more.movie, site.key);
           if (extraItems.isNotEmpty) {
             final merged = [...items];
@@ -495,24 +497,11 @@ class JarSpiderAndroidService extends JarSpiderService {
       }
     }
     if (items.isEmpty && classes.isNotEmpty) {
-      // 首页只有分类、没有条目时回落到第一个分类的内容 —— 但**必须把分类一起带回去**。
-      // 之前这里直接 `return category(...)`，分类被整个丢掉，配置站就只剩一屏条目、
-      // 一个分类标签都没有（嗷呜「网盘配置」分类就是这么消失的）。
-      try {
-        final fallback = await category(site, classes.first.id, '1', const {});
-        if (fallback.items.isNotEmpty) {
-          return CmsResult(
-            classes: classes,
-            items: fallback.items,
-            page: fallback.page,
-            pagecount: fallback.pagecount == 0 ? 1 : fallback.pagecount,
-            total: fallback.total == 0 ? fallback.items.length : fallback.total,
-            homeFallback: true,
-          );
-        }
-      } catch (_) {
-        // 回退失败不影响分类浏览
-      }
+      final fallback = await firstAvailableCategory(
+        classes,
+        (id) => category(site, id, '1', const {}),
+      );
+      if (fallback != null) return fallback;
     }
     return CmsResult(
       classes: classes,

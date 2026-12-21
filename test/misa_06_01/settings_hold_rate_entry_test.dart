@@ -112,8 +112,8 @@ void main() {
     final scrollable = find.byType(Scrollable).first;
     final section = find.text('播放行为');
     await tester.scrollUntilVisible(section, 320, scrollable: scrollable);
-    await tester.tap(section);
-    await tester.pumpAndSettle();
+    // 播放行为收起时也能直接调整倍率。
+    expect(find.text('自动连播下一集'), findsNothing);
     final entry = find.text('长按快进倍率');
     await tester.scrollUntilVisible(entry, 320, scrollable: scrollable);
     expect(entry, findsOneWidget);
@@ -124,5 +124,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.playerSettings.holdToSpeedRate, 2.5);
     expect(app.store.loadPlayerSettings().holdToSpeedRate, 2.5);
+    await tester.ensureVisible(section);
+    await tester.pumpAndSettle();
+    await tester.tap(section);
+    await tester.pumpAndSettle();
+    expect(find.text('自动连播下一集'), findsOneWidget);
+    expect(entry, findsOneWidget);
+    expect(
+      tester
+          .widget<DropdownButton<double>>(find.byType(DropdownButton<double>))
+          .value,
+      2.5,
+    );
   });
 }

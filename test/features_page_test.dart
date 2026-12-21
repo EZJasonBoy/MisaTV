@@ -197,7 +197,7 @@ void main() {
     expect(extractBaiduShare(baidu!.link)?.pwd, '0012');
   });
 
-  testWidgets('空订阅时首页即可推送，出错可原地改正，百度网盘未绑定时提示登录', (tester) async {
+  testWidgets('空订阅时首页即可推送，出错可原地改正，光鸭分享可进入详情', (tester) async {
     final app = await _app();
     await tester.pumpWidget(_wrap(app, const HomePage()));
     await tester.ensureVisible(find.text('推送播放'));
@@ -209,66 +209,71 @@ void main() {
     expect(find.textContaining('请提供一条 HTTP(S)'), findsOneWidget);
     await tester.enterText(
       find.byType(TextFormField),
-      '链接：https://pan.baidu.com/s/1testabcdef 提取码：Ab12',
+      '链接：https://www.guangyapan.com/s/sample_test#/share',
     );
     await tester.tap(find.text('播放'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('未绑定百度账号'), findsOneWidget);
+    expect(find.text('播放详情'), findsOneWidget);
     expect(find.byType(PlayerPage), findsNothing);
   });
 
-  testWidgets('夸克未绑定且免登录直链关闭时仍能展开分享详情，不自动取链', (tester) async {
-    final app = await _app();
-    final calls = <String>[];
-    await tester.pumpWidget(_wrap(app, const Text('推送入口')));
-    playDriveShare(
-      tester.element(find.text('推送入口')),
-      app,
-      'https://pan.quark.cn/s/testabc#/list/share',
-      quarkTransport: (request) async {
-        final action = request.uri.pathSegments.last;
-        calls.add(action);
-        expect(
-          request.headers.keys.map((key) => key.toLowerCase()),
-          isNot(contains('cookie')),
-        );
-        return GuestResponse(
-          status: 200,
-          text: jsonEncode({
-            'code': 0,
-            'data': action == 'token'
-                ? {'stoken': 'session'}
-                : {
-                    'share': {'title': '示例合集'},
-                    'list': [
-                      for (final i in [10, 2, 1])
-                        {
-                          'file_type': 1,
-                          'file_name': '第$i集.mp4',
-                          'fid': '$i',
-                          'share_fid_token': 'file$i',
-                        },
-                    ],
-                  },
-          }),
-        );
-      },
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('播放详情'), findsOneWidget);
-    expect(find.text('示例合集'), findsOneWidget);
-    expect(find.text('夸克网盘 · 共 3 个视频'), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.text('第2集.mp4')).dy,
-      lessThan(tester.getTopLeft(find.text('第10集.mp4')).dy),
-    );
-    expect(find.byType(PlayerPage), findsNothing);
-    await tester.tap(find.text('第2集.mp4'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('播放时请绑定夸克账号'), findsOneWidget);
-    expect(calls, ['token', 'detail']);
-    await tester.pumpWidget(const SizedBox());
-  });
+  for (final (drive, domain) in [
+    ('夸克', 'pan.quark.cn'),
+    ('UC', 'drive.uc.cn'),
+  ]) {
+    testWidgets('$drive未绑定且免登录直链关闭时仍能展开分享详情，不自动取链', (tester) async {
+      final app = await _app();
+      final calls = <String>[];
+      await tester.pumpWidget(_wrap(app, const Text('推送入口')));
+      playDriveShare(
+        tester.element(find.text('推送入口')),
+        app,
+        'https://$domain/s/testabc123456#/list/share',
+        shareTransport: (request) async {
+          final action = request.uri.pathSegments.last;
+          calls.add(action);
+          expect(
+            request.headers.keys.map((key) => key.toLowerCase()),
+            isNot(contains('cookie')),
+          );
+          return GuestResponse(
+            status: 200,
+            text: jsonEncode({
+              'code': 0,
+              'data': action == 'token'
+                  ? {'stoken': 'session'}
+                  : {
+                      'share': {'title': '示例合集'},
+                      'list': [
+                        for (final i in [10, 2, 1])
+                          {
+                            'file_type': 1,
+                            'file_name': '第$i集.mp4',
+                            'fid': '$i',
+                            'share_fid_token': 'file$i',
+                          },
+                      ],
+                    },
+            }),
+          );
+        },
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('播放详情'), findsOneWidget);
+      expect(find.text('示例合集'), findsOneWidget);
+      expect(find.text('$drive网盘 · 共 3 个视频'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('第2集.mp4')).dy,
+        lessThan(tester.getTopLeft(find.text('第10集.mp4')).dy),
+      );
+      expect(find.byType(PlayerPage), findsNothing);
+      await tester.tap(find.text('第2集.mp4'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('播放时请绑定$drive账号'), findsOneWidget);
+      expect(calls, ['token', 'detail']);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets('临时分享按选择的索引取链，播放器下一集再次取链', (tester) async {
     final app = await _app();
@@ -455,7 +460,7 @@ void main() {
     expect(find.text('夸克 未绑定'), findsOneWidget);
     expect(find.text('UC 未绑定'), findsOneWidget);
     expect(find.text('百度 未绑定'), findsOneWidget);
-    expect(find.textContaining('夸克分享可免登录查看选集'), findsWidgets);
+    expect(find.textContaining('可先查看分享目录'), findsWidgets);
   });
 
   testWidgets('推送弹窗：已绑定的网盘标为已绑定', (tester) async {
@@ -472,7 +477,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('夸克 已绑定'), findsOneWidget);
     expect(find.text('UC 未绑定'), findsOneWidget);
-    expect(find.textContaining('夸克分享可免登录查看选集'), findsWidgets);
+    expect(find.textContaining('可先查看分享目录'), findsWidgets);
   });
 
   testWidgets('功能页承载接收流转与内容过滤，默认状态正确', (tester) async {

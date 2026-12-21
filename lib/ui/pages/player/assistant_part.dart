@@ -798,6 +798,7 @@ extension _AssistantPart on _PlayerPageState {
   String _chromeActionLabel(ChromeActionId id) => switch (id) {
     ChromeActionId.episodes => '选集',
     ChromeActionId.lines => '线路',
+    ChromeActionId.quality => '清晰度',
     ChromeActionId.danmaku => '弹幕',
     ChromeActionId.subtitles => '字幕',
     ChromeActionId.audio => '音轨',
@@ -813,6 +814,7 @@ extension _AssistantPart on _PlayerPageState {
   IconData _chromeActionIcon(ChromeActionId id) => switch (id) {
     ChromeActionId.episodes => Icons.format_list_bulleted_rounded,
     ChromeActionId.lines => Icons.swap_horiz_rounded,
+    ChromeActionId.quality => Icons.high_quality_outlined,
     ChromeActionId.danmaku => Icons.chat_bubble_outline_rounded,
     ChromeActionId.subtitles => Icons.subtitles_outlined,
     ChromeActionId.audio => Icons.graphic_eq_rounded,
@@ -835,6 +837,7 @@ extension _AssistantPart on _PlayerPageState {
         return _mdkEnabled && !_live && _audioOptions.length > 1;
       case ChromeActionId.skip:
         return !_live;
+      case ChromeActionId.quality:
       case ChromeActionId.speed:
         return !_live;
       case ChromeActionId.lines:
@@ -850,6 +853,8 @@ extension _AssistantPart on _PlayerPageState {
         unawaited(_showEpisodes(restoreFocus: _chromeActionFocus[id]));
       case ChromeActionId.lines:
         unawaited(_showLines(restoreFocus: _chromeActionFocus[id]));
+      case ChromeActionId.quality:
+        unawaited(_showQuality());
       case ChromeActionId.danmaku:
         unawaited(_toggleDanmaku());
       case ChromeActionId.subtitles:
@@ -876,6 +881,37 @@ extension _AssistantPart on _PlayerPageState {
   Widget _buildChromeAction(ChromeActionId id, {required bool compact}) {
     if (!_chromePrefs.isVisible(id) || !_chromeActionAvailable(id)) {
       return const SizedBox.shrink();
+    }
+    if (id == ChromeActionId.quality) {
+      final enabled = _qualityOptions.length > 1;
+      final label = _qualitySummary;
+      return Tooltip(
+        message: enabled ? '清晰度 · $label' : '清晰度 · $label（暂无其他清晰度）',
+        child: TextButton(
+          key: const ValueKey('player-quality-button'),
+          style: TextButton.styleFrom(
+            foregroundColor: Colors.white,
+            disabledForegroundColor: Colors.white54,
+            minimumSize: const Size(40, 40),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+          ),
+          onPressed: enabled ? _showQuality : null,
+          child: compact
+              ? const Icon(Icons.high_quality_outlined, size: 20)
+              : ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 88),
+                  child: Text(
+                    label == '默认' ? '清晰度' : label,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+        ),
+      );
     }
     // TV / 沉浸语义下选集与线路由遥控器菜单面板承载（避免与菜单重复入口）。
     if (_tvSemantics &&
@@ -916,7 +952,50 @@ extension _AssistantPart on _PlayerPageState {
     );
   }
 
+  String? get _currentVideoLink {
+    // _cachedCurrentPlay 已完成解析和清晰度选择，控制器地址可能是本机中继或预取缓存。
+    if (_exiting ||
+        _resolving ||
+        _viewerBlocked ||
+        _error.isNotEmpty ||
+        _controller?.value.isInitialized != true) {
+      return null;
+    }
+    final play = _cachedCurrentPlay;
+    if (play == null) return null;
+    final url = splitUrlHeadersClean(play.url);
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        !const {'http', 'https', 'rtsp', 'rtmp'}.contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        LocalRelay.instance.isRelayUrl(url) ||
+        const {'localhost', '::1', '0.0.0.0', '::'}.contains(uri.host) ||
+        uri.host.startsWith('127.')) {
+      return null;
+    }
+    // 不重组查询参数，以免改变 CDN 签名。
+    return url;
+  }
+
+  Future<void> _copyVideoLink() async {
+    // 菜单打开期间可能自动切集，点击时再次核对当前播放。
+    final url = _currentVideoLink;
+    if (url == null) {
+      _toast('当前视频暂无可复制的播放直链');
+      return;
+    }
+    try {
+      await Clipboard.setData(ClipboardData(text: url));
+    } catch (_) {
+      _toast('复制失败，请检查剪贴板权限');
+      return;
+    }
+    _toast('已复制视频链接');
+  }
+
   Future<void> _showMoreMenu() {
+    final canCopy = _currentVideoLink != null;
     return showPlayerSheet<void>(
       context,
       title: '更多',
@@ -926,16 +1005,44 @@ extension _AssistantPart on _PlayerPageState {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (final id in _chromePrefs.visibleOrder)
-              if (_chromeActionAvailable(id))
+              if (id != ChromeActionId.quality && _chromeActionAvailable(id))
                 PlayerSheetTile(
                   key: ValueKey('more-action-${id.name}'),
                   leading: Icon(_chromeActionIcon(id)),
                   title: _chromeActionLabel(id),
+                  subtitle: id == ChromeActionId.settings
+                      ? '画面比例 / 长按快进倍率 / 音轨 / 下载与无痕'
+                      : null,
                   onTap: () {
                     Navigator.of(ctx).pop();
                     _runChromeAction(id);
                   },
                 ),
+            if (!_live && !_chromePrefs.isVisible(ChromeActionId.quality))
+              PlayerSheetTile(
+                key: const ValueKey('more-action-quality'),
+                leading: const Icon(Icons.high_quality_outlined),
+                title: '清晰度',
+                subtitle: _qualityOptions.length > 1
+                    ? _qualitySummary
+                    : '$_qualitySummary · 暂无其他清晰度',
+                enabled: _qualityOptions.length > 1,
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(_showQuality());
+                },
+              ),
+            PlayerSheetTile(
+              key: const ValueKey('more-action-copy-video-link'),
+              leading: const Icon(Icons.link_rounded),
+              title: '复制视频链接',
+              subtitle: canCopy ? '复制当前线路和清晰度的播放直链' : '当前视频暂无可复制的播放直链',
+              enabled: canCopy,
+              onTap: () {
+                Navigator.of(ctx).pop();
+                unawaited(_copyVideoLink());
+              },
+            ),
             PlayerSheetTile(
               key: const ValueKey('more-action-bookmarks'),
               leading: const Icon(Icons.bookmark_outline_rounded),
@@ -1006,16 +1113,6 @@ extension _AssistantPart on _PlayerPageState {
                 },
               ),
             PlayerSheetTile(
-              key: const ValueKey('more-action-playback-settings'),
-              leading: const Icon(Icons.tune_rounded),
-              title: '播放设置',
-              subtitle: '画面比例 / 长按快进倍率 / 音轨 / 下载与无痕',
-              onTap: () {
-                Navigator.of(ctx).pop();
-                unawaited(_showPlaybackSettings());
-              },
-            ),
-            PlayerSheetTile(
               key: const ValueKey('more-action-shortcuts'),
               leading: const Icon(Icons.keyboard_alt_outlined),
               title: '界面与快捷键',
@@ -1057,7 +1154,7 @@ extension _AssistantPart on _PlayerPageState {
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  '返回、解锁与设置入口不可移除；默认顺序与旧版一致。',
+                  '诊断和播放设置位于「更多」。隐藏清晰度按钮后，仍可在「更多」中切换。',
                   style: TextStyle(fontSize: 12),
                 ),
                 for (final id in _chromePrefs.effectiveOrder)

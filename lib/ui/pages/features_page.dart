@@ -92,8 +92,8 @@ class FeaturesPage extends StatelessWidget {
                     ),
                     title: const Text('推送播放'),
                     subtitle: const Text(
-                      '支持 HTTP(S) 视频直链、夸克 / UC / 百度网盘分享；'
-                      '夸克分享可免登录查看选集。只读分享，不转存、不写入网盘',
+                      '支持 HTTP(S) 视频直链及夸克、UC、百度、光鸭、迅雷分享。'
+                      '先浏览再选集，迅雷使用官网预览。不会自动转存。',
                     ),
                     onTap: () => showDriveSharePushDialog(context, app),
                   ),

@@ -771,6 +771,7 @@ class PlaybackAssistantPrefs {
 enum ChromeActionId {
   episodes,
   lines,
+  quality,
   danmaku,
   subtitles,
   audio,
@@ -786,6 +787,7 @@ enum ChromeActionId {
 const List<ChromeActionId> kDefaultChromeOrder = [
   ChromeActionId.episodes,
   ChromeActionId.lines,
+  ChromeActionId.quality,
   ChromeActionId.danmaku,
   ChromeActionId.subtitles,
   ChromeActionId.audio,
@@ -878,6 +880,14 @@ class PlayerChromePrefs {
           final id = ChromeActionId.values.where((e) => e.name == item);
           if (id.isNotEmpty && !order.contains(id.first)) order.add(id.first);
         }
+      }
+      // 旧版没有清晰度按钮，沿用用户原来的排序并接在线路之后。
+      if (order.contains(ChromeActionId.lines) &&
+          !order.contains(ChromeActionId.quality)) {
+        order.insert(
+          order.indexOf(ChromeActionId.lines) + 1,
+          ChromeActionId.quality,
+        );
       }
       final hidden = <ChromeActionId>{};
       final rawHidden = map['hidden'];

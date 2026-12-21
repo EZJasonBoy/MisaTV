@@ -15,7 +15,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'drive_descriptor.dart';
+import '../../models/vod.dart' show SourceException;
 import 'drive_guest.dart';
+import 'share_listing.dart';
 import 'uc_native.dart' show UcShareRef, extractUcShare;
 
 const _api = 'https://pc-api.uc.cn/1/clouddrive';
@@ -25,8 +27,6 @@ const _referer = 'https://drive.uc.cn';
 const _accept = 'application/json, text/plain, */*';
 
 const _pageSize = 100;
-const _maxPages = 10;
-const _maxTotalPages = 60;
 
 /// 播放直链必须用的请求头：UC 客户端 UA + Referer，**不带 Cookie**。
 const _playHeaders = <String, String>{
@@ -60,6 +60,7 @@ final _chain = GuestChain();
 /// [transport] 仅供单测注入；[validate] 关掉后跳过 Range 探针（单测用）。
 Future<NativeDriveLink> resolveUcGuest(
   String text, {
+  GuestShareFile? selectedFile,
   String flag = '',
   String episodeName = '',
   GuestTransport? transport,
@@ -70,6 +71,7 @@ Future<NativeDriveLink> resolveUcGuest(
     try {
       return await _resolveInner(
         text,
+        selectedFile: selectedFile,
         flag: flag,
         episodeName: episodeName,
         send: send,
@@ -83,6 +85,7 @@ Future<NativeDriveLink> resolveUcGuest(
 
 Future<NativeDriveLink> _resolveInner(
   String text, {
+  required GuestShareFile? selectedFile,
   required String flag,
   required String episodeName,
   required GuestTransport send,
@@ -101,16 +104,16 @@ Future<NativeDriveLink> _resolveInner(
   // 2) 定位目标文件：复合串自带 share_fid_token 时先直接试，失败再列目录。
   final compound = _compoundRe.firstMatch(trimmed);
   final compoundToken = compound == null ? '' : compound.group(4)!.trim();
-  var fid = ref.fileId.trim();
-  var fileToken = compoundToken;
-  var fileName = ref.name.trim();
-  var size = 0;
+  var fid = selectedFile?.fid ?? ref.fileId.trim();
+  var fileToken = selectedFile?.token ?? compoundToken;
+  var fileName = selectedFile?.name ?? ref.name.trim();
+  var size = selectedFile?.size ?? 0;
 
   var url = '';
   if (fid.isNotEmpty && fileToken.isNotEmpty) {
     url = await _download(send, ref.pwdId, stoken, fid, fileToken);
   }
-  if (url.isEmpty) {
+  if (url.isEmpty && selectedFile == null) {
     final located = await _locateFile(
       send,
       ref: ref,
@@ -168,6 +171,38 @@ Future<String> _shareToken(GuestTransport send, UcShareRef ref) async {
   return guestStr(guestDig(res.json, <Object>['data', 'stoken']));
 }
 
+Future<DriveShareListing> listUcShare(
+  String text, {
+  GuestTransport? transport,
+  bool Function()? canceled,
+}) async {
+  final ref = extractUcShare(text);
+  if (ref == null || ref.pwdId.isEmpty) throw SourceException('未识别 UC 分享');
+  final send = transport ?? defaultGuestTransport;
+  final token = await _shareToken(send, ref);
+  if (token.isEmpty) throw SourceException('无法打开 UC 分享，请检查链接和提取码');
+  return _readTree(send, ref, token, canceled: canceled);
+}
+
+Future<DriveShareListing> _readTree(
+  GuestTransport send,
+  UcShareRef ref,
+  String stoken, {
+  bool videosOnly = true,
+  bool Function()? canceled,
+}) => readCloudDirectory(
+  send,
+  api: _api,
+  client: 'UCBrowser',
+  headers: _apiHeaders(),
+  label: 'UC 网盘',
+  pageSize: _pageSize,
+  pwdId: ref.pwdId,
+  stoken: stoken,
+  videosOnly: videosOnly,
+  canceled: canceled,
+);
+
 /// 列分享目录树并定位目标文件。
 Future<GuestShareFile?> _locateFile(
   GuestTransport send, {
@@ -175,69 +210,14 @@ Future<GuestShareFile?> _locateFile(
   required String stoken,
   required String preferName,
 }) async {
-  final queue = <(String fid, String token)>[('0', '')];
-  final visited = <String>{};
-  final all = <GuestShareFile>[];
-  var pages = 0;
-  outer:
-  while (queue.isNotEmpty) {
-    final (dir, dirToken) = queue.removeAt(0);
-    if (!visited.add(dir)) continue;
-    for (var page = 1; page <= _maxPages; page++) {
-      if (pages >= _maxTotalPages) break outer;
-      pages++;
-      final res = await send(
-        GuestRequest(
-          uri: Uri.parse('$_api/share/sharepage/detail').replace(
-            queryParameters: <String, String>{
-              'pr': 'UCBrowser',
-              'fr': 'pc',
-              'pwd_id': ref.pwdId,
-              'stoken': stoken,
-              'pdir_fid': dir,
-              'force': '0',
-              '_fetch_total': '1',
-              '_sort': 'file_type:asc,file_name:asc',
-              'share_fid_token': dirToken,
-              '_page': '$page',
-              '_size': '$_pageSize',
-            },
-          ),
-          headers: _apiHeaders(),
-        ),
-      );
-      if (!res.ok) return null;
-      final list = guestDig(res.json, <Object>['data', 'list']);
-      if (list is! List || list.isEmpty) break;
-      for (final raw in list) {
-        if (raw is! Map) continue;
-        final fid = guestStr(raw['fid']);
-        if (fid.isEmpty) continue;
-        final isDir = raw['dir'] == true || guestInt(raw['file_type']) == 0;
-        if (isDir) {
-          queue.add((fid, guestStr(raw['share_fid_token'])));
-          continue;
-        }
-        all.add(
-          GuestShareFile(
-            fid: fid,
-            token: guestStr(raw['share_fid_token']),
-            name: guestStr(raw['file_name']),
-            size: guestInt(raw['size']) ?? 0,
-          ),
-        );
-      }
-      if (list.length < _pageSize) break;
-    }
-  }
+  final tree = await _readTree(send, ref, stoken, videosOnly: false);
   return pickGuestShareFile(
-    all,
+    tree.entries.map((e) => e.file).toList(),
     preferFid: ref.fileId.trim(),
     preferName: preferName,
   );
 }
 
-/// 直链：微信端入口优先，字段名与 query 逐个回退。
 Future<String> _download(
   GuestTransport send,
   String pwdId,

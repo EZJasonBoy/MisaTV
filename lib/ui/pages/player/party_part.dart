@@ -89,6 +89,7 @@ extension _PlayerPartyExt on _PlayerPageState {
         final target = Duration(
           milliseconds: (party.syncPosition * 1000).round(),
         );
+        _performanceLog?.seek();
         unawaited(controller.seekTo(target));
         // 刚强制对齐过：短时间内忽略对方的普通状态，避免被旧位置广播拽回。
         _partySeekHoldUntil = DateTime.now().millisecondsSinceEpoch + 2500;
@@ -110,6 +111,7 @@ extension _PlayerPartyExt on _PlayerPageState {
       if (controller == null) return;
       final target = action.positionDuration;
       if ((controller.value.position - target).inMilliseconds.abs() > 400) {
+        _performanceLog?.seek();
         unawaited(controller.seekTo(target));
       }
       // 暂停 / 继续播放双向同步：观众的显式操作房主都跟随。
@@ -160,6 +162,7 @@ extension _PlayerPartyExt on _PlayerPageState {
     // 避免每一帧都 seek 造成抖动。
     final threshold = remote.doSeek ? 400 : 1500;
     if (drift > threshold) {
+      _performanceLog?.seek();
       unawaited(controller.seekTo(target));
     }
     if (!remote.paused && !controller.value.isPlaying) {

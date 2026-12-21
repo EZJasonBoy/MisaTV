@@ -27,6 +27,25 @@ void main() {
     memberKey: memberKey,
   );
 
+  test('片源帧率与屏幕刷新率独立记录，缺失值不推断为掉帧', () {
+    final r = PlayDiagnosisRecorder(clock: clock);
+    final req = startRequest(r);
+    final tok = r.beginAttempt(req)!;
+    r.endAttempt(req, tok, AttemptOutcome.success);
+    r.freezeStartup(req);
+    r.setPlaybackRates(req, sourceFps: double.nan, displayRefreshHz: 0);
+    expect(r.report(req)!.toJson(), isNot(contains('sourceFps')));
+    expect(r.report(req)!.toJson(), isNot(contains('displayRefreshHz')));
+    r.setPlaybackRates(req, sourceFps: 23.976, displayRefreshHz: 59.94);
+    final json = r.report(req)!.toJson();
+    expect(json['sourceFps'], 23.976);
+    expect(json['displayRefreshHz'], 59.94);
+    expect(json, isNot(contains('droppedFrames')));
+    r.closePlayback(req);
+    r.setPlaybackRates(req, sourceFps: 30, displayRefreshHz: 120);
+    expect(r.report(req)!.sourceFps, 23.976);
+  });
+
   test('成功路径：分段耗时、首帧无法测量、吞吐与码率分列、脱敏预览', () {
     final r = PlayDiagnosisRecorder(clock: clock);
     const secretMarker = 'SECRET_TOKEN_9f3a?url=http://evil.example/x';

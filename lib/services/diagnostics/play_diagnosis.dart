@@ -13,6 +13,8 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import 'play_performance.dart';
+
 /// 单调时钟：返回单调递增的微秒数，不读系统时间。
 typedef MonotonicClock = int Function();
 
@@ -65,6 +67,7 @@ enum DiagnoseFailure {
   linkFailed,
   parseFailed,
   relayFailed,
+  upstreamForbidden,
   initTimeout,
   initFailed,
   formatError,
@@ -208,6 +211,9 @@ class PlayDiagnosisReport {
     this.playbackObserved = false,
     this.playbackInterruption = DiagnoseFailure.none,
     this.playing = false,
+    this.sourceFps,
+    this.displayRefreshHz,
+    this.performance,
   });
 
   final String requestId;
@@ -244,6 +250,11 @@ class PlayDiagnosisReport {
   final DiagnoseFailure playbackInterruption;
   final bool playing;
 
+  /// 片源标称帧率和屏幕刷新率，均不代表实际呈现帧率。
+  final double? sourceFps;
+  final double? displayRefreshHz;
+  final PlayPerformanceSample? performance;
+
   Map<String, dynamic> toJson() => {
     'schema': 'play-diagnosis/v1',
     'requestId': requestId,
@@ -266,6 +277,9 @@ class PlayDiagnosisReport {
     },
     'attempts': attempts.map((e) => e.toJson()).toList(),
     'firstFrame': firstFrameAvailability.name,
+    if (sourceFps != null) 'sourceFps': sourceFps,
+    if (displayRefreshHz != null) 'displayRefreshHz': displayRefreshHz,
+    if (performance != null) 'performanceWindow': performance!.toJson(),
     'bufferingCount': bufferingCount,
     'bufferingTotalMs': bufferingTotalMs,
     'playbackObserved': playbackObserved,
@@ -621,6 +635,9 @@ class _RequestRecord {
   FirstFrameAvailability firstFrameAvailability =
       FirstFrameAvailability.unknown;
   int? mediaBitrateBps;
+  double? sourceFps;
+  double? displayRefreshHz;
+  PlayPerformanceSample? performance;
 }
 
 class PlayDiagnosisRecorder {
@@ -670,10 +687,16 @@ class PlayDiagnosisRecorder {
 
   /// 账号登录失效 / 取链超时等分类仅由调用方给定的固定枚举决定。
   static DiagnoseFailure classifyFailure({
+    int? upstreamStatus,
     String? kind,
     String? message,
     bool timedOut = false,
   }) {
+    if (upstreamStatus == 403) return DiagnoseFailure.upstreamForbidden;
+    if (upstreamStatus == 401) return DiagnoseFailure.authExpired;
+    if (upstreamStatus != null && upstreamStatus >= 400) {
+      return DiagnoseFailure.linkFailed;
+    }
     final text = (message ?? '').toLowerCase();
     if (text.contains('登录') ||
         text.contains('cookie') ||
@@ -905,6 +928,28 @@ class PlayDiagnosisRecorder {
     request.mediaBitrateBps = bps;
     final attempt = request.latestAttempt;
     if (attempt != null) attempt.mediaBitrateBps = bps;
+  }
+
+  void recordPerformance(int requestId, PlayPerformanceSample sample) {
+    final request = _requests[requestId];
+    if (request == null || request.ephemeral || !request.playing) return;
+    // 导出时保留最近一次异常窗口，避免打开诊断前已恢复而丢失线索。
+    if (sample.notable || request.performance?.notable != true) {
+      request.performance = sample;
+    }
+  }
+
+  void setPlaybackRates(
+    int requestId, {
+    required double? sourceFps,
+    required double displayRefreshHz,
+  }) {
+    final request = _requests[requestId];
+    if (request == null || request.ephemeral || !request.playing) return;
+    double? valid(double? rate) =>
+        rate != null && rate.isFinite && rate > 0 ? rate : null;
+    request.sourceFps = valid(sourceFps);
+    request.displayRefreshHz = valid(displayRefreshHz);
   }
 
   /// 真实首帧事件；没有该事件时不要调用。
@@ -1446,6 +1491,9 @@ class PlayDiagnosisRecorder {
       stages: stageMap,
       attempts: attemptReports,
       firstFrameAvailability: request.firstFrameAvailability,
+      sourceFps: request.sourceFps,
+      displayRefreshHz: request.displayRefreshHz,
+      performance: request.performance,
       bufferingCount: bufferingCount,
       bufferingTotalMs: bufferingMs,
       recorded:
@@ -1529,6 +1577,7 @@ class PlayDiagnosisRecorder {
         return const [AdviceCode.reloginAccount, AdviceCode.switchLine];
       case DiagnoseFailure.linkTimeout:
         return const [AdviceCode.retry, AdviceCode.switchLine];
+      case DiagnoseFailure.upstreamForbidden:
       case DiagnoseFailure.linkFailed:
         return const [AdviceCode.switchLine, AdviceCode.switchSource];
       case DiagnoseFailure.parseFailed:
@@ -1828,6 +1877,7 @@ class PlayDiagnosisText {
     DiagnoseFailure.linkFailed => '取链失败',
     DiagnoseFailure.parseFailed => '解析失败',
     DiagnoseFailure.relayFailed => '中继失败',
+    DiagnoseFailure.upstreamForbidden => '上游服务器拒绝访问（HTTP 403）',
     DiagnoseFailure.initTimeout => '初始化超时',
     DiagnoseFailure.initFailed => '初始化失败',
     DiagnoseFailure.formatError => '格式错误或不受支持',

@@ -10,6 +10,7 @@ import '../core/platform/portable_app_data.dart';
 import '../models/dav.dart';
 import '../models/drive_account.dart';
 import '../models/media_server.dart';
+import '../models/nav_bar_position.dart';
 import '../models/live.dart';
 import '../models/site_config.dart';
 import '../models/sync_settings.dart';
@@ -34,6 +35,7 @@ class LocalStore {
   static const kThemeMode = 'kniephos.themeMode';
   static const kAccentIndex = 'kniephos.accentIndex';
   static const kNavBarSize = 'kniephos.navBarSize';
+  static const kNavBarPosition = 'kniephos.navBarPosition';
   static const kNavBarAutoHide = 'kniephos.navBarAutoHide';
   static const kHomeColumns = 'kniephos.homeColumns';
   static const kHomeBrowseMode = 'kniephos.homeBrowseMode';
@@ -705,11 +707,16 @@ class LocalStore {
   int get accentIndex => _prefs.getInt(kAccentIndex) ?? 0;
   Future<bool> setAccentIndex(int index) => _putInt(kAccentIndex, index);
 
-  /// 底部导航栏尺寸：0 紧凑 / 1 标准 / 2 较大 / 3 超大。
+  NavBarPosition get navBarPosition =>
+      NavBarPosition.parse(_prefs.get(kNavBarPosition));
+  Future<bool> setNavBarPosition(NavBarPosition value) =>
+      _putString(kNavBarPosition, value.name);
+
+  /// 导航栏尺寸：0 紧凑 / 1 标准 / 2 较大 / 3 超大。
   int get navBarSize => _prefs.getInt(kNavBarSize) ?? 1;
   Future<bool> setNavBarSize(int value) => _putInt(kNavBarSize, value);
 
-  /// 底部导航栏是否自动隐藏（只在鼠标靠近窗口底部时滑出）。
+  /// 自动隐藏时从所选边缘滑出。
   bool get navBarAutoHide => _prefs.getBool(kNavBarAutoHide) ?? false;
   Future<bool> setNavBarAutoHide(bool value) =>
       _putBool(kNavBarAutoHide, value);

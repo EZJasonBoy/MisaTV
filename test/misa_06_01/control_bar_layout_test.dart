@@ -318,7 +318,9 @@ void main() {
         expect(tester.takeException(), isNull);
         final episodes = find.byKey(const ValueKey('chrome-action-episodes'));
         final speed = find.byKey(const ValueKey('chrome-action-speed'));
+        final quality = find.byKey(const ValueKey('player-quality-button'));
         expect(episodes, findsOneWidget);
+        expect(quality, findsOneWidget);
         expect(speed, findsOneWidget);
         // 「更多」的 key 取决于底栏实际可用宽度（视口减去内边距），
         // 900/1000 两侧都要求按钮存在；≥1000 视口必须已经切到宽版 key。
@@ -352,6 +354,7 @@ void main() {
         expect(a.height, greaterThanOrEqualTo(32));
         // 同一层所有主操作互不重叠，且都在可视区内。
         final rects = <Rect>[
+          tester.getRect(quality),
           for (final key in [
             'chrome-action-episodes',
             'chrome-action-speed',

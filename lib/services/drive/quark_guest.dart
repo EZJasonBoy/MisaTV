@@ -15,7 +15,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import '../../models/vod.dart' show SourceException;
-import '../torrent/magnet.dart' show isVideoFile;
+import 'share_listing.dart';
 import 'drive_descriptor.dart';
 import 'drive_guest.dart';
 import 'quark_native.dart' show QuarkShareRef, extractQuarkShare;
@@ -28,10 +28,6 @@ const _referer = 'https://pan.quark.cn/';
 const _accept = 'application/json, text/plain, */*';
 
 const _pageSize = 50;
-const _maxPages = 10;
-
-/// 整个分享最多列多少页（含所有子目录），超出就用手上已列到的文件匹配。
-const _maxTotalPages = 60;
 
 /// 转码预览的三组入口（h5 入口对游客最宽松）。
 const _videoAttempts = <(String base, String fr, String site)>[
@@ -171,18 +167,8 @@ Future<String> _shareToken(GuestTransport send, QuarkShareRef ref) async {
   return guestStr(guestDig(res.json, <Object>['data', 'stoken']));
 }
 
-/// 分享令牌只保存在当前页面的内存中，不能用作剧集地址或历史记录。
-typedef QuarkShareEntry = ({GuestShareFile file, String folder});
-
-class QuarkShareListing {
-  const QuarkShareListing(this.title, this.entries, {this.truncated = false});
-  final String title;
-  final List<QuarkShareEntry> entries;
-  final bool truncated;
-}
-
 /// 公开分享只申请分享令牌、列目录。不取播放地址，也不使用登录 Cookie。
-Future<QuarkShareListing> listQuarkShare(
+Future<DriveShareListing> listQuarkShare(
   String text, {
   GuestTransport? transport,
   bool Function()? canceled,
@@ -193,19 +179,13 @@ Future<QuarkShareListing> listQuarkShare(
   try {
     final token = await _shareToken(send, ref);
     if (token.isEmpty) throw SourceException('无法打开夸克分享，请检查链接和提取码');
-    final listing = await _readTree(
+    return await _readTree(
       send,
       ref: ref,
       stoken: token,
       videosOnly: true,
       canceled: canceled,
     );
-    if (listing.entries.isEmpty) {
-      throw SourceException(
-        listing.truncated ? '已读取的目录中没有视频，请尝试分享更小的文件夹' : '分享中没有可播放的视频',
-      );
-    }
-    return listing;
   } on SourceException {
     rethrow;
   } catch (_) {
@@ -232,110 +212,25 @@ Future<GuestShareFile?> _locateFile(
   );
 }
 
-Future<QuarkShareListing> _readTree(
+Future<DriveShareListing> _readTree(
   GuestTransport send, {
   required QuarkShareRef ref,
   required String stoken,
   required bool videosOnly,
   bool Function()? canceled,
-}) async {
-  final queue = <(String, String, String)>[
-    (ref.dirFid.isEmpty ? '0' : ref.dirFid, '', ''),
-  ];
-  final visited = <String>{};
-  final files = <String, QuarkShareEntry>{};
-  var title = '';
-  var truncated = false;
-  var pages = 0;
-  outer:
-  while (queue.isNotEmpty) {
-    final (dir, dirToken, folder) = queue.removeAt(0);
-    if (!visited.add(dir)) continue;
-    for (var page = 1; page <= _maxPages; page++) {
-      if (canceled?.call() == true) throw SourceException('已取消读取分享');
-      if (pages >= _maxTotalPages) {
-        truncated = true;
-        break outer;
-      }
-      pages++;
-      final res = await send(
-        GuestRequest(
-          uri: Uri.parse('$_api/share/sharepage/detail').replace(
-            queryParameters: <String, String>{
-              'pr': 'ucpro',
-              'fr': 'pc',
-              'pwd_id': ref.pwdId,
-              'stoken': stoken,
-              'pdir_fid': dir,
-              'force': '0',
-              '_fetch_banner': '0',
-              '_fetch_share': videosOnly && pages == 1 ? '1' : '0',
-              '_fetch_total': '1',
-              '_sort': 'file_type:asc,file_name:asc',
-              'share_fid_token': dirToken,
-              '_page': '$page',
-              '_size': '$_pageSize',
-            },
-          ),
-          headers: _apiHeaders(),
-        ),
-      );
-      if (!res.ok) throw SourceException('无法读取夸克分享目录，请检查分享是否有效');
-      final data = res.json;
-      if (pages == 1) {
-        title = guestStr(guestDig(data, ['data', 'share', 'title']));
-      }
-      final list = guestDig(data, ['data', 'list']);
-      if (list is! List) throw SourceException('夸克分享目录格式异常');
-      if (list.isEmpty) break;
-      for (final raw in list) {
-        if (raw is! Map) continue;
-        final fid = guestStr(raw['fid']);
-        if (fid.isEmpty) continue;
-        final name = guestStr(raw['file_name']);
-        final token = guestStr(raw['share_fid_token']);
-        if (raw['dir'] == true || guestInt(raw['file_type']) == 0) {
-          queue.add((fid, token, folder.isEmpty ? name : '$folder / $name'));
-          continue;
-        }
-        if (videosOnly &&
-            !isVideoFile(name) &&
-            raw['obj_category'] != 'video' &&
-            !guestStr(raw['format_type']).startsWith('video/')) {
-          continue;
-        }
-        files[fid] = (
-          file: GuestShareFile(
-            fid: fid,
-            token: token,
-            name: name,
-            size: guestInt(raw['size']) ?? 0,
-          ),
-          folder: folder,
-        );
-      }
-      final total = guestInt(guestDig(data, ['metadata', '_total']));
-      if (list.length < _pageSize ||
-          (total != null && page * _pageSize >= total)) {
-        break;
-      }
-      if (page == _maxPages) truncated = true;
-    }
-  }
-  final entries = files.values.toList();
-  if (videosOnly) {
-    entries.sort((a, b) {
-      final dir = compareDriveNames(a.folder, b.folder);
-      return dir != 0 ? dir : compareDriveNames(a.file.name, b.file.name);
-    });
-  }
-  if (title.isEmpty && entries.isNotEmpty) title = entries.first.folder;
-  return QuarkShareListing(
-    title.isEmpty ? '夸克网盘分享' : title,
-    entries,
-    truncated: truncated,
-  );
-}
+}) => readCloudDirectory(
+  send,
+  api: _api,
+  client: 'ucpro',
+  headers: _apiHeaders(),
+  label: '夸克网盘',
+  pageSize: _pageSize,
+  pwdId: ref.pwdId,
+  stoken: stoken,
+  root: ref.dirFid.isEmpty ? '0' : ref.dirFid,
+  videosOnly: videosOnly,
+  canceled: canceled,
+);
 
 /// 主通道：带签名的原文件直链（游客可用）。
 Future<String> _richPreviewUrl(

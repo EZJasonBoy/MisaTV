@@ -167,6 +167,15 @@ class _PlayDiagnosisBodyState extends State<PlayDiagnosisBody> {
                   '当前内核：${report.kernel.name}'
                   ' · ${report.kind.name} · ${report.startKind.name}',
                 ),
+                if (report.sourceFps != null || report.displayRefreshHz != null)
+                  Text(
+                    [
+                      if (report.sourceFps != null)
+                        '片源 ${report.sourceFps!.toStringAsFixed(2)} fps',
+                      if (report.displayRefreshHz != null)
+                        '屏幕 ${report.displayRefreshHz!.toStringAsFixed(2)} Hz',
+                    ].join(' · '),
+                  ),
                 if (report.suggestions.isNotEmpty)
                   Text(
                     '可做：${report.suggestions.map(PlayDiagnosisText.advice).join('；')}',

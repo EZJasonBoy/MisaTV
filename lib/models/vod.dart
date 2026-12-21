@@ -311,6 +311,8 @@ bool isLikelyVideoPage(String raw) {
 
 class PlayResult {
   const PlayResult({
+    this.alternatives = const [],
+    this.qualityLabel = '',
     required this.url,
     this.parse = 0,
     this.playUrl = '',
@@ -329,6 +331,10 @@ class PlayResult {
   final String message;
   final String externalLink;
 
+  /// 同次取链的其他清晰度，只在本次播放时使用，不把临时地址存入历史。
+  final List<PlayResult> alternatives;
+  final String qualityLabel;
+
   /// 直链来自网盘「免登录（游客态）」取链。
   ///
   /// 游客直链**不能带账号 Cookie**（夸克连 Referer 都不能带），所以中继必须
@@ -337,7 +343,10 @@ class PlayResult {
 
   bool get playable => externalLink.isEmpty && isPlayableMediaUrl(url);
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson({bool includeAlternatives = false}) => {
+    if (qualityLabel.isNotEmpty) 'qualityLabel': qualityLabel,
+    if (includeAlternatives && alternatives.isNotEmpty)
+      'alternatives': [for (final item in alternatives) item.toJson()],
     'url': url,
     'parse': parse,
     'playUrl': playUrl,
@@ -349,6 +358,14 @@ class PlayResult {
   };
 
   factory PlayResult.fromJson(Map<String, dynamic> json) => PlayResult(
+    qualityLabel: (json['qualityLabel'] ?? '').toString(),
+    alternatives: [
+      if (json['alternatives'] is List)
+        for (final item in (json['alternatives'] as List).whereType<Map>())
+          PlayResult.fromJson(
+            Map<String, dynamic>.from(item)..remove('alternatives'),
+          ),
+    ],
     url: (json['url'] ?? '').toString(),
     parse: (json['parse'] as num?)?.toInt() ?? 0,
     playUrl: (json['playUrl'] ?? '').toString(),

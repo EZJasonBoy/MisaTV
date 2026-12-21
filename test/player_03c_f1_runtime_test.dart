@@ -640,7 +640,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1200));
     await _pump(tester, 4);
 
-    await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+    await _tap(tester, find.byTooltip('更多'));
     await _tap(tester, find.text('视频书签'));
     await _tap(tester, find.byKey(const Key('bookmark-add-current')));
     expect(find.byKey(const Key('bookmark-name-field')), findsOneWidget);

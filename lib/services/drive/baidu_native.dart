@@ -20,7 +20,9 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 
 import '../../core/logging/app_log.dart';
+import '../../models/vod.dart' show SourceException;
 import 'drive_descriptor.dart';
+import 'share_listing.dart';
 import 'quark_session_io.dart' show mergeSetCookies, sanitizeCookie;
 
 const _ref = 'https://pan.baidu.com/';
@@ -742,49 +744,128 @@ const _probeSensitiveHeaders = {
   'proxy-authenticate',
 };
 
-/// 分享链接：init 取 t → verify 取 BDCLND → 分享页 HTML → 按集名定位 → 签名取链。
-Future<NativeDriveLink> _resolveShareLink(
-  String short,
-  String pwd,
-  String cookie,
-  String episodeName,
-) async {
-  final session = _BaiduSession(sanitizeCookie(cookie));
-  final surl = verifySurl(short);
-
-  // 1) 分享页取 t（自造值恒定 errno 105）。
-  final init = await _sessionRequest(
-    session,
-    'https://pan.baidu.com/share/init?surl=$surl',
-  );
-  final t =
-      _shareTRe.firstMatch(init.text)?.group(1) ??
-      _shareTAltRe.firstMatch(init.text)?.group(1);
-  if (t == null) {
-    return NativeDriveLink.failed('分享页打不开（取不到 t，分享可能已失效）');
-  }
-
-  // 2) 提交提取码 → BDCLND（= sekey，后续取链必带）。
-  final verify = await _sessionRequest(
-    session,
-    'https://pan.baidu.com/share/verify?surl=$surl&t=$t'
-    '&channel=chunlei&web=1&app_id=250528&bdstoken=null&logid=&clienttype=0',
-    method: 'POST',
-    body: 'pwd=${Uri.encodeComponent(pwd)}&vcode=&vcode_str=',
-    referer: 'https://pan.baidu.com/share/init?surl=$surl',
-  );
-  final verifyErrno = _intOrNull(verify.json['errno']);
-  if (verifyErrno != 0) {
-    if (verifyErrno == null) {
-      return NativeDriveLink.failed('提取码验证响应异常');
-    }
-    return NativeDriveLink.failed(
-      '${baiduErrnoText(verifyErrno)}（errno=$verifyErrno）',
+/// 子目录按完整路径继续列举。文件用分享者的 fs_id 精确定位，同名文件不能合并。
+SharePage parseBaiduSharePage(Map<String, dynamic> data, int page) {
+  final errno = _intOrNull(data['errno']);
+  final list = data['list'];
+  if (errno != 0 || list is! List) {
+    throw SourceException(
+      errno == null || errno == 0
+          ? '百度分享目录不可用，请在官方页面确认访问权限'
+          : baiduErrnoText(errno),
     );
   }
-  final sekey = _encodedSekey(_cookieValueOf(session.cookie, 'BDCLND'));
-  if (sekey.isEmpty) {
-    return NativeDriveLink.failed('提取码已通过但未拿到分享会话（BDCLND 缺失）');
+  final nodes = <ShareNode>[];
+  for (final f in list.whereType<Map>()) {
+    final dir = f['isdir'].toString() == '1';
+    nodes.add(
+      ShareNode(
+        _str(f[dir ? 'path' : 'fs_id']),
+        _str(f['server_filename']),
+        isDirectory: dir,
+        size: _intOrNull(f['size']) ?? 0,
+        video: f['category'].toString() == '1',
+      ),
+    );
+  }
+  return SharePage(
+    nodes,
+    title: _str(data['title']),
+    next: list.length >= 100 ? '${page + 1}' : '',
+  );
+}
+
+/// 仅使用本次分享会话，不从用户账号读取 Cookie。
+Future<DriveShareListing> listBaiduShare(
+  String link, {
+  bool Function()? canceled,
+}) async {
+  final ref = extractBaiduShare(link);
+  if (ref == null) throw SourceException('未识别百度分享');
+  final session = _BaiduSession('');
+  final info = await _openBaiduShare(session, ref.short, ref.pwd);
+  return readShareTree(
+    label: '百度网盘',
+    root: '',
+    canceled: canceled,
+    fetch: (dir, _, cursor) async {
+      final page = int.tryParse(cursor) ?? 1;
+      final uri = Uri.https('pan.baidu.com', '/share/list', {
+        'shareid': info.shareid,
+        'uk': info.uk,
+        'web': '1',
+        'app_id': '250528',
+        'channel': 'chunlei',
+        'clienttype': '0',
+        'page': '$page',
+        'num': '100',
+        'order': 'name',
+        'desc': '0',
+        if (dir.isEmpty) 'root': '1' else 'dir': dir,
+      });
+      final result = await _sessionRequest(
+        session,
+        uri.toString(),
+        referer: 'https://pan.baidu.com/s/${ref.short}',
+      );
+      return parseBaiduSharePage(result.json, page);
+    },
+    resolve: (file, cookie) => _enqueueBaidu(
+      () => _directFile(
+        BaiduSharedFile(
+          shareId: info.shareid,
+          uk: info.uk,
+          sekey: info.sekey,
+          fsid: file.fid,
+          name: file.name,
+        ),
+        cookie,
+      ),
+    ),
+  );
+}
+
+Future<({String shareid, String uk, String sekey, String html})>
+_openBaiduShare(_BaiduSession session, String short, String pwd) async {
+  final surl = verifySurl(short);
+
+  if (pwd.isNotEmpty) {
+    // 1) 分享页取 t（自造值恒定 errno 105）。
+    final init = await _sessionRequest(
+      session,
+      'https://pan.baidu.com/share/init?surl=$surl',
+    );
+    final t =
+        _shareTRe.firstMatch(init.text)?.group(1) ??
+        _shareTAltRe.firstMatch(init.text)?.group(1) ??
+        RegExp(r"""locals\.set\(['"]servertime['"],\s*(\d{13})""")
+            .firstMatch(init.text)
+            ?.group(1);
+    if (t == null) {
+      throw SourceException('分享页打不开（取不到 t，分享可能已失效）');
+    }
+
+    // 2) 提交提取码 → BDCLND（= sekey，后续取链必带）。
+    final verify = await _sessionRequest(
+      session,
+      'https://pan.baidu.com/share/verify?surl=$surl&t=$t'
+      '&channel=chunlei&web=1&app_id=250528&bdstoken=null&logid=&clienttype=0',
+      method: 'POST',
+      body: 'pwd=${Uri.encodeComponent(pwd)}&vcode=&vcode_str=',
+      referer: 'https://pan.baidu.com/share/init?surl=$surl',
+    );
+    final verifyErrno = _intOrNull(verify.json['errno']);
+    if (verifyErrno != 0) {
+      if (verifyErrno == null) {
+        throw SourceException('提取码验证响应异常');
+      }
+      throw SourceException(
+        '${baiduErrnoText(verifyErrno)}（errno=$verifyErrno）',
+      );
+    }
+  }
+  if (pwd.isNotEmpty && _cookieValueOf(session.cookie, 'BDCLND').isEmpty) {
+    throw SourceException('提取码已通过但未拿到分享会话（BDCLND 缺失）');
   }
 
   // 3) 分享页 HTML（权威来源：shareid / share_uk / 根文件项）。
@@ -793,15 +874,36 @@ Future<NativeDriveLink> _resolveShareLink(
     'https://pan.baidu.com/s/$short',
     accept: 'text/html,application/xhtml+xml,*/*',
   );
+  final sekey = _encodedSekey(_cookieValueOf(session.cookie, 'BDCLND'));
   final shareid = _shareIdRe.firstMatch(page.text)?.group(1) ?? '';
   final shareUk =
       _shareUkRe.firstMatch(page.text)?.group(1) ??
       _shareUkAltRe.firstMatch(page.text)?.group(1) ??
       '';
   if (shareid.isEmpty || shareUk.isEmpty) {
-    return NativeDriveLink.failed('分享页未解析出 shareid/uk（分享可能已失效）');
+    throw SourceException('分享页信息不完整，请检查提取码或在百度网盘中验证');
   }
-  final rootItems = parseBaiduShareItems(page.text);
+  return (shareid: shareid, uk: shareUk, sekey: sekey, html: page.text);
+}
+
+/// 分享链接：init 取 t → verify 取 BDCLND → 分享页 HTML → 按集名定位 → 签名取链。
+Future<NativeDriveLink> _resolveShareLink(
+  String short,
+  String pwd,
+  String cookie,
+  String episodeName,
+) async {
+  final session = _BaiduSession(sanitizeCookie(cookie));
+  final ({String shareid, String uk, String sekey, String html}) info;
+  try {
+    info = await _openBaiduShare(session, short, pwd);
+  } on SourceException catch (e) {
+    return NativeDriveLink.failed(e.message);
+  }
+  final shareid = info.shareid;
+  final shareUk = info.uk;
+  final sekey = info.sekey;
+  final rootItems = parseBaiduShareItems(info.html);
   if (rootItems.isEmpty) {
     return NativeDriveLink.failed('分享内没有可播文件');
   }
@@ -895,7 +997,7 @@ Future<_HttpResult> _sessionRequest(
 }) async {
   final headers = <String, String>{
     'User-Agent': _ua,
-    'Cookie': session.cookie,
+    if (session.cookie.isNotEmpty) 'Cookie': session.cookie,
     'Referer': referer,
     'Accept': accept,
   };

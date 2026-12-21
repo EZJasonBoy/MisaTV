@@ -109,7 +109,8 @@ class _Platform extends VideoPlayerPlatform {
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async {
     final id = _events.length;
-    _events.add(StreamController<VideoEvent>());
+    // 假播放器在测试时钟内完成取消订阅，切集无需等到释放超时。
+    _events.add(StreamController<VideoEvent>(onCancel: () async {}));
     openedUris.add(options.dataSource.uri);
     positions[id] = Duration.zero;
     return id;
@@ -715,7 +716,7 @@ void main() {
       reason: '显式可信版本无记录为未看，不继承标准版已看',
     );
     // 跨版本书签仍可见，跳转前必须确认（即使片长相同）。
-    await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+    await _tap(tester, find.byTooltip('更多'));
     await _tap(tester, find.text('视频书签'));
     expect(find.text('标准版书签'), findsWidgets, reason: '旧/他版本剪辑书签仍可见');
     await _tap(tester, find.byKey(const ValueKey('bookmark-jump-bm-standard')));
@@ -862,7 +863,6 @@ void main() {
       expect(find.byKey(const ValueKey('episodes-current')), findsOneWidget);
       expect(find.textContaining('当前：第1集'), findsOneWidget);
       await _tap(tester, find.text('第2集'));
-      await tester.pump(const Duration(seconds: 9));
       await _pump(tester, 15);
       expect(platform.openedUris.length, 2);
       expect(platform.openedUris.last, contains('A2'));
@@ -883,7 +883,6 @@ void main() {
       expect(drawer, findsOneWidget);
       expect(find.textContaining('当前线路：A'), findsOneWidget);
       await _tap(tester, find.text('B'));
-      await tester.pump(const Duration(seconds: 9));
       await _pump(tester, 12);
       expect(platform.openedUris.last, contains('B2'), reason: '换线并定位同一集');
       platform.finishOpen(platform.openedUris.length - 1);

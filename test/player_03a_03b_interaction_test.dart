@@ -290,9 +290,7 @@ void main() {
           'danmaku',
           'subtitles',
           'details',
-          'diagnosis',
           'speed',
-          'settings',
         ]) {
           if (kMisaTv && (id == 'episodes' || id == 'lines')) continue;
           expect(
@@ -301,11 +299,36 @@ void main() {
             reason: '桌面宽窗直接入口 $id',
           );
         }
-        // 打开设置 → 界面与快捷键：隐藏弹幕按钮并持久化。
-        await _tap(
-          tester,
-          find.byKey(const ValueKey('chrome-action-settings')),
+        final quality = find.byKey(const ValueKey('player-quality-button'));
+        expect(quality, findsOneWidget);
+        expect(
+          tester.getCenter(quality).dx,
+          greaterThan(
+            tester
+                .getCenter(find.byKey(const ValueKey('chrome-action-lines')))
+                .dx,
+          ),
         );
+        expect(
+          tester.getCenter(quality).dx,
+          lessThan(
+            tester
+                .getCenter(find.byKey(const ValueKey('chrome-action-speed')))
+                .dx,
+          ),
+        );
+        expect(
+          find.byKey(const ValueKey('chrome-action-diagnosis')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('chrome-action-settings')),
+          findsNothing,
+        );
+        // 打开更多 → 界面与快捷键：隐藏弹幕按钮并持久化。
+        await _tap(tester, find.byTooltip('更多'));
+        expect(find.text('诊断'), findsOneWidget);
+        expect(find.text('播放设置'), findsOneWidget);
         await _tap(tester, find.text('界面与快捷键'));
         expect(find.text('界面与快捷键'), findsWidgets);
         expect(
@@ -341,6 +364,7 @@ void main() {
         addTearDown(tester.view.reset);
         await _pump(tester, 10);
         expect(find.byKey(const Key('narrow-more-button')), findsOneWidget);
+        expect(quality, findsOneWidget);
         expect(
           find.byKey(const ValueKey('chrome-action-episodes')),
           findsOneWidget,
@@ -422,7 +446,7 @@ void main() {
       platform.emitPlaying(0, true);
       await _pump(tester, 4);
 
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      await _tap(tester, find.byTooltip('更多'));
 
       await _tap(tester, find.text('界面与快捷键'));
       // 改「播放/暂停」为 M（与静音冲突）→ 警告且不保存。
@@ -542,11 +566,9 @@ void main() {
         isTrue,
       );
 
-      // 打开书签面板（经播放设置入口）。
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('chrome-action-settings')),
-      );
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      // 从更多打开书签面板。
+      await tester.ensureVisible(find.byTooltip('更多'));
+      await _tap(tester, find.byTooltip('更多'));
       await _tap(tester, find.text('视频书签'));
       await _tap(tester, find.byKey(const Key('bookmark-add-current')));
       await tester.enterText(
@@ -581,10 +603,8 @@ void main() {
         platform.seekCalls.any((e) => e.position.inMilliseconds == 120000),
         isTrue,
       );
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('chrome-action-settings')),
-      );
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      await tester.ensureVisible(find.byTooltip('更多'));
+      await _tap(tester, find.byTooltip('更多'));
       await _tap(tester, find.text('视频书签'));
       await _tap(tester, find.byKey(ValueKey('bookmark-delete-$bmId')));
       expect(store.loadAll(), isEmpty);
@@ -608,10 +628,8 @@ void main() {
       );
       expect(await app.switchViewerMember(const ViewerId('viewer-b')), isTrue);
       expect(VideoBookmarkStore(app.store).loadAll(), isEmpty);
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('chrome-action-settings')),
-      );
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      await tester.ensureVisible(find.byTooltip('更多'));
+      await _tap(tester, find.byTooltip('更多'));
       await _tap(tester, find.text('视频书签'));
       // 04 起播放器在打开时绑定成员：主窗切到 B 只改变新页面/新播放的归属，
       // 当前播放页仍属于 A，面板应继续显示 A 的书签；B 的作用域为空。
@@ -713,10 +731,8 @@ void main() {
       expect(platform.playCalls, greaterThan(0));
 
       // 关闭开关后暂停恢复原行为（不显示简介 panel）。
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('chrome-action-settings')),
-      );
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      await tester.ensureVisible(find.byTooltip('更多'));
+      await _tap(tester, find.byTooltip('更多'));
       await _tap(tester, find.text('暂停时显示简介'));
       expect(PlaybackAssistantPrefs.load(app.store).pauseIntro, isFalse);
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
@@ -1188,7 +1204,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 30));
       await mouse.removePointer();
-      final settingsBtn = find.byKey(const ValueKey('chrome-action-settings'));
+      final settingsBtn = find.byTooltip('更多');
       expect(settingsBtn, findsOneWidget);
       final settingsCenter = tester.getCenter(settingsBtn);
       await tester.pump(const Duration(seconds: 5));
@@ -1208,6 +1224,7 @@ void main() {
       await _pump(tester, 6);
       expect(settingsBtn.hitTestable(), findsOneWidget, reason: '点击画面唤出控制栏');
       await _tap(tester, settingsBtn);
+      await _tap(tester, find.byKey(const ValueKey('more-action-settings')));
       expect(find.text('外部播放器'), findsWidgets);
       await tester.tapAt(const Offset(10, 10));
       await tester.pump();
@@ -1254,7 +1271,7 @@ void main() {
       platform.emitPlaying(0, true);
       await _pump(tester, 4);
 
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      await _tap(tester, find.byTooltip('更多'));
       await _tap(tester, find.text('视频书签'));
       expect(find.text('旧版书签'), findsWidgets, reason: '重启后书签仍按集定位');
       final beforeSeeks = platform.seekCalls.length;
@@ -1293,7 +1310,7 @@ void main() {
       await _pump(tester, 10);
       platform.emitPlaying(id2, true);
       await _pump(tester, 4);
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      await _tap(tester, find.byTooltip('更多'));
       await _tap(tester, find.text('视频书签'));
       expect(find.text('旧版书签'), findsNothing);
       expect(find.text('当前集还没有书签。'), findsOneWidget);
@@ -1311,7 +1328,7 @@ void main() {
       await _pump(tester, 8);
       platform.emitPlaying(id3, true);
       await _pump(tester, 4);
-      await _tap(tester, find.byKey(const ValueKey('chrome-action-settings')));
+      await _tap(tester, find.byTooltip('更多'));
       await _tap(tester, find.text('视频书签'));
       expect(find.textContaining('临时 / 无痕会话不保存视频书签'), findsOneWidget);
       expect(find.byKey(const Key('bookmark-add-current')), findsNothing);

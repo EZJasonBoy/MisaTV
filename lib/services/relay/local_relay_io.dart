@@ -20,6 +20,7 @@ import '../drive/uc_native.dart';
 import '../spider_debug/spider_debug_service.dart';
 import '../torrent/bt_stream.dart';
 import 'm3u8_purify.dart';
+import 'play_response_watch.dart';
 import 'play_seek_probe.dart';
 import 'play_speed_meter.dart';
 import 'playback_start.dart';
@@ -716,6 +717,7 @@ class LocalRelay {
     bool guardPrivate = false,
   }) async {
     final res = request.response;
+    final reportStatus = PlayResponseWatch.onRequest(request.uri);
     final query = request.uri.queryParameters;
     var target = (query['url'] ?? query['u'] ?? '').trim();
     if (target.isEmpty) {
@@ -878,6 +880,7 @@ class LocalRelay {
       provider: provider,
     );
     final upstream = opened.response;
+    reportStatus?.call(upstream.statusCode);
     // ★ 把「播放器到底读了哪里」记进 PlaySeekProbe。
     //
     //   病态模式（实测 18:11:53 玩偶「嫁金钗」[6.0GB]E08.mkv，夸克直链）：

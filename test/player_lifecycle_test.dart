@@ -4,6 +4,7 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:video_player/video_player.dart' show VideoPlayer;
 import 'package:kniephos/app.dart';
 import 'package:kniephos/core/net/app_http.dart';
 import 'package:kniephos/models/site_config.dart';
@@ -63,6 +64,7 @@ class _LifecycleSource extends SourceService {
 class _LifecycleVideoPlatform extends VideoPlayerPlatform {
   final List<StreamController<VideoEvent>> _events = [];
   final List<String?> openedUris = [];
+  final seekPositions = <int, Duration>{};
   final List<String> callLog = [];
   final Set<int> playing = {};
   final Map<int, double> volumes = {};
@@ -154,13 +156,15 @@ class _LifecycleVideoPlatform extends VideoPlayerPlatform {
 
   @override
   Future<void> seekTo(int playerId, Duration position) async {
+    seekPositions[playerId] = position;
     callLog.add('seek:$playerId');
     final gate = seekGates[playerId];
     if (gate != null) await gate.future;
   }
 
+  Duration reportedPosition = Duration.zero;
   @override
-  Future<Duration> getPosition(int playerId) async => Duration.zero;
+  Future<Duration> getPosition(int playerId) async => reportedPosition;
 
   @override
   Widget buildViewWithOptions(VideoViewOptions options) => const SizedBox();
@@ -222,6 +226,167 @@ void _expectNoPageException(WidgetTester tester) {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('更多菜单复制当前清晰度的签名直链，切到本机中继不再允许复制', (tester) async {
+    const link = 'https://example.invalid/low.m3u8?sig=a%2Fb%3D&n=1&n=2';
+    final http = AppHttp();
+    final source = _LifecycleSource(
+      http,
+      (_) async => const PlayResult(url: 'http://127.0.0.1:9978/proxy?do=play'),
+    );
+    final app = await _app(source, http);
+    final platform = _LifecycleVideoPlatform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final copied = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.pumpWidget(
+      _wrap(
+        app,
+        _page(
+          initialPlay: const PlayResult(
+            url: 'https://example.invalid/high.mp4',
+            qualityLabel: '1080P',
+            alternatives: [
+              PlayResult(
+                url: link,
+                qualityLabel: '720P',
+                headers: {'Cookie': 'private'},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await _pump(tester);
+    platform.finishOpen(0);
+    await _pump(tester);
+    await tester.tap(find.byKey(const ValueKey('player-quality-button')));
+    await _pump(tester, 22);
+    await tester.tap(find.byKey(const ValueKey('quality-720P')));
+    await _pump(tester, 26);
+    platform.finishOpen(1);
+    await _pump(tester);
+
+    Future<void> copyFromMore() async {
+      await tester.tap(find.byTooltip('更多').first);
+      await _pump(tester, 22);
+      final copy = find.text('复制视频链接');
+      await tester.ensureVisible(copy);
+      await tester.pump();
+      await tester.tap(copy);
+      await _pump(tester, 22);
+    }
+
+    await copyFromMore();
+    expect(copied, [link]);
+    expect(find.text('已复制视频链接'), findsOneWidget);
+    expect(source.resolveRequests, isEmpty);
+    expect(platform.playing, {1});
+    await tester.tap(find.byTooltip('下一集').first);
+    await _pump(tester, 25);
+    platform.finishOpen(2);
+    await _pump(tester);
+    await copyFromMore();
+    expect(find.text('当前视频暂无可复制的播放直链'), findsOneWidget);
+    expect(copied, [link]);
+    // 禁用项不会自行收起面板，退出前关闭它，归还播放器的键盘焦点。
+    Navigator.of(tester.element(find.text('复制视频链接'))).pop();
+    await _pump(tester, 22);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+    _expectNoPageException(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('多清晰度切换沿用本集进度、暂停状态，切到单清晰度下一集时收起入口', (tester) async {
+    final http = AppHttp();
+    final source = _LifecycleSource(
+      http,
+      (_) async => const PlayResult(url: 'https://example.invalid/second.mp4'),
+    );
+    final app = await _app(source, http);
+    final platform = _LifecycleVideoPlatform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _wrap(
+        app,
+        _page(
+          initialPlay: const PlayResult(
+            url: 'https://example.invalid/high.mp4',
+            qualityLabel: '1080P',
+            alternatives: [
+              PlayResult(
+                url: 'https://example.invalid/low.mp4',
+                qualityLabel: '720P',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await _pump(tester);
+    platform.finishOpen(0);
+    await _pump(tester);
+    final controller = tester
+        .widget<VideoPlayer>(find.byType(VideoPlayer).first)
+        .controller;
+    await controller.pause();
+    await controller.seekTo(const Duration(seconds: 42));
+    await _pump(tester);
+    final button = find.byKey(const ValueKey('player-quality-button'));
+    await tester.tap(button);
+    await _pump(tester, 22);
+    await tester.tap(find.byKey(const ValueKey('quality-720P')));
+    await _pump(tester, 26);
+    expect(platform.openedUris.last, contains('low.mp4'));
+    platform.finishOpen(1);
+    await _pump(tester);
+    expect(platform.playing, isEmpty);
+    expect(platform.seekPositions[1], const Duration(seconds: 42));
+    expect(source.resolveRequests, isEmpty);
+    expect(
+      platform.callLog.indexOf('dispose:0'),
+      lessThan(platform.callLog.indexOf('create:1')),
+    );
+    // 手动切回高画质失败，应恢复同集原地址和暂停位置，不换集或重新取链。
+    await tester.tap(button);
+    await _pump(tester, 22);
+    await tester.tap(find.byKey(const ValueKey('quality-1080P')));
+    await _pump(tester, 26);
+    expect(platform.openedUris.last, contains('high.mp4'));
+    platform.emitError(2);
+    await _pump(tester, 25);
+    expect(platform.openedUris.last, contains('low.mp4'));
+    platform.finishOpen(3);
+    await _pump(tester);
+    expect(platform.seekPositions[3], const Duration(seconds: 42));
+    expect(platform.playing, isEmpty);
+    await tester.tap(find.byTooltip('下一集').first);
+    await _pump(tester, 25);
+    platform.finishOpen(4);
+    await _pump(tester);
+    expect(tester.widget<TextButton>(button).onPressed, isNull);
+    expect(source.resolveRequests, ['A2']);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+    _expectNoPageException(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('切集先释放旧控制器再创建新控制器', (tester) async {
     final http = AppHttp();
@@ -375,6 +540,61 @@ void main() {
     expect(platform.openedUris, isEmpty);
     _expectNoPageException(tester);
     await tester.pump(const Duration(seconds: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('Windows 仅进度变化不重建视频或整组控制栏，重新显示时进度同步', (tester) async {
+    final http = AppHttp();
+    final source = _LifecycleSource(
+      http,
+      (raw) async => PlayResult(url: 'https://example.invalid/$raw.mp4'),
+    );
+    final app = await _app(source, http);
+    final platform = _LifecycleVideoPlatform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_wrap(app, _page()));
+    await _pump(tester);
+    platform.finishOpen(0);
+    await _pump(tester);
+    final chrome = find.byType(PlayerChromeVisibility);
+    final video = find.byType(VideoPlayer);
+    final label = find.byKey(const ValueKey('player-position-label'));
+    final pointer = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await pointer.addPointer(location: const Offset(500, 180));
+    await pointer.moveTo(const Offset(501, 180));
+    await tester.pump(const Duration(milliseconds: 300));
+    var chromeRebuilds = 0;
+    var videoRebuilds = 0;
+    for (final visible in [true, false]) {
+      if (!visible) {
+        await pointer.moveTo(const Offset(1300, 180));
+        await tester.pump(const Duration(milliseconds: 550));
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+      expect(tester.widget<PlayerChromeVisibility>(chrome).visible, visible);
+      for (var i = 1; i <= 10; i++) {
+        final oldChrome = tester.widget(chrome);
+        final oldVideo = tester.widget(video);
+        platform.reportedPosition = Duration(
+          milliseconds: (visible ? 10000 : 20000) + 100 * i,
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        if (!identical(oldChrome, tester.widget(chrome))) chromeRebuilds++;
+        if (!identical(oldVideo, tester.widget(video))) videoRebuilds++;
+      }
+      if (visible) expect(tester.widget<Text>(label).data, endsWith('00:11'));
+    }
+    await pointer.moveTo(const Offset(500, 180));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.widget<Text>(label).data, endsWith('00:21'));
+    await pointer.removePointer();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+    expect([videoRebuilds, chromeRebuilds], [0, 0]);
+    _expectNoPageException(tester);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('Windows 控制栏淡出和长时间播放、暂停后单击均保留语义节点', (tester) async {

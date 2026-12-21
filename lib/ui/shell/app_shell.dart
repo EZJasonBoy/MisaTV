@@ -7,6 +7,7 @@ import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../core/platform/window_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../models/nav_bar_position.dart';
 import '../pages/features_page.dart';
 import '../pages/home_page.dart';
 import '../pages/library_page.dart';
@@ -37,7 +38,7 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
     upperBound: (_items.length - 1).toDouble(),
   );
 
-  /// 自动隐藏模式下横条的滑入/滑出（1 = 完全展开，0 = 完全收起）。
+  /// 自动隐藏模式下导航栏的滑入/滑出（1 = 完全展开，0 = 完全收起）。
   late final AnimationController _navSlide = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 260),
@@ -48,6 +49,7 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
 
   /// 上一次的自动隐藏设置；null 表示还没同步过（首次构建）。
   bool? _lastNavAutoHide;
+  NavBarPosition? _lastPosition;
 
   static const _items = [
     _NavItem(
@@ -89,7 +91,8 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _syncNavAutoHide(AppScope.of(context).navBarAutoHide);
+    final app = AppScope.of(context);
+    _syncNavAutoHide(app.navBarAutoHide, app.navBarPosition.effective);
   }
 
   @override
@@ -100,9 +103,10 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
     super.dispose();
   }
 
-  void _syncNavAutoHide(bool autoHide) {
-    if (_lastNavAutoHide == autoHide) return;
+  void _syncNavAutoHide(bool autoHide, NavBarPosition position) {
+    if (_lastNavAutoHide == autoHide && _lastPosition == position) return;
     final first = _lastNavAutoHide == null;
+    _lastPosition = position;
     _lastNavAutoHide = autoHide;
     _navHideTimer?.cancel();
     if (!autoHide) {
@@ -111,7 +115,7 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
       // 启动时就处于自动隐藏：直接保持收起，避免闪一下。
       _navSlide.value = 0;
     } else {
-      // 刚切换到自动隐藏：先展示一会儿再收起，方便用户确认横条还在。
+      // 更换位置或开启自动隐藏时，短暂展示新位置。
       _navSlide.value = 1;
       _scheduleNavHide(const Duration(milliseconds: 1600));
     }
@@ -119,32 +123,47 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
 
   void _showNav() {
     _navHideTimer?.cancel();
-    if (_navSlide.value >= 1) return;
+    if (_navSlide.isCompleted || _navSlide.status == AnimationStatus.forward) {
+      return;
+    }
     _navSlide.animateTo(1, curve: Curves.easeOutCubic);
   }
 
   void _scheduleNavHide([Duration delay = _navHideDelay]) {
-    if (_navSlide.value <= 0) return;
-    // 鼠标持续移动时，已有默认回收计划就不必重建 Timer；
-    // 但切换设置时留下的长延时计划要允许被更短的默认计划替换。
+    if (_navSlide.isDismissed || _navSlide.status == AnimationStatus.reverse) {
+      return;
+    }
+    // 鼠标持续移动时保留已有的收起计划。
     if ((_navHideTimer?.isActive ?? false) && delay == _navHideDelay) {
       return;
     }
     _navHideTimer?.cancel();
     _navHideTimer = Timer(delay, () {
       if (!mounted || _navSlide.value <= 0) return;
-      _navSlide.animateTo(0, curve: Curves.easeInCubic);
+      _navSlide.animateBack(0, curve: Curves.easeInCubic);
     });
   }
 
-  /// 自动隐藏模式下：鼠标靠近窗口底部就滑出，离开后延时收回。
+  /// 侧栏收起时仅响应边缘，展开后可在整条导航栏上移动。
   void _handleNavHover(
     PointerHoverEvent event,
-    double viewportHeight,
-    double revealZone,
+    Size viewport,
+    NavBarPosition position,
+    double extent,
   ) {
-    final fromBottom = viewportHeight - event.localPosition.dy;
-    if (fromBottom <= revealZone) {
+    final p = event.localPosition;
+    final distance = switch (position) {
+      NavBarPosition.left => p.dx,
+      NavBarPosition.right => viewport.width - p.dx,
+      NavBarPosition.bottom => viewport.height - p.dy,
+    };
+    final revealZone =
+        position == NavBarPosition.bottom ||
+            _navSlide.value > 0 ||
+            _navSlide.isAnimating
+        ? extent + 16
+        : 12.0;
+    if (distance <= revealZone) {
       _showNav();
     } else {
       _scheduleNavHide();
@@ -211,7 +230,7 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
     if (kMisaTv || app.playerSettings.immersiveMode) {
       return const ImmersiveShell();
     }
-    // 外观设置里的底部横条尺寸：0 紧凑 / 1 标准 / 2 较大 / 3 超大。
+    // 外观设置里的导航栏尺寸：0 紧凑 / 1 标准 / 2 较大 / 3 超大。
     final navSize = app.navBarSize;
     final barHeight = switch (navSize) {
       0 => 50.0,
@@ -253,127 +272,152 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
       ],
     );
 
-    // clamp 防止个别 ROM 返回异常大的 bottom 值把横条抬得过高。
-    final gestureInset = MediaQuery.of(context).viewPadding.bottom
-        .clamp(0.0, 48.0);
-    final navBar = Padding(
-      padding: EdgeInsets.fromLTRB(12, 4, 12, 10 + gestureInset),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: barMaxWidth),
-          child: GlassPanel(
-            padding: const EdgeInsets.all(5),
-            borderRadius: navRadius,
-            child: SizedBox(
-              height: barHeight,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final slot = constraints.maxWidth / _items.length;
-                  return Stack(
-                    children: [
-                      Positioned(
-                        left: 0,
-                        top: 2,
-                        width: slot - 4,
-                        height: barHeight - 4,
-                        child: IgnorePointer(
-                          child: AnimatedBuilder(
-                            animation: _indicator,
-                            builder: (context, child) {
-                              return Transform.translate(
-                                offset: Offset(slot * _indicator.value + 2, 0),
-                                child: child,
-                              );
-                            },
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.primary.withValues(
-                                  alpha: 0.17,
-                                ),
-                                borderRadius: BorderRadius.circular(itemRadius),
-                              ),
+    final position = app.navBarPosition.effective;
+    final side = position != NavBarPosition.bottom;
+    final autoHide = app.navBarAutoHide;
+    final inset = side
+        ? 0.0
+        : MediaQuery.viewPaddingOf(context).bottom.clamp(0.0, 48.0);
+    // 面板两边各有 5 像素内边距及 1 像素描边，外侧间距 10，内侧 4。
+    final extent = barHeight + 26 + inset;
+    final (alignment, direction, margins, space) = switch (position) {
+      NavBarPosition.left => (
+        Alignment.centerLeft,
+        const Offset(-1, 0),
+        const EdgeInsets.fromLTRB(10, 12, 4, 12),
+        EdgeInsets.only(left: extent),
+      ),
+      NavBarPosition.right => (
+        Alignment.centerRight,
+        const Offset(1, 0),
+        const EdgeInsets.fromLTRB(4, 12, 10, 12),
+        EdgeInsets.only(right: extent),
+      ),
+      NavBarPosition.bottom => (
+        Alignment.bottomCenter,
+        const Offset(0, 1),
+        EdgeInsets.fromLTRB(12, 4, 12, 10 + inset),
+        EdgeInsets.only(bottom: extent),
+      ),
+    };
+
+    final bar = Padding(
+      padding: margins,
+      child: SizedBox(
+        width: side ? barHeight + 12 : barMaxWidth,
+        height: side ? (barHeight + 14) * _items.length + 12 : barHeight + 12,
+        child: GlassPanel(
+          key: const ValueKey('main-navigation'),
+          padding: const EdgeInsets.all(5),
+          borderRadius: navRadius,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final slot =
+                  (side ? constraints.maxHeight : constraints.maxWidth) /
+                  _items.length;
+              final short = side && slot < iconSize + labelSize * 1.5 + 8;
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  IgnorePointer(
+                    child: AnimatedBuilder(
+                      animation: _indicator,
+                      builder: (context, child) {
+                        final fraction = _indicator.value / (_items.length - 1);
+                        return FractionallySizedBox(
+                          widthFactor: side ? 1 : 1 / _items.length,
+                          heightFactor: side ? 1 / _items.length : 1,
+                          alignment: side
+                              ? Alignment(0, 2 * fraction - 1)
+                              : Alignment(2 * fraction - 1, 0),
+                          child: child,
+                        );
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primary.withValues(
+                              alpha: 0.17,
                             ),
+                            borderRadius: BorderRadius.circular(itemRadius),
                           ),
                         ),
                       ),
-                      Row(
-                        children: [
-                          for (var i = 0; i < _items.length; i++)
-                            Expanded(
-                              child: _NavButton(
-                                item: _items[i],
-                                selected: _index == i,
-                                iconSize: iconSize,
-                                labelSize: labelSize,
-                                borderRadius: itemRadius,
-                                onTap: () => _select(i),
-                              ),
-                            ),
-                        ],
-                      ),
+                    ),
+                  ),
+                  Flex(
+                    direction: side ? Axis.vertical : Axis.horizontal,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 0; i < _items.length; i++)
+                        Expanded(
+                          child: _NavButton(
+                            item: _items[i],
+                            selected: _index == i,
+                            iconSize: iconSize,
+                            labelSize: labelSize,
+                            compact: short,
+                            borderRadius: itemRadius,
+                            onTap: () => _select(i),
+                          ),
+                        ),
                     ],
-                  );
-                },
-              ),
-            ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ),
     );
 
-    // 横条连同外边距的总高度（4 + 5 + barHeight + 5 + 10）。
-    final navTotalHeight = barHeight + 24 + gestureInset;
-    // 鼠标进入窗口底部这个区域时把横条拉出。
-    final revealZone = navTotalHeight + 20;
-    final autoHide = app.navBarAutoHide;
-
+    // 保持页面树不变，切换位置和显示方式时保留当前页、滚动位置与设置展开状态。
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: SafeArea(
         bottom: false,
-        child: autoHide
-            ? LayoutBuilder(
-                builder: (context, constraints) {
-                  return MouseRegion(
-                    onHover: (event) => _handleNavHover(
+        child: LayoutBuilder(
+          builder: (context, constraints) => MouseRegion(
+            onExit: autoHide ? (_) => _scheduleNavHide() : null,
+            child: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerHover: autoHide
+                  ? (event) => _handleNavHover(
                       event,
-                      constraints.maxHeight,
-                      revealZone,
-                    ),
-                    onExit: (_) => _scheduleNavHide(),
-                    child: Stack(
-                      children: [
-                        Positioned.fill(child: pages),
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: AnimatedBuilder(
-                            animation: _navSlide,
-                            builder: (context, child) => IgnorePointer(
-                              ignoring: _navSlide.value <= 0.02,
-                              child: Transform.translate(
-                                offset: Offset(
-                                  0,
-                                  (1 - _navSlide.value) * (navTotalHeight + 12),
-                                ),
-                                child: child,
-                              ),
-                            ),
-                            child: navBar,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              )
-            : Column(
+                      constraints.biggest,
+                      position,
+                      extent,
+                    )
+                  : null,
+              child: Stack(
+                fit: StackFit.expand,
                 children: [
-                  Expanded(child: pages),
-                  navBar,
+                  Padding(
+                    padding: autoHide ? EdgeInsets.zero : space,
+                    child: pages,
+                  ),
+                  Align(
+                    alignment: alignment,
+                    child: AnimatedBuilder(
+                      animation: _navSlide,
+                      builder: (context, child) => IgnorePointer(
+                        ignoring: _navSlide.value <= 0.02,
+                        child: Transform.translate(
+                          offset:
+                              direction *
+                              ((1 - _navSlide.value) * (extent + 12)),
+                          child: child,
+                        ),
+                      ),
+                      child: bar,
+                    ),
+                  ),
                 ],
               ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -395,11 +439,13 @@ class _NavButton extends StatelessWidget {
     required this.item,
     required this.selected,
     required this.onTap,
+    required this.compact,
     this.iconSize = 21,
     this.labelSize = 10.5,
     this.borderRadius = 17,
   });
   final _NavItem item;
+  final bool compact;
   final bool selected;
   final VoidCallback onTap;
   final double iconSize;
@@ -412,37 +458,46 @@ class _NavButton extends StatelessWidget {
     final color = selected
         ? theme.colorScheme.primary
         : theme.colorScheme.onSurface.withValues(alpha: 0.72);
-    return InkWell(
+    final button = InkWell(
       borderRadius: BorderRadius.circular(borderRadius),
       onTap: onTap,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          AnimatedScale(
-            scale: selected ? 1.08 : 1,
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutBack,
-            child: Icon(
-              selected ? item.icon : item.outline,
-              size: iconSize,
-              color: color,
-            ),
+      child: Center(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              AnimatedScale(
+                scale: selected ? 1.08 : 1,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutBack,
+                child: Icon(
+                  selected ? item.icon : item.outline,
+                  size: iconSize,
+                  color: color,
+                ),
+              ),
+              if (!compact) ...[
+                const SizedBox(height: 2),
+                AnimatedDefaultTextStyle(
+                  duration: const Duration(milliseconds: 180),
+                  style: TextStyle(
+                    fontFamily: AppTheme.bodyFontFamily,
+                    fontFamilyFallback: AppTheme.bodyFontFamilyFallback,
+                    fontSize: labelSize,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: color,
+                  ),
+                  child: Text(item.label),
+                ),
+              ],
+            ],
           ),
-          const SizedBox(height: 2),
-          AnimatedDefaultTextStyle(
-            duration: const Duration(milliseconds: 180),
-            style: TextStyle(
-              fontFamily: AppTheme.bodyFontFamily,
-              fontFamilyFallback: AppTheme.bodyFontFamilyFallback,
-              fontSize: labelSize,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              color: color,
-            ),
-            child: Text(item.label),
-          ),
-        ],
+        ),
       ),
     );
+    return compact ? Tooltip(message: item.label, child: button) : button;
   }
 }
 
