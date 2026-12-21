@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/core/net/app_http.dart';
 import 'package:kniephos/models/site_config.dart';
+import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/services/parse/parse_service.dart';
 
 void main() {
@@ -111,9 +112,13 @@ void main() {
     final sniffed = await service.resolve(
       failed,
       'https://a.test/play/1',
-      sniff: (url) async => const SniffHit(url: 'https://cdn.test/sniff.m3u8'),
+      sniff: (url) async => const SniffHit(
+        url: 'https://cdn.test/sniff',
+        webMediaKind: WebMediaKind.hls,
+      ),
     );
-    expect(sniffed?.url, 'https://cdn.test/sniff.m3u8');
+    expect(sniffed?.url, 'https://cdn.test/sniff');
+    expect(sniffed?.webMediaKind, WebMediaKind.hls);
     expect(sniffed?.via, contains('sniff'));
 
     http.close();

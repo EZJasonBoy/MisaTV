@@ -40,6 +40,7 @@ Future<PlayResult> resolveParsedPlay(
         url: hit.url,
         flag: play.flag,
         headers: hit.headers,
+        webMediaKind: hit.webMediaKind,
         message: '',
       );
     }
@@ -82,6 +83,7 @@ Future<PlayResult> resolveParsedPlay(
     url: hit.url,
     flag: play.flag,
     headers: hit.headers,
+    webMediaKind: hit.webMediaKind,
     message: '',
   );
 }

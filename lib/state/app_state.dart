@@ -4186,6 +4186,7 @@ class AppState extends ChangeNotifier {
       url,
       headers: play.headers,
       provider: provider,
+      hls: play.webMediaKind == WebMediaKind.hls,
     );
     if (wrapped == url) return play;
     return PlayResult(

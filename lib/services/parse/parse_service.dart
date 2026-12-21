@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../core/net/app_http.dart';
 import '../../models/site_config.dart';
+import '../../models/vod.dart' show WebMediaKind;
 
 /// 解析接口（`parses[]`）的纯逻辑与调用链。
 ///
@@ -14,16 +15,23 @@ class ParseResolution {
     required this.url,
     this.headers = const {},
     this.via = '',
+    this.webMediaKind,
   });
   final String url;
   final Map<String, String> headers;
+  final WebMediaKind? webMediaKind;
   final String via;
 }
 
 class SniffHit {
-  const SniffHit({required this.url, this.headers = const {}});
+  const SniffHit({
+    required this.url,
+    this.headers = const {},
+    this.webMediaKind,
+  });
   final String url;
   final Map<String, String> headers;
+  final WebMediaKind? webMediaKind;
 }
 
 typedef SniffFn = Future<SniffHit?> Function(String url);
@@ -74,6 +82,7 @@ class ParseService {
           return ParseResolution(
             url: hit.url,
             headers: hit.headers,
+            webMediaKind: hit.webMediaKind,
             via: 'sniff:${p.name}',
           );
         }
@@ -84,6 +93,7 @@ class ParseService {
           return ParseResolution(
             url: hit.url,
             headers: hit.headers,
+            webMediaKind: hit.webMediaKind,
             via: 'sniff:direct',
           );
         }

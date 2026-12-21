@@ -2,12 +2,16 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../../core/logging/app_log.dart';
 import '../../core/logging/log_redact.dart';
+import '../../models/vod.dart' show WebMediaKind;
 import '../../services/parse/parse_service.dart';
+import '../../services/parse/web_media_candidate.dart';
+import 'web_sniffer_scripts.dart';
 
 const _desktopUserAgent =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -98,7 +102,11 @@ class _SniffDialogState extends State<_SniffDialog> {
   bool _showWeb = false;
   String _status = '正在打开解析页…';
   String _best = '';
-  int _bestRank = 0;
+  WebMediaKind? _kind;
+  String _referer = '';
+  String _pendingFrame = '';
+  bool get _isWindows =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
   String _pageUrl = '';
   bool _clicked = false;
   int _frameHops = 0;
@@ -187,74 +195,90 @@ class _SniffDialogState extends State<_SniffDialog> {
 
   @override
   void dispose() {
+    _done = true;
     _deadline?.cancel();
     _settle?.cancel();
     _poll?.cancel();
     super.dispose();
   }
 
-  void _consider(String raw, {String source = '网络'}) {
-    if (_done) return;
-    final url = raw.trim();
-    if (url.isEmpty || url.startsWith('blob:') || url.startsWith('data:')) {
-      return;
-    }
-    if (_isJunkUrl(url)) return;
-    final rank = _rank(url);
-    if (rank <= 0 || rank <= _bestRank) return;
-    _best = url;
-    _bestRank = rank;
-    AppLog.i('sniff', '候选 rank=$rank 来源=$source ${redactUrl(url)}');
-    if (mounted) {
-      setState(
-        () => _status = rank >= 3 ? '找到播放地址，正在确认…' : '找到候选地址，继续等待更高清线路…',
+  // WebView2 的 Network 域已由插件启用。先订阅响应，再开始导航，
+  // 以免首屏脚本在 onLoadStop 之前就拉完清单，video 只剩 blob:。
+  Future<void> _openWindows(InAppWebViewController controller) async {
+    try {
+      await controller.addDevToolsProtocolEventListener(
+        eventName: 'Network.responseReceived',
+        callback: (event) {
+          if (_done || event is! Map) return;
+          final response = event['response'];
+          if (response is! Map) return;
+          final status = response['status'];
+          if (status is! num || status < 200 || status >= 300) return;
+          if (!const {
+            'Media',
+            'XHR',
+            'Fetch',
+            'Other',
+          }.contains(event['type'])) {
+            return;
+          }
+          final headers = response['requestHeaders'];
+          _consider(
+            response['url'],
+            mime: response['mimeType'],
+            page: headers is Map
+                ? headers['Referer'] ?? headers['referer']
+                : null,
+            source: 'WebView2',
+          );
+        },
       );
+    } catch (_) {
+      AppLog.w('sniff', 'WebView2 响应监听不可用，继续页面扫描');
     }
-    if (rank >= 3) {
-      _settle?.cancel();
-      unawaited(_finish('命中 m3u8'));
+    if (_done || !mounted) return;
+    try {
+      await controller.loadUrl(urlRequest: _initialRequest);
+    } catch (_) {
+      if (!_done && mounted) await _finish('解析页打开失败');
+    }
+  }
+
+  URLRequest get _initialRequest =>
+      URLRequest(url: WebUri(widget.url), headers: _requestHeaders);
+
+  void _consider(
+    Object? raw, {
+    Object? mime,
+    Object? page,
+    bool loadedVideo = false,
+    required String source,
+  }) {
+    if (_done || raw is! String) return;
+    final url = raw.trim();
+    final kind = classifyWebMedia(
+      url,
+      mime: mime is String ? mime : '',
+      loadedVideo: loadedVideo,
+    );
+    if (kind == null || (kind == WebMediaKind.video && _best.isNotEmpty)) {
       return;
     }
-    // .ts / .m4s 多半是 HLS 分片，不能拿它当成品地址提前结束；
-    // 只有完整的 mp4/flv 才进入 1.5 秒的确认等待。
-    if (rank == 2) {
-      _settle?.cancel();
-      _settle = Timer(const Duration(milliseconds: 1500), () {
-        unawaited(_finish('候选 mp4/flv'));
-      });
+    _best = url;
+    _kind = kind;
+    final ref = page is String ? Uri.tryParse(page) : null;
+    _referer = ref != null && (ref.scheme == 'http' || ref.scheme == 'https')
+        ? ref.removeFragment().toString()
+        : _pageUrl;
+    AppLog.i('sniff', '候选 ${kind.name} 来源=$source ${redactUrl(url)}');
+    if (kind != WebMediaKind.video) {
+      unawaited(_finish('命中播放清单'));
+      return;
     }
-  }
-
-  int _rank(String url) {
-    final lower = url.toLowerCase();
-    if (lower.contains('.m3u8')) return 3;
-    if (lower.contains('.mp4') || lower.contains('.flv')) return 2;
-    if (lower.contains('.ts') || lower.contains('.m4s')) return 1;
-    return 0;
-  }
-
-  /// 广告占位视频（agedm 这类站的播放页 HTML 里就有 adposter.mp4）不能当候选。
-  bool _isJunkUrl(String url) {
-    final lower = url.toLowerCase();
-    const junk = <String>[
-      'adposter',
-      'advert',
-      'adserver',
-      '/ads/',
-      'ad_',
-      'banner',
-      'poster',
-      'placeholder',
-      'loading',
-      'logo',
-      'sprite',
-      'thumb',
-      'hm.js',
-      'google-analytics',
-      'googletagmanager',
-      'doubleclick',
-    ];
-    return junk.any(lower.contains);
+    if (mounted) setState(() => _status = '找到视频地址，正在确认…');
+    _settle = Timer(const Duration(milliseconds: 1500), () {
+      unawaited(_finish('命中视频'));
+    });
   }
 
   bool _looksLikePlayerFrame(String url) {
@@ -282,8 +306,13 @@ class _SniffDialogState extends State<_SniffDialog> {
     for (final item in raw) {
       if (item is! Map) continue;
       final src = (item['src'] ?? '').toString().trim();
-      if (src.isEmpty || !src.startsWith('http')) continue;
-      if (_isJunkUrl(src)) continue;
+      final uri = Uri.tryParse(src);
+      if (uri == null ||
+          !{'http', 'https'}.contains(uri.scheme) ||
+          uri.host.isEmpty ||
+          isJunkWebResource(uri)) {
+        continue;
+      }
       final w = (item['w'] as num?)?.toDouble() ?? 0;
       final h = (item['h'] as num?)?.toDouble() ?? 0;
       final player = _looksLikePlayerFrame(src);
@@ -310,37 +339,43 @@ class _SniffDialogState extends State<_SniffDialog> {
           'best=${_best.isEmpty ? '无' : redactUrl(_best)} '
           'page=${redactUrl(_pageUrl)} frameHops=$_frameHops',
     );
-    String? cookie;
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    if (_best.isEmpty) {
+      Navigator.of(context).pop();
+      return;
+    }
+    // 按媒体地址而非播放页取 Cookie，避免向另一域名转发页面凭据。
+    final headers = {..._requestHeaders};
+    final sameOrigin = Uri.parse(_best).origin == Uri.parse(widget.url).origin;
+    headers.removeWhere((name, _) {
+      final key = name.toLowerCase();
+      return key == 'referer' ||
+          (!sameOrigin && (key == 'cookie' || key == 'authorization'));
+    });
+    headers['Referer'] = _referer;
     try {
       final cookies = await CookieManager.instance()
-          .getCookies(url: WebUri(_pageUrl))
+          .getCookies(url: WebUri(_best))
           .timeout(const Duration(seconds: 2));
       if (cookies.isNotEmpty) {
-        cookie = cookies.map((c) => '${c.name}=${c.value}').join('; ');
+        headers.removeWhere((name, _) => name.toLowerCase() == 'cookie');
+        headers['Cookie'] = cookies
+            .map((c) => '${c.name}=${c.value}')
+            .join('; ');
       }
     } catch (_) {
       // CookieManager 在部分平台不可用；退回 UA/Referer
     }
-    if (!mounted) return;
-    Navigator.of(context).pop(
-      _best.isEmpty
-          ? null
-          : SniffHit(
-              url: _best,
-              headers: {
-                ..._requestHeaders,
-                'User-Agent': _userAgent,
-                'Referer': _pageUrl,
-                if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
-              },
-            ),
-    );
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    Navigator.of(context)
+        .pop(SniffHit(url: _best, webMediaKind: _kind, headers: headers));
   }
 
   Future<void> _onLoadStop(
     InAppWebViewController controller,
     WebUri? url,
   ) async {
+    if (_done) return;
     if (url != null) _pageUrl = url.toString();
     AppLog.i(
       'sniff',
@@ -349,16 +384,16 @@ class _SniffDialogState extends State<_SniffDialog> {
     );
     await _maybeClick(controller);
     await _scan(controller);
-    _poll ??= Timer.periodic(const Duration(seconds: 1), (_) {
-      unawaited(_scan(controller));
-    });
   }
 
   Future<void> _scan(InAppWebViewController controller) async {
     if (_done || _scanning) return;
     _scanning = true;
     try {
-      final result = await controller.evaluateJavascript(source: _scanScript);
+      final result = await controller.evaluateJavascript(
+        source: webSniffScanScript,
+      );
+      if (_done) return;
       dynamic decoded = result;
       if (result is String) {
         if (result.isEmpty) return;
@@ -372,25 +407,38 @@ class _SniffDialogState extends State<_SniffDialog> {
       final media = decoded['media'];
       if (media is List) {
         for (final item in media) {
-          _consider(item.toString(), source: '页面扫描');
+          if (item is! Map) continue;
+          _consider(
+            item['url'],
+            mime: item['mime'],
+            loadedVideo: item['loaded'] == true,
+            page: item['page'],
+            source: '页面扫描',
+          );
         }
       }
       // 播放器自己已经报「资源未同步 / 视频加载失败」：不必再等满超时。
       if (!_done &&
           decoded['failed'] == true &&
-          _bestRank == 0 &&
+          _best.isEmpty &&
           _elapsed.elapsed > const Duration(seconds: 6)) {
         unawaited(_finish('播放器提示资源不可用'));
         return;
       }
       // 顶层页面没有媒体请求时，进入播放器 iframe 再扫一遍：
       // maccms / 云播放器的 m3u8 都在 iframe 里，跨域时父页面访问不到。
-      if (_done || _bestRank >= 2 || _frameHops >= _maxFrameHops) return;
+      if (_done || _best.isNotEmpty || _frameHops >= _maxFrameHops) return;
       final frame = _pickFrame(decoded['frames']);
       if (frame.isEmpty || frame == _lastHoppedFrame || frame == _pageUrl) {
         return;
       }
+      // 先让嵌入的播放器有机会发出媒体请求，避免立刻跳页打断加载。
+      if (_pendingFrame != frame) {
+        _pendingFrame = frame;
+        return;
+      }
       _lastHoppedFrame = frame;
+      final parent = _pageUrl;
       _frameHops++;
       _pageUrl = frame;
       AppLog.i('sniff', '顶层没有媒体，进入播放器 iframe #$_frameHops ${redactUrl(frame)}');
@@ -398,7 +446,7 @@ class _SniffDialogState extends State<_SniffDialog> {
       await controller.loadUrl(
         urlRequest: URLRequest(
           url: WebUri(frame),
-          headers: {..._requestHeaders, 'Referer': widget.url},
+          headers: {..._requestHeaders, 'Referer': parent},
         ),
       );
     } catch (e) {
@@ -480,10 +528,10 @@ class _SniffDialogState extends State<_SniffDialog> {
                       fit: StackFit.expand,
                       children: [
                         InAppWebView(
-                          initialUrlRequest: URLRequest(
-                            url: WebUri(widget.url),
-                            headers: _requestHeaders,
-                          ),
+                          initialUrlRequest: _isWindows
+                              ? null
+                              : _initialRequest,
+                          onWebViewCreated: _isWindows ? _openWindows : null,
                           initialSettings: InAppWebViewSettings(
                             javaScriptEnabled: true,
                             mediaPlaybackRequiresUserGesture: false,
@@ -494,7 +542,8 @@ class _SniffDialogState extends State<_SniffDialog> {
                           // 在文档开始时就挂 hook，把请求地址存进页面变量。
                           initialUserScripts: UnmodifiableListView([
                             UserScript(
-                              source: _hookScript,
+                              source: webSniffHookScript,
+                              forMainFrameOnly: false,
                               injectionTime:
                                   UserScriptInjectionTime.AT_DOCUMENT_START,
                             ),
@@ -507,7 +556,16 @@ class _SniffDialogState extends State<_SniffDialog> {
                                 action: PermissionResponseAction.DENY,
                               ),
                           onLoadStart: (controller, url) {
-                            if (url == null) return;
+                            if (_done || url == null) return;
+                            _pageUrl = url.toString();
+                            _pendingFrame = '';
+                            // 挂起的资源可能让 onLoadStop 迟迟不来。
+                            _poll ??= Timer.periodic(
+                              const Duration(seconds: 1),
+                              (_) {
+                                unawaited(_scan(controller));
+                              },
+                            );
                             if (_loadLogs < 6) {
                               _loadLogs++;
                               AppLog.i(
@@ -520,8 +578,6 @@ class _SniffDialogState extends State<_SniffDialog> {
                             }
                           },
                           onLoadStop: _onLoadStop,
-                          onLoadResource: (controller, resource) =>
-                              _consider(resource.url.toString()),
                           onReceivedError: (controller, request, error) {
                             if (request.isForMainFrame == true) {
                               AppLog.w(
@@ -616,7 +672,11 @@ class _SniffDialogState extends State<_SniffDialog> {
                         child: const Text('延长 30 秒'),
                       ),
                       TextButton(
-                        onPressed: () => unawaited(_finish('用户取消')),
+                        onPressed: () {
+                          if (_done) return;
+                          _best = '';
+                          unawaited(_finish('用户取消'));
+                        },
                         child: const Text('取消'),
                       ),
                     ],
@@ -629,106 +689,4 @@ class _SniffDialogState extends State<_SniffDialog> {
       ),
     );
   }
-
-  static const String _hookScript = r'''
-(function () {
-  if (window.__kniephosSniff) return;
-  window.__kniephosSniff = [];
-  function push(u) {
-    try {
-      if (typeof u === 'string' && u.length > 0 && window.__kniephosSniff.length < 200) {
-        window.__kniephosSniff.push(u);
-      }
-    } catch (e) {}
-  }
-  try {
-    var open = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function (method, url) {
-      push(url);
-      return open.apply(this, arguments);
-    };
-  } catch (e) {}
-  try {
-    var origFetch = window.fetch;
-    if (origFetch) {
-      window.fetch = function (input) {
-        try { push(typeof input === 'string' ? input : (input && input.url)); } catch (e) {}
-        return origFetch.apply(this, arguments);
-      };
-    }
-  } catch (e) {}
-})();
-''';
-
-  static const String _scanScript = r'''
-(function () {
-  var media = [], frames = [], seen = {};
-  function add(u, base) {
-    if (!u || typeof u !== 'string') return;
-    if (u.indexOf('blob:') === 0 || u.indexOf('data:') === 0) return;
-    if (base && u.indexOf('http') !== 0) {
-      try { u = new URL(u, base).href; } catch (e) { return; }
-    }
-    if (seen[u]) return;
-    seen[u] = 1;
-    if (media.length < 60) media.push(u);
-  }
-  try {
-    var hooked = window.__kniephosSniff || [];
-    for (var h = 0; h < hooked.length && h < 50; h++) add(hooked[h], location.href);
-  } catch (e) {}
-  try {
-    performance.getEntriesByType('resource').forEach(function (e) {
-      add(e.name, location.href);
-    });
-  } catch (e) {}
-  document.querySelectorAll('video,audio').forEach(function (v) {
-    add(v.currentSrc, location.href);
-    add(v.src, location.href);
-    try { v.muted = true; } catch (e) {}
-    try {
-      var p = v.play();
-      if (p && p.catch) p.catch(function () {});
-    } catch (e) {}
-  });
-  document.querySelectorAll('source').forEach(function (s) {
-    add(s.src, location.href);
-  });
-  document.querySelectorAll('embed,object').forEach(function (o) {
-    add(o.src || o.getAttribute('data'), location.href);
-  });
-  document.querySelectorAll('meta[property="og:video"],meta[property="og:video:url"]').forEach(function (m) {
-    add(m.getAttribute('content'), location.href);
-  });
-  var html = document.documentElement ? document.documentElement.innerHTML : '';
-  var m = html.match(/https?:\/\/[^"'\s<>]+\.(?:m3u8|mp4|flv|m4s|ts)[^"'\s<>]*/gi) || [];
-  for (var i = 0; i < m.length && i < 30; i++) add(m[i], location.href);
-  document.querySelectorAll('iframe').forEach(function (f) {
-    var src = f.src || f.getAttribute('data-src') || '';
-    if (!src) return;
-    var r = null;
-    try { r = f.getBoundingClientRect(); } catch (e) {}
-    frames.push({
-      src: src,
-      w: r ? Math.round(r.width) : 0,
-      h: r ? Math.round(r.height) : 0
-    });
-    // 同源 iframe 内部的视频和请求也直接收集（跨域会抛异常，忽略即可）。
-    try {
-      var d = f.contentDocument;
-      if (d) {
-        d.querySelectorAll('video,source').forEach(function (v) {
-          add(v.currentSrc || v.src, src);
-        });
-        f.contentWindow.performance.getEntriesByType('resource').forEach(function (e) {
-          add(e.name, src);
-        });
-      }
-    } catch (e) {}
-  });
-  var text = document.body ? (document.body.innerText || '') : '';
-  var failed = /视频加载失败|资源未同步|播放失败|无法播放|not found/i.test(text);
-  return JSON.stringify({ media: media, frames: frames, failed: failed });
-})();
-''';
 }

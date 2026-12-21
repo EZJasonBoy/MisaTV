@@ -309,6 +309,9 @@ bool isLikelyVideoPage(String raw) {
   return false;
 }
 
+/// 网页嗅探确认的类型。无扩展名时也能避免再次把媒体当 HTML 抓取。
+enum WebMediaKind { video, hls, dash }
+
 class PlayResult {
   const PlayResult({
     this.alternatives = const [],
@@ -321,6 +324,7 @@ class PlayResult {
     this.message = '',
     this.externalLink = '',
     this.guest = false,
+    this.webMediaKind,
   });
 
   final String url;
@@ -340,6 +344,7 @@ class PlayResult {
   /// 游客直链**不能带账号 Cookie**（夸克连 Referer 都不能带），所以中继必须
   /// 跳过 provider 的 Cookie 注入与播放期 Cookie 会话，否则 CDN 直接 403。
   final bool guest;
+  final WebMediaKind? webMediaKind;
 
   bool get playable => externalLink.isEmpty && isPlayableMediaUrl(url);
 
@@ -355,6 +360,7 @@ class PlayResult {
     'message': message,
     'externalLink': externalLink,
     'guest': guest,
+    if (webMediaKind != null) 'webMediaKind': webMediaKind!.name,
   };
 
   factory PlayResult.fromJson(Map<String, dynamic> json) => PlayResult(
@@ -379,6 +385,9 @@ class PlayResult {
     message: (json['message'] ?? '').toString(),
     externalLink: (json['externalLink'] ?? '').toString(),
     guest: json['guest'] == true,
+    webMediaKind: WebMediaKind.values
+        .where((kind) => kind.name == json['webMediaKind'])
+        .firstOrNull,
   );
 }
 

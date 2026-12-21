@@ -92,6 +92,12 @@ void main() {
         await res.close();
         return;
       }
+      if (req.uri.path == '/plain') {
+        res.headers.set('content-type', 'text/plain');
+        res.write('#EXTM3U\n#EXTINF:6,\nseg1.ts\n#EXT-X-ENDLIST\n');
+        await res.close();
+        return;
+      }
       if (req.uri.path == '/index.m3u8') {
         res.headers.set('content-type', 'application/vnd.apple.mpegurl');
         res.write(
@@ -367,6 +373,21 @@ void main() {
     expect(body.contains('seg2.ts'), isTrue);
     expect(body.contains('${relay.baseUrl}/play?'), isTrue);
     expect(body.contains('#EXT-X-ENDLIST'), isTrue);
+  });
+
+  test('网页确认的无扩展名文本清单也改写分片，仅清单带 HLS 提示', () async {
+    final target = 'http://127.0.0.1:${upstream.port}/plain?sig=abc';
+    final wrapped = relay.playUrl(target, hls: true);
+    expect(Uri.parse(wrapped).queryParameters['url'], target);
+    final body = await get(wrapped);
+    final segment = Uri.parse(
+      body.split('\n').firstWhere((s) => s.startsWith(relay.baseUrl)),
+    );
+    expect(
+      segment.queryParameters['url'],
+      'http://127.0.0.1:${upstream.port}/seg1.ts',
+    );
+    expect(segment.queryParameters.containsKey('hls'), isFalse);
   });
 
   test('/play 透传自定义 header', () async {
