@@ -34,7 +34,7 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          # 与 Windows 工作流锁同一版本，避免两端产物行为不一致。
+          # macOS 仍使用 3.47.9，Windows 独立升级以修复无障碍树崩溃。
           flutter-version: 3.47.9
           cache: true
 

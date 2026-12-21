@@ -57,6 +57,7 @@ class AppLog {
         '系统: ${Platform.operatingSystem} ${Platform.operatingSystemVersion}',
       );
       i('app', 'Dart: ${Platform.version.split(' ').first}');
+      if (Platform.isAndroid) unawaited(_logPreviousAndroidExit());
     } catch (e) {
       _initialized = false;
       debugPrint('[AppLog] 初始化失败: $e');
@@ -116,6 +117,23 @@ class AppLog {
   static const _androidChannel = MethodChannel(
     'com.kniephos.kniephos/sleep_inhibitor',
   );
+
+  static Future<void> _logPreviousAndroidExit() async {
+    try {
+      final data = await _androidChannel.invokeMapMethod<String, dynamic>(
+        'previousProcessExit',
+      );
+      if (data == null) return;
+      final time = DateTime.fromMillisecondsSinceEpoch(data['time'] as int);
+      i(
+        'android-exit',
+        '最近一次系统退出记录 time=$time reason=${data['reason']} status=${data['status']}',
+      );
+      await flush();
+    } catch (_) {
+      // 系统不提供退出历史时，不能影响应用启动。
+    }
+  }
 
   /// 最新的一份日志文件（先看当前正在写的，没有再按修改时间找）。
   static File? _latestLogFile() {

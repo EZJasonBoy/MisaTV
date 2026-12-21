@@ -767,6 +767,12 @@ class _PlayerPageState extends State<PlayerPage>
   );
 
   bool _landscapeUiApplied = false;
+  bool _exiting = false;
+  // 旧页异步释放播放器时，不能覆盖新播放页的屏幕方向。
+  static int _androidDisplayOwner = 0;
+  int _androidDisplayId = 0;
+  bool get _androidImmersive =>
+      _isAndroid && (_landscapeUiApplied || _immersiveMode || kMisaTv);
   static const MethodChannel _androidDeviceChannel = MethodChannel(
     'com.kniephos.kniephos/sleep_inhibitor',
   );
@@ -1404,6 +1410,7 @@ class _PlayerPageState extends State<PlayerPage>
       return;
     }
     _opened = true;
+    if (_isAndroid) _androidDisplayId = ++_androidDisplayOwner;
     _app = AppScope.of(context);
     if (!_assistSettingsBound) {
       _assistSettingsBound = true;
@@ -4730,19 +4737,28 @@ class _PlayerPageState extends State<PlayerPage>
     required bool portrait,
     bool manual = false,
   }) async {
-    if (!_isAndroid) return;
+    if (!_isAndroid ||
+        !mounted ||
+        _exiting ||
+        _androidDisplayId != _androidDisplayOwner) {
+      return;
+    }
     if (manual) {
       _manualOrientationLocked = true;
     }
-    if (mounted) {
-      setState(() {
-        _portraitFullscreen = portrait;
-      });
-    } else {
+    if (_landscapeUiApplied && portrait == _portraitFullscreen) return;
+    setState(() {
+      _fullscreen = false;
       _portraitFullscreen = portrait;
-    }
-    _landscapeUiApplied = true;
+      _landscapeUiApplied = true;
+    });
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    if (!mounted ||
+        _exiting ||
+        _androidDisplayId != _androidDisplayOwner ||
+        _portraitFullscreen != portrait) {
+      return;
+    }
     await SystemChrome.setPreferredOrientations(
       portrait
           ? const [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]
@@ -4944,6 +4960,7 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   Future<void> _toggleFullscreen() async {
+    if (_androidImmersive || _exiting || !mounted) return;
     // 小窗也允许全屏：进入全屏后临时铺满屏幕，退出全屏时窗口恢复成原来的
     // 小窗尺寸，`_mini` 状态保持不变。
     if (_fsToggling) return;
@@ -5031,18 +5048,34 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   Future<void> _exitPage() async {
+    if (!mounted || _exiting) return;
+    _exiting = true;
+    if (_isAndroid) {
+      AppLog.i('player', 'Android 请求退出播放页');
+      unawaited(AppLog.flush());
+    }
     _diagClosePlayback();
     // 独立窗口关闭后主窗口会重新读盘，先把最后进度落下来。
     try {
       await _saveProgress();
     } catch (_) {}
+    if (!mounted) return;
     _reportClosedProgress();
     final exit = widget.onExit;
     if (exit != null) {
-      await exit();
+      try {
+        await exit();
+      } finally {
+        if (mounted) _exiting = false;
+      }
       return;
     }
-    if (mounted) Navigator.of(context).pop();
+    // 保存进度期间系统返回可能已经弹出当前路由，不能连带弹出详情页。
+    if (ModalRoute.of(context)?.isCurrent == false) {
+      _exiting = false;
+      return;
+    }
+    Navigator.of(context).pop();
   }
 
   /// 把最后一次进度交给 [PlayerSession.onClosedProgress]（只报一次）。
@@ -5265,8 +5298,62 @@ class _PlayerPageState extends State<PlayerPage>
     }
   }
 
+  Future<void> _releaseAndroidPlayer(VideoPlayerController? controller) async {
+    final owner = _androidDisplayId;
+    final keepLandscape = _immersiveMode || kMisaTv;
+    final restoreBars = _landscapeUiApplied || _fullscreen;
+    final pending = _controllerDisposePending;
+    try {
+      // 等当前帧卸载 SurfaceView，再释放内核。不要在释放请求发出的同时旋转窗口。
+      await WidgetsBinding.instance.endOfFrame.timeout(
+        const Duration(milliseconds: 400),
+        onTimeout: () {},
+      );
+      await Future.wait<void>([
+        if (controller != null) controller.dispose(),
+        ?pending,
+      ]).timeout(const Duration(seconds: 2));
+      AppLog.i('player', 'Android 播放控制器释放完成');
+    } catch (error, stack) {
+      AppLog.w('player', 'Android 播放控制器释放未正常完成', error, stack);
+    }
+    if (owner != _androidDisplayOwner) return;
+    try {
+      if (restoreBars) {
+        await SystemChrome.setEnabledSystemUIMode(
+          keepLandscape
+              ? SystemUiMode.immersiveSticky
+              : SystemUiMode.edgeToEdge,
+        );
+      }
+      if (owner != _androidDisplayOwner) return;
+      if (_opened && (restoreBars || keepLandscape)) {
+        await SystemChrome.setPreferredOrientations(
+          keepLandscape
+              ? const [
+                  DeviceOrientation.landscapeLeft,
+                  DeviceOrientation.landscapeRight,
+                ]
+              : const [],
+        );
+      }
+      AppLog.i('player', 'Android 播放页退出完成 keepLandscape=$keepLandscape');
+    } catch (error, stack) {
+      AppLog.w('player', 'Android 恢复系统界面失败', error, stack);
+    }
+    await AppLog.flush();
+  }
+
   @override
   void dispose() {
+    _exiting = true;
+    if (_isAndroid) {
+      AppLog.i(
+        'player',
+        'Android 播放页开始释放 kernel=${_fvpRegistered ? "fvp" : "exo"} initialized=${_controller?.value.isInitialized}',
+      );
+      unawaited(AppLog.flush());
+    }
     _emitPlaybackSignal(PlayerPlaybackSignal.cancelled, '播放器在起播前关闭');
     WidgetsBinding.instance.removeObserver(this);
     TvAssistActionRouter.unregister(this);
@@ -5371,54 +5458,28 @@ class _PlayerPageState extends State<PlayerPage>
     _volumeHudTimer?.cancel();
     _fsAnim.dispose();
     _controller?.removeListener(_onPlayerValue);
-    _controller?.dispose();
+    if (_isAndroid) {
+      unawaited(_releaseAndroidPlayer(_controller));
+    } else {
+      unawaited(_controller?.dispose());
+    }
+    _controller = null;
     final isDesktop =
         !kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.windows ||
             defaultTargetPlatform == TargetPlatform.linux ||
             defaultTargetPlatform == TargetPlatform.macOS);
-    // 沉浸观影 / TV 版回到外壳仍要保持全屏，不能把系统栏放出来。
-    // TV 包整个 UI 只有沉浸形态，它不读 immersiveMode 设置，所以这里也要认 kMisaTv。
-    final keepImmersive =
-        (_immersiveMode || kMisaTv) &&
-        !kIsWeb &&
-        defaultTargetPlatform == TargetPlatform.android;
     if (_fullscreen && isDesktop && !_immersiveMode) {
       setWindowFullscreen(false);
-    } else if (_fullscreen && !isDesktop) {
-      SystemChrome.setEnabledSystemUIMode(
-        keepImmersive ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
-      );
-    } else if (_landscapeUiApplied && !isDesktop) {
-      // 自动横屏隐藏了系统栏，离开播放器恢复（与全屏恢复一致）。
-      SystemChrome.setEnabledSystemUIMode(
-        keepImmersive ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
-      );
+    } else if (!_isAndroid &&
+        !isDesktop &&
+        (_fullscreen || _landscapeUiApplied)) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     }
-    // 移动端自动横屏：离开播放器时恢复方向。
-    //
-    // 三条分支必须分清，否则会出现在大屏外壳里被竖屏卡住（TV 版尤其明显）：
-    //   · TV 版：**强制横屏**。电视外壳本身就是横屏布局，解除锁定会让
-    //     设备默认竖屏的状态漏进来，返回后整页旋转；真实的电视机虽然不会是
-    //     竖屏，但调试机 / 手机跑 TV 包时会。
-    //   · 沉浸观影：保持横屏，否则回到大屏外壳会立刻竖屏闪一下。
-    //   · 其它（普通竖屏 App 形态）：解除锁定，交还系统。
-    if (_opened && _isMobile) {
-      final forceLandscape = kMisaTv || _immersiveMode;
-      if (forceLandscape &&
-          !kIsWeb &&
-          defaultTargetPlatform == TargetPlatform.android) {
-        unawaited(
-          SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
-            DeviceOrientation.landscapeLeft,
-            DeviceOrientation.landscapeRight,
-          ]),
-        );
-      } else {
-        unawaited(
-          SystemChrome.setPreferredOrientations(const <DeviceOrientation>[]),
-        );
-      }
+    if (_opened && _isMobile && !_isAndroid) {
+      unawaited(
+        SystemChrome.setPreferredOrientations(const <DeviceOrientation>[]),
+      );
     }
     if (_isDesktop) {
       windowFullScreen.removeListener(_onNativeFullScreenChanged);
@@ -7389,8 +7450,8 @@ class _PlayerPageState extends State<PlayerPage>
                               if (_isAndroid && !kMisaTv)
                                 IconButton(
                                   tooltip: _portraitFullscreen
-                                      ? '横屏全屏'
-                                      : '竖屏全屏',
+                                      ? '切换至横屏'
+                                      : '切换至竖屏',
                                   onPressed: () {
                                     unawaited(
                                       _applyAndroidOrientation(
@@ -7407,16 +7468,19 @@ class _PlayerPageState extends State<PlayerPage>
                                     size: 20,
                                   ),
                                 ),
-                              IconButton(
-                                tooltip: '全屏（F / Enter）',
-                                onPressed: _toggleFullscreen,
-                                icon: Icon(
-                                  _fullscreen
-                                      ? Icons.fullscreen_exit_rounded
-                                      : Icons.fullscreen_rounded,
-                                  color: Colors.white,
+                              if (!_androidImmersive)
+                                IconButton(
+                                  tooltip: _isAndroid
+                                      ? (_fullscreen ? '退出全屏' : '全屏')
+                                      : '全屏（F / Enter）',
+                                  onPressed: _toggleFullscreen,
+                                  icon: Icon(
+                                    _fullscreen
+                                        ? Icons.fullscreen_exit_rounded
+                                        : Icons.fullscreen_rounded,
+                                    color: Colors.white,
+                                  ),
                                 ),
-                              ),
                             ],
                           ),
                         ),

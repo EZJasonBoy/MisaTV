@@ -1,5 +1,7 @@
 package com.kniephos.kniephos
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
@@ -107,6 +109,25 @@ class MainActivity : FlutterActivity() {
                 prev?.uncaughtException(thread, throwable)
             }
         }
+    }
+
+    // 仅取本应用主进程的最近一次退出摘要，不读取转储、命令行或系统日志。
+    private fun previousProcessExit(): Map<String, Any>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val manager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val entry = manager.getHistoricalProcessExitReasons(packageName, 0, 10)
+            .firstOrNull { it.processName == applicationInfo.processName } ?: return null
+        val reason = when (entry.reason) {
+            ApplicationExitInfo.REASON_CRASH_NATIVE -> "native_crash"
+            ApplicationExitInfo.REASON_CRASH -> "java_crash"
+            ApplicationExitInfo.REASON_ANR -> "anr"
+            ApplicationExitInfo.REASON_LOW_MEMORY -> "low_memory"
+            ApplicationExitInfo.REASON_SIGNALED -> "signal"
+            ApplicationExitInfo.REASON_EXIT_SELF -> "self_exit"
+            ApplicationExitInfo.REASON_USER_REQUESTED -> "user_requested"
+            else -> "other_${entry.reason}"
+        }
+        return mapOf("time" to entry.timestamp, "reason" to reason, "status" to entry.status)
     }
 
     private fun exportLogFileToDownloads(srcPath: String, displayName: String): String {
@@ -501,6 +522,9 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                         result.success(null)
+                    }
+                    "previousProcessExit" -> {
+                        result.success(runCatching { previousProcessExit() }.getOrNull())
                     }
                     "exportLogFile" -> {
                         val path = call.argument<String>("path") ?: ""

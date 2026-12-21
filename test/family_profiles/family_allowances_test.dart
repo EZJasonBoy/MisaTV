@@ -1,5 +1,5 @@
 // 儿童明确许可：三元组范围、书集去重/撤回/损坏解析、判定边界与管理面板。
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/ui/widgets/family_profiles/family_profiles.dart';
 

@@ -1,7 +1,7 @@
 // 家庭档案面板：宽窄布局、触控/键盘/TV、保存防重入与迟到结果丢弃。
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/ui/widgets/family_profiles/family_profiles.dart';

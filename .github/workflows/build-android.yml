@@ -54,8 +54,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          # 与主线 build.yml 保持一致，锁定 3.47.9（自带 Dart 3.13.7，
-          # 满足 pubspec 的 sdk: ^3.13.7 约束），确保桌面端与移动端同一工具链。
+          # Android 继续使用 Flutter 3.47.9，独立于 Windows 的无障碍修复。
           flutter-version: '3.47.9'
           channel: stable
           cache: true

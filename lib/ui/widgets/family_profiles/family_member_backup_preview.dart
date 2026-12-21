@@ -2,7 +2,7 @@
 //
 // 受控组件：真实文件读写、事务与回滚由 A 执行；本界面不把“确认”当成
 // 备份完成，也不自动授权通知、放宽限制或开启下载。
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../services/family_profiles/member_backup.dart';
 

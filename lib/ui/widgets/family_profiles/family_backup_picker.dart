@@ -6,7 +6,7 @@
 //   阻断并给出原因，绝不静默套用到默认档案或其他成员；
 // - 只展示宿主传入的档案（宿主已按权限过滤）。
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../services/family_profiles/family_profile_models.dart';
 import 'family_avatar.dart';

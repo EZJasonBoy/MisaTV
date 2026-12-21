@@ -2,7 +2,7 @@
 //
 // 只产出草稿记录，保存通过宿主 onRequest；本模块不写存储、不保存密码、
 // 不进行真实档案切换。保存中锁定重复提交；取消或拒绝不改变当前成员。
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../services/family_profiles/family_profile_models.dart';
 import '../../../services/family_profiles/family_profile_rules.dart';

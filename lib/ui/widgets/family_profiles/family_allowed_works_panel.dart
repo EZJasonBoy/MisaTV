@@ -4,7 +4,7 @@
 // 儿童档案本身不能管理许可；家长许可不越过设备限制、可信分级上限、
 // 关键词屏蔽或搜索/下载禁用（判定见 familyContentVerdict）。
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../services/family_profiles/family_allowances.dart';
 import '../../../services/family_profiles/family_profile_models.dart';

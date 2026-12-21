@@ -505,6 +505,17 @@ Linux 的资产。没有匹配资产就打开发布页，绝不回退下载其�
 
 ## Windows 渲染与内存
 
+Windows 使用 Flutter 3.50.3。旧版在新路由中创建进度条时可能将孤立节点提交给无障碍树，
+随后 Windows 查询指针下的控件时可能在 `HitTestSync` 中崩溃。
+相关记录见 [Flutter #190357](https://github.com/flutter/flutter/issues/190357)
+和 [Flutter #192180](https://github.com/flutter/flutter/issues/192180)。
+本地构建前确认 `flutter --version`，并用 `flutter test test/player_windows_semantics_test.dart`
+检查进度条出现、显隐、拖动和退场时的语义更新。保留读屏器和键盘所需的控件语义。
+
+Windows 构建使用仓库锁定的 `nativeapi` 0.6 系列。若切换过旧版 SDK 并重新解析过依赖，
+请用 Flutter 3.50.3 执行 `flutter pub upgrade hotkey_manager tray_manager nativeapi nativeapi_flutter cnativeapi`，
+避免旧版依赖调用 Dart 3.14 已移除的 `Isolate.create`。
+
 `windows/runner/main.cpp` 关闭了 Impeller（`flutter::ImpellerSwitch::Disabled`，回退 Skia）。
 Flutter 3.47 在 Windows 默认走 Impeller OpenGLESSDF 后端，本项目的圆角、渐变与光晕界面在该后端下
 会保留大量整窗尺寸的离屏缓冲，空载提交内存实测 600MB 以上（峰值约 1.4GB）；回退 Skia 后同一界面

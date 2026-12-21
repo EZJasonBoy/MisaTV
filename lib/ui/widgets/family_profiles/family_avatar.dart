@@ -1,5 +1,5 @@
 // 04A 界面共用：内置头像展示（不读取网络图片，不写宿主资源）。
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../services/family_profiles/family_profile_models.dart';
 

@@ -1,5 +1,5 @@
 // 04A 测试共用夹具与宿主包装。不是测试套件（文件名不以 _test 结尾）。
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/ui/widgets/family_profiles/family_profiles.dart';
 

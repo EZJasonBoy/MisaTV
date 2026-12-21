@@ -8,9 +8,6 @@ import 'package:cupertino_ui/cupertino_ui.dart'
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_localizations/flutter_localizations.dart'
     show GlobalWidgetsLocalizations;
-import 'package:flutter_localizations/flutter_localizations.dart'
-    as flutter_l10n
-    show GlobalMaterialLocalizations;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
 import 'package:kniephos/core/net/app_http.dart';
@@ -92,13 +89,10 @@ Widget _wrap(AppState app) => AppScope(
   state: app,
   child: MaterialApp(
     theme: ThemeData.dark(useMaterial3: true),
-    // C 模块使用 Flutter material，主工程使用 material_ui：
-    // 两者各自要求自己的 MaterialLocalizations，测试按生产 app.dart 补齐。
     locale: const Locale('zh', 'CN'),
     supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
     localizationsDelegates: const [
       GlobalMaterialLocalizations.delegate,
-      flutter_l10n.GlobalMaterialLocalizations.delegate,
       GlobalWidgetsLocalizations.delegate,
       GlobalCupertinoLocalizations.delegate,
     ],
@@ -115,7 +109,6 @@ Widget _wrapHome(AppState app, Widget home) => AppScope(
     supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
     localizationsDelegates: const [
       GlobalMaterialLocalizations.delegate,
-      flutter_l10n.GlobalMaterialLocalizations.delegate,
       GlobalWidgetsLocalizations.delegate,
       GlobalCupertinoLocalizations.delegate,
     ],
@@ -134,10 +127,10 @@ Future<void> _pumpDialog(WidgetTester tester) async {
 dynamic _button(WidgetTester tester, Key key) =>
     tester.widget(find.byKey(key)) as dynamic;
 
-Finder _dialogField() => find.descendant(
-  of: find.byType(AlertDialog),
-  matching: find.byType(TextField),
-);
+Finder _passwordDialog() => find.widgetWithText(AlertDialog, '继续');
+
+Finder _dialogField() =>
+    find.descendant(of: _passwordDialog(), matching: find.byType(TextField));
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -300,7 +293,7 @@ void main() {
     await tester.tap(find.byKey(const Key('family-editor-save')));
     await _pumpDialog(tester);
 
-    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(_passwordDialog(), findsOneWidget);
     await tester.enterText(_dialogField(), '2468');
     await tester.tap(find.widgetWithText(FilledButton, '继续'));
     await tester.pumpAndSettle();

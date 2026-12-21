@@ -3,7 +3,7 @@
 // 只展示实际播放时长、观看天数、作品数与有依据的分布；不把进度心跳、
 // 历史同步或片长反推当成观看时长。受限作品在汇总前由 allowsWork 剔除，
 // 计数、标题、海报与分布都不会泄露。
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../services/viewing_stats/viewing_stats.dart';
 

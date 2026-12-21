@@ -2,7 +2,7 @@
 //
 // 不用 InkWell 的隐式键盘行为，显式把 Enter、空格、遥控器确认映射到
 // ActivateIntent，保证普通窗口、键盘和 TV 遥控器走同一条路径。
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 /// 可聚焦、可激活的透明交互层。

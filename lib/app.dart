@@ -3,12 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart'
     show GlobalWidgetsLocalizations;
-// 04A：C 的家庭档案组件使用 Flutter material，与主工程 material_ui 是两套
-// 同名类型；必须额外提供 Flutter 的 MaterialLocalizations，否则面板与编辑器
-// 在真实窗口里会抛 “No MaterialLocalizations found”。
-import 'package:flutter_localizations/flutter_localizations.dart'
-    as flutter_l10n
-    show GlobalMaterialLocalizations;
 
 import 'core/app_variant.dart';
 import 'core/platform/window_service.dart';
@@ -128,7 +122,6 @@ class KniephosApp extends StatelessWidget {
             supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
             localizationsDelegates: const [
               GlobalMaterialLocalizations.delegate,
-              flutter_l10n.GlobalMaterialLocalizations.delegate,
               GlobalWidgetsLocalizations.delegate,
               // 必须用 cupertino_ui 的实现：该包定义了独立的 CupertinoLocalizations
               // 类型，flutter_localizations 的同名类与之不兼容，替换后 macOS/iOS 的

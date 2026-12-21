@@ -11,9 +11,6 @@ import 'package:cupertino_ui/cupertino_ui.dart'
     show GlobalCupertinoLocalizations;
 import 'package:flutter_localizations/flutter_localizations.dart'
     show GlobalWidgetsLocalizations;
-import 'package:flutter_localizations/flutter_localizations.dart'
-    as flutter_l10n
-    show GlobalMaterialLocalizations;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
 import 'package:kniephos/core/net/app_http.dart';
@@ -233,7 +230,6 @@ Widget _wrap(AppState app, Widget home) => AppScope(
     supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
     localizationsDelegates: const [
       GlobalMaterialLocalizations.delegate,
-      flutter_l10n.GlobalMaterialLocalizations.delegate,
       GlobalWidgetsLocalizations.delegate,
       GlobalCupertinoLocalizations.delegate,
     ],

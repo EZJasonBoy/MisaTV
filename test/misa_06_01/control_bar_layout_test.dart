@@ -40,6 +40,8 @@ class _Source extends SourceService {
 
 class _Platform extends VideoPlayerPlatform {
   final List<StreamController<VideoEvent>> _events = [];
+  Completer<void>? release;
+  int releaseCount = 0;
   final List<double> speeds = <double>[];
 
   @override
@@ -48,7 +50,8 @@ class _Platform extends VideoPlayerPlatform {
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async {
     final id = _events.length;
-    _events.add(StreamController<VideoEvent>());
+    // 在测试时钟中完成取消订阅，才能继续观察平台 dispose 的时序。
+    _events.add(StreamController<VideoEvent>(onCancel: () async {}));
     return id;
   }
 
@@ -57,6 +60,8 @@ class _Platform extends VideoPlayerPlatform {
 
   @override
   Future<void> dispose(int playerId) async {
+    releaseCount++;
+    if (release != null) await release!.future;
     if (!_events[playerId].isClosed) unawaited(_events[playerId].close());
   }
 
@@ -122,6 +127,7 @@ Future<void> _openAt(
   Size size, {
   double textScale = 1,
   EdgeInsets padding = EdgeInsets.zero,
+  bool route = false,
 }) async {
   tester.view.devicePixelRatio = 1.0;
   tester.view.physicalSize = size;
@@ -130,30 +136,35 @@ Future<void> _openAt(
     AppScope(
       state: app,
       child: MaterialApp(
-        home: MediaQuery(
-          data: MediaQueryData(
-            size: size,
-            devicePixelRatio: 1,
-            padding: padding,
-            textScaler: TextScaler.linear(textScale),
-          ),
-          child: PlayerPage(
-            session: PlayerSession(
-              detail: VodDetail(
-                id: 'show',
-                name: '控制栏测试剧',
-                flags: ['线路'],
-                episodes: {'线路': episodes},
-                sourceKey: 'site',
+        initialRoute: route ? '/detail/player' : '/',
+        routes: {
+          if (route) '/': (_) => const Scaffold(body: Text('首页')),
+          if (route) '/detail': (_) => const Scaffold(body: Text('详情页')),
+          (route ? '/detail/player' : '/'): (_) => MediaQuery(
+            data: MediaQueryData(
+              size: size,
+              devicePixelRatio: 1,
+              padding: padding,
+              textScaler: TextScaler.linear(textScale),
+            ),
+            child: PlayerPage(
+              session: PlayerSession(
+                detail: VodDetail(
+                  id: 'show',
+                  name: '控制栏测试剧',
+                  flags: ['线路'],
+                  episodes: {'线路': episodes},
+                  sourceKey: 'site',
+                ),
+                site: _site,
+                flag: '线路',
+                episodeIndex: 0,
+                episodes: episodes,
+                initialPlay: PlayResult(url: path),
               ),
-              site: _site,
-              flag: '线路',
-              episodeIndex: 0,
-              episodes: episodes,
-              initialPlay: PlayResult(url: path),
             ),
           ),
-        ),
+        },
       ),
     ),
   );
@@ -189,6 +200,92 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(windowChannel, null);
   });
+
+  for (final systemBack in [true, false]) {
+    testWidgets(
+      'Android 已横屏不再显示全屏按钮，${systemBack ? "系统返回" : "连续点击返回"}只退一页且释放后再转屏',
+      (tester) async {
+        final app = await _app();
+        app.playerSettings = app.playerSettings.copyWith(
+          useFfmpeg: false,
+          autoLandscape: true,
+        );
+        final platform = _Platform()..release = Completer<void>();
+        final previous = VideoPlayerPlatform.instance;
+        VideoPlayerPlatform.instance = platform;
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final orientations = <List<dynamic>>[];
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'SystemChrome.setPreferredOrientations') {
+            orientations.add(call.arguments as List<dynamic>);
+          }
+          return null;
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+          VideoPlayerPlatform.instance = previous;
+          tester.view.reset();
+        });
+        await _openAt(
+          tester,
+          app,
+          'https://example.test/local.mp4',
+          const Size(900, 412),
+          route: true,
+        );
+        platform.initialized();
+        await tester.pump(const Duration(milliseconds: 300));
+        await _showControls(tester);
+        expect(find.byTooltip('全屏（F / Enter）'), findsNothing);
+        expect(find.byIcon(Icons.fullscreen_rounded), findsNothing);
+        expect(
+          find.byTooltip('切换至竖屏'),
+          kMisaTv ? findsNothing : findsOneWidget,
+        );
+        expect(orientations.last, contains('DeviceOrientation.landscapeLeft'));
+        if (systemBack) {
+          await tester.binding.handlePopRoute();
+        } else {
+          final back = tester.widget<IconButton>(
+            find
+                .ancestor(
+                  of: find.byIcon(Icons.arrow_back_rounded),
+                  matching: find.byType(IconButton),
+                )
+                .first,
+          );
+          back.onPressed!();
+          back.onPressed!();
+        }
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 600));
+        for (var frame = 0; frame < 8 && platform.releaseCount == 0; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(tester.takeException(), isNull);
+        expect(platform.releaseCount, 1);
+        expect(orientations.where((items) => items.isEmpty), isEmpty);
+        platform.release!.complete();
+        await tester.pump();
+        expect(find.text('详情页'), findsOneWidget);
+        if (kMisaTv) {
+          expect(orientations.where((items) => items.isEmpty), isEmpty);
+          expect(
+            orientations.last,
+            contains('DeviceOrientation.landscapeLeft'),
+          );
+        } else {
+          expect(orientations.where((items) => items.isEmpty), hasLength(1));
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 26));
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
 
   for (final size in const [
     Size(360, 800),

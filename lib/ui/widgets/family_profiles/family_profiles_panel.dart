@@ -3,7 +3,7 @@
 // 受控组件：成员列表与当前档案全部来自宿主快照，模块不改写 activeId；
 // 所有写入、验证与真实切换都通过 onRequest 交给宿主，界面只反映宿主结果。
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../services/family_profiles/family_profile_models.dart';
 import '../../../services/family_profiles/family_profile_rules.dart';

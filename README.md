@@ -204,7 +204,7 @@ Windows 发行版会随包准备 JRE、dex2jar、Python、Node.js 和加固壳�
 
 ## 开发与构建
 
-MisaTV 是 [Win-box](https://github.com/yagami-hue/Win-box) 的 Flutter 重写版，原名 Kniephos。代码结构和开发约定见 [开发文档](docs/DEVELOPMENT.md)。当前 CI 使用 Flutter 3.47.9 和 Dart 3.13.7。
+MisaTV 是 [Win-box](https://github.com/yagami-hue/Win-box) 的 Flutter 重写版，原名 Kniephos。代码结构和开发约定见 [开发文档](docs/DEVELOPMENT.md)。Windows 构建和 CI 验证使用 Flutter 3.50.3（Dart 3.14.3），Android、TV 和 macOS 构建仍使用 Flutter 3.47.9。
 
 <details>
 <summary>从源码运行 · Windows、macOS、Android、TV、Web</summary>
