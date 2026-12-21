@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +12,7 @@ import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/services/cms_source.dart';
 import 'package:kniephos/services/download/download_settings.dart';
 import 'package:kniephos/services/drive/baidu_native.dart';
+import 'package:kniephos/services/drive/drive_guest.dart';
 import 'package:kniephos/services/drive/quark_native.dart';
 import 'package:kniephos/services/drive/uc_native.dart';
 import 'package:kniephos/services/jar_spider_service.dart';
@@ -22,6 +26,7 @@ import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/features_page.dart';
 import 'package:kniephos/ui/pages/home_page.dart';
 import 'package:kniephos/ui/pages/player_page.dart';
+import 'package:kniephos/ui/raw_play.dart';
 import 'package:kniephos/ui/widgets/glass.dart';
 import 'package:kniephos/ui/widgets/drive_share_push.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -41,13 +46,19 @@ class _PushPlatform extends VideoPlayerPlatform {
   }
 
   @override
-  Stream<VideoEvent> videoEventsFor(int playerId) => Stream.value(
-    VideoEvent(
-      eventType: VideoEventType.initialized,
-      duration: const Duration(minutes: 2),
-      size: const Size(640, 360),
-    ),
-  );
+  Stream<VideoEvent> videoEventsFor(int playerId) {
+    // 和真实平台一样持续订阅，换集时由播放器取消。让取消在测试时钟内完成。
+    final events = StreamController<VideoEvent>(onCancel: () async {});
+    events.add(
+      VideoEvent(
+        eventType: VideoEventType.initialized,
+        duration: const Duration(minutes: 2),
+        size: const Size(640, 360),
+      ),
+    );
+    return events.stream;
+  }
+
   @override
   Future<void> dispose(int playerId) async {}
   @override
@@ -186,7 +197,7 @@ void main() {
     expect(extractBaiduShare(baidu!.link)?.pwd, '0012');
   });
 
-  testWidgets('空订阅时首页即可推送，出错可原地改正，网盘未绑定时提示登录', (tester) async {
+  testWidgets('空订阅时首页即可推送，出错可原地改正，百度网盘未绑定时提示登录', (tester) async {
     final app = await _app();
     await tester.pumpWidget(_wrap(app, const HomePage()));
     await tester.ensureVisible(find.text('推送播放'));
@@ -198,13 +209,117 @@ void main() {
     expect(find.textContaining('请提供一条 HTTP(S)'), findsOneWidget);
     await tester.enterText(
       find.byType(TextFormField),
-      '链接：https://pan.quark.cn/s/testabc 提取码：Ab12',
+      '链接：https://pan.baidu.com/s/1testabcdef 提取码：Ab12',
     );
     await tester.tap(find.text('播放'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('未绑定夸克账号'), findsOneWidget);
+    expect(find.textContaining('未绑定百度账号'), findsOneWidget);
     expect(find.byType(PlayerPage), findsNothing);
   });
+
+  testWidgets('夸克未绑定且免登录直链关闭时仍能展开分享详情，不自动取链', (tester) async {
+    final app = await _app();
+    final calls = <String>[];
+    await tester.pumpWidget(_wrap(app, const Text('推送入口')));
+    playDriveShare(
+      tester.element(find.text('推送入口')),
+      app,
+      'https://pan.quark.cn/s/testabc#/list/share',
+      quarkTransport: (request) async {
+        final action = request.uri.pathSegments.last;
+        calls.add(action);
+        expect(
+          request.headers.keys.map((key) => key.toLowerCase()),
+          isNot(contains('cookie')),
+        );
+        return GuestResponse(
+          status: 200,
+          text: jsonEncode({
+            'code': 0,
+            'data': action == 'token'
+                ? {'stoken': 'session'}
+                : {
+                    'share': {'title': '示例合集'},
+                    'list': [
+                      for (final i in [10, 2, 1])
+                        {
+                          'file_type': 1,
+                          'file_name': '第$i集.mp4',
+                          'fid': '$i',
+                          'share_fid_token': 'file$i',
+                        },
+                    ],
+                  },
+          }),
+        );
+      },
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('播放详情'), findsOneWidget);
+    expect(find.text('示例合集'), findsOneWidget);
+    expect(find.text('夸克网盘 · 共 3 个视频'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('第2集.mp4')).dy,
+      lessThan(tester.getTopLeft(find.text('第10集.mp4')).dy),
+    );
+    expect(find.byType(PlayerPage), findsNothing);
+    await tester.tap(find.text('第2集.mp4'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('播放时请绑定夸克账号'), findsOneWidget);
+    expect(calls, ['token', 'detail']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('临时分享按选择的索引取链，播放器下一集再次取链', (tester) async {
+    final app = await _app();
+    final previous = VideoPlayerPlatform.instance;
+    final platform = _PushPlatform();
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const window = MethodChannel('window_manager');
+    messenger.setMockMethodCallHandler(window, (call) async => false);
+    addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+    await tester.pumpWidget(_wrap(app, const Text('播放详情')));
+    final selected = <int>[];
+    openRawPlayback(
+      tester.element(find.text('播放详情')),
+      title: '示例合集',
+      subtitle: '夸克网盘分享',
+      sourceKey: 'drive-push',
+      flag: '夸克',
+      initialIndex: 1,
+      episodes: [
+        for (var i = 0; i < 3; i++)
+          Episode(name: '第${i + 1}集', url: 'drive-push:quark/$i'),
+      ],
+      resolveEpisode: (i) async {
+        selected.add(i);
+        return PlayResult(url: 'http://127.0.0.1:8127/$i.mp4');
+      },
+    );
+    Future<void> pumpPlayer() async {
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    await pumpPlayer();
+    expect(selected, [1]);
+    expect(
+      tester.widget<PlayerPage>(find.byType(PlayerPage)).session.ephemeral,
+      isTrue,
+    );
+    await tester.tap(find.byTooltip('下一集').first);
+    await pumpPlayer();
+    expect(selected, [1, 2]);
+    expect(platform.opened, [
+      'http://127.0.0.1:8127/1.mp4',
+      'http://127.0.0.1:8127/2.mp4',
+    ]);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 26));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   for (final quotes in [true, false]) {
     testWidgets('首页台词开关 $quotes 时推送入口在订阅加号左边', (tester) async {
@@ -340,7 +455,7 @@ void main() {
     expect(find.text('夸克 未绑定'), findsOneWidget);
     expect(find.text('UC 未绑定'), findsOneWidget);
     expect(find.text('百度 未绑定'), findsOneWidget);
-    expect(find.textContaining('还没有绑定任何网盘账号'), findsOneWidget);
+    expect(find.textContaining('夸克分享可免登录查看选集'), findsWidgets);
   });
 
   testWidgets('推送弹窗：已绑定的网盘标为已绑定', (tester) async {
@@ -357,7 +472,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('夸克 已绑定'), findsOneWidget);
     expect(find.text('UC 未绑定'), findsOneWidget);
-    expect(find.textContaining('未绑定的网盘分享会被拒绝'), findsOneWidget);
+    expect(find.textContaining('夸克分享可免登录查看选集'), findsWidgets);
   });
 
   testWidgets('功能页承载接收流转与内容过滤，默认状态正确', (tester) async {

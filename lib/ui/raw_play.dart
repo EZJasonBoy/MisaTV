@@ -22,6 +22,7 @@ Future<void> openRawPlayback(
   Map<String, String> headers = const {},
   int startPositionMs = 0,
   bool forceEmbedded = false,
+  Future<PlayResult> Function(int index)? resolveEpisode,
   PlayerPlaybackSignalCallback? onPlaybackState,
 }) async {
   if (episodes.isEmpty) return;
@@ -56,11 +57,14 @@ Future<void> openRawPlayback(
       flag: flag,
       episodeIndex: index,
       episodes: episodes,
-      initialPlay: PlayResult(url: episodes[index].url, headers: headers),
+      initialPlay: resolveEpisode == null
+          ? PlayResult(url: episodes[index].url, headers: headers)
+          : null,
+      resolveEpisode: resolveEpisode,
       startPositionMs: startPositionMs,
       ephemeral: !persistent,
       onPlaybackState: onPlaybackState,
     ),
-    forceEmbedded: forceEmbedded || observable,
+    forceEmbedded: forceEmbedded || observable || resolveEpisode != null,
   );
 }

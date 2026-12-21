@@ -19,6 +19,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'drive_descriptor.dart';
+import 'drive_guest.dart' show GuestShareFile;
 import 'quark_session_io.dart' show mergeSetCookies, sanitizeCookie;
 
 /// 桌面客户端身份（与 quark_session_io 的会话探测保持一致）。
@@ -237,6 +238,7 @@ Future<void> _chain = Future<void>.value();
 Future<NativeDriveLink> resolveQuarkDirect(
   String text, {
   required String cookie,
+  GuestShareFile? selectedFile,
   String flag = '',
   String episodeName = '',
 }) {
@@ -244,6 +246,7 @@ Future<NativeDriveLink> resolveQuarkDirect(
     try {
       return await _resolveInner(
         text,
+        selectedFile: selectedFile,
         cookie: cookie,
         flag: flag,
         episodeName: episodeName,
@@ -258,6 +261,7 @@ Future<NativeDriveLink> resolveQuarkDirect(
 
 Future<NativeDriveLink> _resolveInner(
   String text, {
+  required GuestShareFile? selectedFile,
   required String cookie,
   required String flag,
   required String episodeName,
@@ -292,12 +296,12 @@ Future<NativeDriveLink> _resolveInner(
 
   // 2) 定位目标文件：优先用集参数自带的 fid + share_fid_token（无需列目录）；
   //    否则按 pdir_fid 列目录，再按 fid / 集名匹配。
-  var fid = ref.fileId;
-  var fileToken = ref.fileToken;
-  var size = 0;
-  var fileName = ref.name;
+  var fid = selectedFile?.fid ?? ref.fileId;
+  var fileToken = selectedFile?.token ?? ref.fileToken;
+  var size = selectedFile?.size ?? 0;
+  var fileName = selectedFile?.name ?? ref.name;
 
-  if (fid.isEmpty || fileToken.isEmpty) {
+  if (selectedFile == null && (fid.isEmpty || fileToken.isEmpty)) {
     final located = await _locateFile(
       ref: ref,
       stoken: stoken,

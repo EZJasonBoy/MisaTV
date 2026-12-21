@@ -17,6 +17,34 @@ class DriveDescriptor {
   final Map<String, dynamic> data;
 }
 
+/// 让第 2 集排在第 10 集前，目录与文件都按相同规则排序。
+int compareDriveNames(String a, String b) {
+  final chunksA = RegExp(r'(\d+|\D+)')
+      .allMatches(a)
+      .map((m) => m.group(0)!)
+      .toList();
+  final chunksB = RegExp(r'(\d+|\D+)')
+      .allMatches(b)
+      .map((m) => m.group(0)!)
+      .toList();
+  final length = chunksA.length < chunksB.length
+      ? chunksA.length
+      : chunksB.length;
+  for (var i = 0; i < length; i++) {
+    final left = chunksA[i];
+    final right = chunksB[i];
+    final leftNumber = int.tryParse(left);
+    final rightNumber = int.tryParse(right);
+    if (leftNumber != null && rightNumber != null) {
+      if (leftNumber != rightNumber) return leftNumber.compareTo(rightNumber);
+    } else {
+      final diff = left.toLowerCase().compareTo(right.toLowerCase());
+      if (diff != 0) return diff;
+    }
+  }
+  return chunksA.length.compareTo(chunksB.length);
+}
+
 /// 原生解链结果（百度 / UC 共用）。
 class NativeDriveLink {
   const NativeDriveLink({

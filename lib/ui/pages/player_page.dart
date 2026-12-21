@@ -155,6 +155,7 @@ class PlayerSession {
     required this.episodeIndex,
     required this.episodes,
     this.initialPlay,
+    this.resolveEpisode,
     this.startPositionMs = 0,
     this.ephemeral = false,
     this.loadFullDetail,
@@ -182,6 +183,9 @@ class PlayerSession {
 
   /// 已取到的播放地址；为 null 时播放器页自己取链（详情页因此可以秒开播放器）。
   final PlayResult? initialPlay;
+
+  /// 临时分享按需取链。首次播放、手动切集和自动连播走同一入口。
+  final Future<PlayResult> Function(int index)? resolveEpisode;
   final int startPositionMs;
 
   /// 临时会话（WebDAV 目录 / 磁力流等不属于订阅源的直链）：
@@ -2933,6 +2937,10 @@ class _PlayerPageState extends State<PlayerPage>
 
   Future<PlayResult?> _resolve(int index) async {
     if (index < 0 || index >= _episodes.length) return null;
+    final resolveEpisode = widget.session.resolveEpisode;
+    if (resolveEpisode != null && _detail == widget.session.detail) {
+      return resolveEpisode(index);
+    }
     final app = _app;
     if (_detail.sourceKey.startsWith('media:')) {
       return app.mediaServers.resolveEpisode(

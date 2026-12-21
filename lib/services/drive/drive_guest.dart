@@ -93,9 +93,9 @@ typedef GuestTransport = Future<GuestResponse> Function(GuestRequest request);
 
 /// 默认传输层：短连接 + 超时，响应体按 UTF-8 宽容解码。
 Future<GuestResponse> defaultGuestTransport(GuestRequest request) async {
-  final client = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 12)
-    ..autoUncompress = false;
+  // 分享接口返回的是 JSON，允许 HttpClient 解压其协商的 gzip 响应。
+  // 下方媒体 Range 探针仍保持原始字节。
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
   try {
     final req = await client
         .openUrl(request.method, request.uri)

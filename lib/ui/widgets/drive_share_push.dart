@@ -6,12 +6,14 @@ import '../../core/net/url_utils.dart';
 import '../../models/vod.dart';
 import '../../services/drive/baidu_native.dart';
 import '../../services/drive/drive_descriptor.dart';
+import '../../services/drive/drive_guest.dart' show GuestTransport;
 import '../../services/drive/quark_guest.dart';
 import '../../services/drive/quark_native.dart';
 import '../../services/drive/uc_guest.dart';
 import '../../services/drive/uc_native.dart';
 import '../../state/app_state.dart';
 import '../raw_play.dart';
+import '../pages/quark_share_page.dart';
 
 /// 支持 HTTP(S) 媒体直链和已适配的网盘分享。
 ///
@@ -123,7 +125,6 @@ class DriveBindStatus extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final providers = driveSharePushProviders(app);
-    final anyBound = providers.any((p) => p.bound);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -171,10 +172,8 @@ class DriveBindStatus extends StatelessWidget {
         const SizedBox(height: 8),
         Text(
           app.playerSettings.driveGuestLinks
-              ? '未绑定的夸克 / UC 会走「免登录直链」（较慢、可能失效）；百度仍需登录。'
-              : anyBound
-              ? '未绑定的网盘分享会被拒绝；绑定入口在「设置 → 网盘与下载」。'
-              : '还没有绑定任何网盘账号：到「设置 → 网盘与下载」登录后才能解析分享链接。',
+              ? '夸克分享可免登录查看选集。未绑定的夸克 / UC 播放时尝试免登录直链，百度仍需登录。'
+              : '夸克分享可免登录查看选集。播放时可绑定账号，或在功能页开启「网盘免登录直链」。百度仍需登录。',
           style: theme.textTheme.labelSmall?.copyWith(
             color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
             height: 1.5,
@@ -250,12 +249,13 @@ String? directPushUrl(String input) {
   return (link: link, provider: provider);
 }
 
-/// 解析分享链接并播放；失败时把原因告诉用户。返回是否成功起播。
+/// 打开分享详情或播放会话。浏览夸克公开分享不要求播放权限。
 Future<bool> playDriveShare(
   BuildContext context,
   AppState app,
-  String text,
-) async {
+  String text, {
+  GuestTransport? quarkTransport,
+}) async {
   final messenger = ScaffoldMessenger.of(context);
   final target = parsePushInput(text);
   if (target == null) {
@@ -274,6 +274,15 @@ Future<bool> playDriveShare(
       sourceKey: 'direct-push',
       flag: '推送',
       forceEmbedded: true,
+    );
+    return true;
+  }
+  if (provider == 'quark' && extractQuarkShare(target.link)?.fileId == '') {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            QuarkSharePage(link: target.link, transport: quarkTransport),
+      ),
     );
     return true;
   }
