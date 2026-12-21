@@ -22,6 +22,7 @@ import '../torrent/bt_stream.dart';
 import 'm3u8_purify.dart';
 import 'play_seek_probe.dart';
 import 'play_speed_meter.dart';
+import 'playback_start.dart';
 import 'relay_access.dart';
 import 'relay_origin.dart';
 import 'stream_cache_io.dart';
@@ -471,6 +472,7 @@ class LocalRelay {
     _playTargetTokens.clear();
     _playCookieJar.clear();
     _streamCache = null;
+    PlaybackStart.clear();
     _imgCacheDir = null;
     _imgCacheBytes = null;
     _imgCacheInflight.clear();
@@ -739,6 +741,10 @@ class LocalRelay {
     //   Cookie、不进播放期 Cookie 会话（否则 CDN 直接 403）。Range 夹取仍按
     //   host 生效，不受影响。
     final guest = query['ng'] == '1';
+    if (query.containsKey('warm')) {
+      if (!guardPrivate && await PlaybackStart.serve(request)) return;
+      return _text(res, 410, '预取会话已失效');
+    }
     final provider = guest ? '' : (query['ck'] ?? '').trim();
     final headers = _headersFromQuery(query, provider);
     // ★ 百度 dlink 的防盗链按 UA 判定：浏览器 UA 恒定 403 31326/user is not authorized

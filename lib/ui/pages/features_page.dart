@@ -113,7 +113,7 @@ class FeaturesPage extends StatelessWidget {
                       onChanged: app.setPreloadEnabled,
                       title: const Text('提前缓存下一集首个分片'),
                       subtitle: const Text(
-                        '需开启自动连播和边播边缓存。进度达 70% 后预取单码率 HLS 首片，或预热同一网盘代理已提供的下一集 /chunk。首次开启不限网络，下载页可设限制。',
+                        '开启自动连播后，播放到 70% 时预存下一集 HLS 清单和首片，或视频直链、同一网盘代理的开头（媒体最多 4 MB）。无需开启边播边缓存。首次开启不限网络，可在下载页设置限制。',
                       ),
                       contentPadding: EdgeInsets.zero,
                     ),

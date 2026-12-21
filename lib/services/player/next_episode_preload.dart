@@ -2,15 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import '../download/download_adapters.dart';
 import '../download/download_identity.dart';
 import '../download/download_settings.dart';
 import '../relay/local_relay.dart';
+import '../relay/playback_start.dart';
 
 /// 单次预取结果（只预取首片，绝不标为整集可离线观看）。
 class NextEpisodePreloadResult {
   const NextEpisodePreloadResult({
+    this.buffer,
     this.started = false,
     this.firstSegmentFetched = false,
     this.bytesFetched = 0,
@@ -18,6 +21,7 @@ class NextEpisodePreloadResult {
     this.failure = '',
   });
 
+  final PlaybackStart? buffer;
   final bool started;
   final bool firstSegmentFetched;
   final int bytesFetched;
@@ -26,14 +30,14 @@ class NextEpisodePreloadResult {
   /// 空串表示正常完成；否则为失败/跳过原因（如 `live`、`invalidUrl`）。
   final String failure;
 
-  /// 仅首片进入边播缓存，不能视为整集已可离线观看。
+  /// 只预存开头，不能视为整集已可离线观看。
   bool get firstSegmentOnly => true;
   bool get wholeEpisodeAvailable => false;
 
   bool get ok => started && firstSegmentFetched;
 }
 
-/// 只读本机中继重写过的点播清单。首片经同一中继进入边播缓存。
+/// 缓存点播清单和首片，或已知直链的有限开头。切集前不注册播放入口。
 class NextEpisodePreload {
   HttpClient? _client;
   Socket? _chunkSocket;
@@ -90,70 +94,143 @@ class NextEpisodePreload {
     _client = null;
   }
 
-  Future<NextEpisodePreloadResult> _warmChunk(Uri uri) async {
-    final generation = _generation;
-    Socket? socket;
+  static const maxPrefix = 4 * 1024 * 1024;
+
+  // 回环宿主可能发两个 Content-Length，因此仍用原始套接字，只接受
+  // 范围、长度都能核对的连续字节。普通直链则走 HttpClient。
+  Future<PlaybackStart?> _chunk(Uri uri, int limit, int generation) async {
+    final socket = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      uri.port,
+      timeout: const Duration(seconds: 2),
+    );
     try {
-      socket = await Socket.connect(
-        InternetAddress.loopbackIPv4,
-        uri.port,
-        timeout: const Duration(seconds: 2),
-      );
-      if (generation != _generation || _canceled) {
-        return const NextEpisodePreloadResult(failure: 'canceled');
-      }
+      if (generation != _generation || _canceled) return null;
       _chunkSocket = socket;
       _requestCount++;
-      // 部分宿主重复发送 Content-Length，沿用本机 /chunk 探针的原始
-      // HTTP 方式，限制首段范围、响应头大小与总等待时间，不跟随重定向。
       socket.write(
         'GET /chunk?${uri.query} HTTP/1.1\r\n'
         'Host: ${uri.host}:${uri.port}\r\nUser-Agent: MisaTV\r\n'
-        'Range: bytes=0-1023\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n',
+        'Range: bytes=0-${limit - 1}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n',
       );
-      final input = socket;
-      Future<int> firstBytes() async {
-        final data = <int>[];
-        await for (final block in input) {
-          data.addAll(block.take(17408 - data.length));
-          final text = latin1.decode(data);
-          final end = text.indexOf('\r\n\r\n');
-          if (end >= 0) {
-            if (!RegExp(r'^HTTP/1\.[01] 206\b').hasMatch(text) ||
-                !RegExp(
-                  r'\r\ncontent-range:\s*bytes 0-',
-                  caseSensitive: false,
-                ).hasMatch(text.substring(0, end))) {
-              return 0;
+      final header = <int>[];
+      final body = BytesBuilder(copy: false);
+      String? range;
+      var type = 'application/octet-stream';
+      var expected = 0;
+      await for (final block in socket) {
+        if (generation != _generation || _canceled) return null;
+        var offset = 0;
+        if (range == null) {
+          while (offset < block.length) {
+            header.add(block[offset++]);
+            final n = header.length;
+            if (n > 16384) return null;
+            if (n >= 4 &&
+                header[n - 4] == 13 &&
+                header[n - 3] == 10 &&
+                header[n - 2] == 13 &&
+                header[n - 1] == 10) {
+              final lines = latin1.decode(header).split('\r\n');
+              if (!RegExp(r'^HTTP/1\.[01] 206\b').hasMatch(lines.first)) {
+                return null;
+              }
+              for (final line in lines.skip(1)) {
+                final name = line.split(':').first.toLowerCase();
+                final value = line.substring(line.indexOf(':') + 1).trim();
+                if (name == 'content-range') range = value;
+                if (name == 'content-type') {
+                  type = value.split(';').first.trim().toLowerCase();
+                  if (!type.startsWith('video/') &&
+                      type != 'application/octet-stream') {
+                    return null;
+                  }
+                }
+                if (name == 'transfer-encoding' ||
+                    (name == 'content-encoding' && value != 'identity')) {
+                  return null;
+                }
+              }
+              final info = _range(range, limit);
+              if (info == null) return null;
+              expected = info.size;
+              break;
             }
-            final size = data.length - end - 4;
-            if (size > 0) return math.min(size, 1024);
           }
-          if (data.length >= 16384) return 0;
+          if (range == null) continue;
         }
-        return 0;
+        final length = block.length - offset;
+        _bytesFetched += length;
+        if (length + body.length > expected) return null;
+        body.add(Uint8List.sublistView(block, offset));
+        if (body.length == expected) {
+          return PlaybackStart(
+            url: uri.toString(),
+            bytes: body.takeBytes(),
+            type: type,
+            total: _range(range, limit)!.total,
+          );
+        }
       }
-
-      final size = await firstBytes().timeout(const Duration(seconds: 5));
-      if (generation != _generation || _canceled) {
-        return const NextEpisodePreloadResult(failure: 'canceled');
-      }
-      _bytesFetched += size;
-      return NextEpisodePreloadResult(
-        started: true,
-        requests: 1,
-        bytesFetched: size,
-        firstSegmentFetched: size > 0,
-        failure: size > 0 ? '' : 'rangeFailed',
-      );
-    } catch (_) {
-      return NextEpisodePreloadResult(
-        failure: generation == _generation ? 'fetchFailed' : 'canceled',
-      );
+      return null;
     } finally {
-      socket?.destroy();
+      socket.destroy();
       if (identical(_chunkSocket, socket)) _chunkSocket = null;
     }
+  }
+
+  static ({int size, int total})? _range(String? value, int limit) {
+    final m = RegExp(
+      r'^bytes 0-(\d+)/(\d+)$',
+      caseSensitive: false,
+    ).firstMatch(value ?? '');
+    if (m == null) return null;
+    final size = (int.tryParse(m[1]!) ?? -1) + 1;
+    final total = int.tryParse(m[2]!) ?? 0;
+    if (size < 1 || size > limit || size > total) return null;
+    return (size: size, total: total);
+  }
+
+  Future<PlaybackStart?> _file(
+    HttpClient client,
+    Uri uri,
+    int limit,
+    int generation,
+  ) async {
+    _requestCount++;
+    final request = await client.getUrl(uri);
+    request.followRedirects = false;
+    request.headers.set(HttpHeaders.rangeHeader, 'bytes=0-${limit - 1}');
+    request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    final res = await request.close();
+    final info = _range(
+      res.headers.value(HttpHeaders.contentRangeHeader),
+      limit,
+    );
+    if (res.statusCode != 206 ||
+        info == null ||
+        res.headers.value(HttpHeaders.contentEncodingHeader) != null) {
+      return null;
+    }
+    final type =
+        res.headers.contentType?.mimeType ?? 'application/octet-stream';
+    if (!type.startsWith('video/') && type != 'application/octet-stream') {
+      return null;
+    }
+    final body = BytesBuilder(copy: false);
+    await for (final block in res) {
+      if (generation != _generation || _canceled) return null;
+      _bytesFetched += block.length;
+      if (block.length + body.length > info.size) return null;
+      body.add(block);
+    }
+    if (body.length != info.size) return null;
+    return PlaybackStart(
+      url: uri.toString(),
+      bytes: body.takeBytes(),
+      type: type,
+      total: info.total,
+    );
   }
 
   /// 取消当前预取并禁止后续请求，直到 [reset]。
@@ -186,26 +263,30 @@ class NextEpisodePreload {
   Future<NextEpisodePreloadResult> prefetch(
     String url, {
     String? currentChunk,
+    int byteLimit = maxPrefix,
   }) async {
     if (_canceled) {
       return const NextEpisodePreloadResult(failure: 'canceled');
     }
-    if (currentChunk != null) {
-      if (!canWarmChunk(currentChunk, url)) {
-        return const NextEpisodePreloadResult(failure: 'invalidUrl');
-      }
-      return _warmChunk(Uri.parse(url));
-    }
+    final generation = _generation;
+    final limit = math.min(byteLimit, maxPrefix);
+    final chunk = currentChunk != null;
     final requestsBefore = _requestCount;
     final bytesBefore = _bytesFetched;
     final relay = LocalRelay.instance;
     final source = Uri.tryParse(url);
-    if (!relay.running ||
+    if (limit <= 0 ||
+        (!chunk && !relay.running) ||
         source == null ||
         !{'http', 'https'}.contains(source.scheme) ||
         source.host.isEmpty ||
         source.userInfo.isNotEmpty ||
-        !source.path.toLowerCase().endsWith('.m3u8') ||
+        (chunk
+            ? !canWarmChunk(currentChunk, url)
+            : !RegExp(
+                r'\.(m3u8|mp4|mkv|m4v|webm)$',
+                caseSensitive: false,
+              ).hasMatch(source.path)) ||
         relay.isRelayUrl(url)) {
       return NextEpisodePreloadResult(
         started: false,
@@ -213,18 +294,41 @@ class NextEpisodePreload {
         failure: 'invalidUrl',
       );
     }
-    final client = _client = HttpClient()..findProxy = (_) => 'DIRECT';
+    final hls = !chunk && source.path.toLowerCase().endsWith('.m3u8');
+    final client = _client = HttpClient();
+    if (hls) client.findProxy = (_) => 'DIRECT'; // 仅连接本机中继
     try {
-      final outcome = await _fetch(
-        client,
-        Uri.parse(relay.playUrl(url)),
-      ).timeout(const Duration(seconds: 12));
+      PlaybackStart? buffer;
+      var failure = '';
+      if (!hls) {
+        buffer =
+            await (chunk
+                    ? _chunk(source, limit, generation)
+                    : _file(client, source, limit, generation))
+                .timeout(const Duration(seconds: 12));
+        if (buffer == null) failure = 'rangeUnavailable';
+      } else {
+        final outcome = await _fetch(
+          client,
+          Uri.parse(relay.playUrl(url)),
+          limit,
+          generation,
+        ).timeout(const Duration(seconds: 12));
+        buffer = outcome.buffer;
+        failure = outcome.failure;
+      }
+      if (_canceled || generation != _generation) {
+        buffer = null;
+        failure = 'canceled';
+      }
+      if (buffer != null) _segmentsFetched++;
       return NextEpisodePreloadResult(
         started: true,
-        firstSegmentFetched: outcome.fetched,
+        buffer: buffer,
+        firstSegmentFetched: buffer != null,
         bytesFetched: _bytesFetched - bytesBefore,
         requests: _requestCount - requestsBefore,
-        failure: outcome.failure,
+        failure: failure,
       );
     } catch (_) {
       return NextEpisodePreloadResult(
@@ -234,16 +338,20 @@ class NextEpisodePreload {
         failure: _canceled ? 'canceled' : 'fetchFailed',
       );
     } finally {
+      if (chunk && generation == _generation) _chunkSocket?.destroy();
       client.close(force: true);
       if (identical(_client, client)) _client = null;
     }
   }
 
-  Future<({bool fetched, String failure})> _fetch(
+  Future<({PlaybackStart? buffer, String failure})> _fetch(
     HttpClient client,
     Uri playlist,
+    int limit,
+    int generation,
   ) async {
     Future<HttpClientResponse> get(Uri url) async {
+      if (_canceled || generation != _generation) throw StateError('canceled');
       _requestCount++;
       final request = await client.getUrl(url);
       request.followRedirects = false;
@@ -252,57 +360,73 @@ class NextEpisodePreload {
 
     final response = await get(playlist);
     if (response.statusCode != 200) {
-      await response.drain<void>();
-      return (fetched: false, failure: 'playlistHttp${response.statusCode}');
+      return (buffer: null, failure: 'playlistHttp${response.statusCode}');
     }
     final bytes = <int>[];
     await for (final chunk in response) {
       if (bytes.length + chunk.length > 512 * 1024) {
-        return (fetched: false, failure: 'playlistTooLarge');
+        return (buffer: null, failure: 'playlistTooLarge');
       }
       bytes.addAll(chunk);
     }
     final text = utf8.decode(bytes);
     if (!text.startsWith('#EXTM3U')) {
-      return (fetched: false, failure: 'notHls');
+      return (buffer: null, failure: 'notHls');
     }
     if (!text.contains('#EXT-X-ENDLIST')) {
-      return (fetched: false, failure: 'live');
+      return (buffer: null, failure: 'live');
     }
     if (text.contains('#EXT-X-BYTERANGE') ||
         text.contains('#EXT-X-STREAM-INF')) {
-      return (fetched: false, failure: 'unsupportedPlaylist');
+      return (buffer: null, failure: 'unsupportedPlaylist');
     }
     final line = const LineSplitter()
         .convert(text)
         .map((s) => s.trim())
         .where((s) => s.isNotEmpty && !s.startsWith('#'))
         .firstOrNull;
-    if (line == null) return (fetched: false, failure: 'emptyPlaylist');
+    if (line == null) return (buffer: null, failure: 'emptyPlaylist');
     final segment = Uri.tryParse(line);
     if (segment == null ||
         segment.scheme != playlist.scheme ||
         segment.authority != playlist.authority ||
         segment.path != '/play') {
-      return (fetched: false, failure: 'unexpectedSegment');
+      return (buffer: null, failure: 'unexpectedSegment');
     }
     final part = await get(segment);
+    final type =
+        part.headers.contentType?.mimeType ?? 'application/octet-stream';
     if (part.statusCode != 200 ||
-        part.contentLength <= 0 ||
-        part.contentLength > 8 * 1024 * 1024) {
-      await part.drain<void>();
-      return (fetched: false, failure: 'segmentUnavailable');
+        type.startsWith('text/') ||
+        type.contains('json') ||
+        part.contentLength == 0 ||
+        part.contentLength > limit) {
+      return (buffer: null, failure: 'segmentUnavailable');
     }
-    var received = 0;
+    final body = BytesBuilder(copy: false);
     await for (final chunk in part) {
-      if (_canceled) break;
-      received += chunk.length;
-      if (received > 8 * 1024 * 1024) break;
+      if (_canceled || generation != _generation) {
+        return (buffer: null, failure: 'canceled');
+      }
+      _bytesFetched += chunk.length;
+      if (body.length + chunk.length > limit) {
+        return (buffer: null, failure: 'segmentTooLarge');
+      }
+      body.add(chunk);
     }
-    if (_canceled) return (fetched: false, failure: 'canceled');
-    _bytesFetched += received;
-    _segmentsFetched++;
-    return (fetched: received > 0, failure: received > 0 ? '' : 'emptySegment');
+    final received = body.length;
+    if (received == 0) return (buffer: null, failure: 'emptySegment');
+    return (
+      buffer: PlaybackStart(
+        url: playlist.toString(),
+        playlist: text,
+        segment: line,
+        bytes: body.takeBytes(),
+        type: type,
+        total: received,
+      ),
+      failure: '',
+    );
   }
 }
 
@@ -643,7 +767,7 @@ class PrefetchStats {
 /// 由 A 在播放器生命周期中调用：
 /// - 打开/切换剧集时先 `cancel()` 再 [startEpisode]（[startEpisode] 会解除
 ///   取消状态，但保留尝试记录，同一资源不会因恢复而反复请求）；
-/// - 播放进度到 80% 时调用 [prefetchAhead]/[requestPrefetch]，传入可信下一集
+/// - 播放进度到 70% 时调用 [prefetchAhead]/[requestPrefetch]，传入可信下一集
 ///   （及下下集）目标；
 /// - 卡顿、暂停、换剧/换集、切档、禁用连播、权限收回、空间不足、末集时调用
 ///   [updateEnvironment] / [cancel] / [updateSettings]；
@@ -666,6 +790,45 @@ class PrefetchController {
   final NextEpisodePreload _preload = NextEpisodePreload();
   final Set<String> _attemptedKeys = <String>{};
   final Set<String> _attemptedUrls = <String>{};
+  final _ready = <(String, String, String), PlaybackStart>{};
+  PlaybackStart? _active;
+
+  int get servedBytes => _active?.servedBytes ?? 0;
+
+  void releaseActive() {
+    _active?.detach();
+    _active = null;
+  }
+
+  // 只把已就绪的开头交给同一作品、线路和剧集。解析结果、请求头、
+  // 代理方式变更或预取未完成时立即按原方式播放，不等待后台任务。
+  String playbackUrl({
+    required String workId,
+    required String episodeToken,
+    required String rawUrl,
+    required String sourceUrl,
+  }) {
+    releaseActive();
+    final key = (workId, episodeToken, rawUrl);
+    final ready = _ready.remove(key);
+    final relay = LocalRelay.instance;
+    if (ready == null ||
+        ready.expired ||
+        !_settings.enabled ||
+        !relay.running) {
+      return sourceUrl;
+    }
+    final route = relay.playUrl(sourceUrl);
+    if (!relay.isRelayUrl(route) ||
+        (ready.playlist != null
+            ? ready.url != route
+            : ready.url != sourceUrl)) {
+      return sourceUrl;
+    }
+    _active = ready;
+    return ready.attach(route);
+  }
+
   bool _canceled = false;
   String? _workId;
   String? _episodeToken;
@@ -686,7 +849,10 @@ class PrefetchController {
   void updateSettings(PrefetchSettings next) {
     final wasEnabled = _settings.enabled;
     _settings = next;
-    if (!next.enabled && wasEnabled) cancel();
+    if (!next.enabled && wasEnabled) {
+      cancel();
+      _ready.clear();
+    }
   }
 
   /// 换剧 / 换集 / 新播放会话：解除取消并记录当前作品与集。
@@ -822,10 +988,26 @@ class PrefetchController {
     if (urlKey.isNotEmpty) _attemptedUrls.add(urlKey);
     final requestsBefore = _preload.requestCount;
     final bytesBefore = _preload.bytesFetched;
+    // 预估值仅用于判断能否启动，实际读取上限取剩余预算与单集上限的较小者。
+    final limit = [
+      NextEpisodePreload.maxPrefix,
+      env.freeBytes!,
+      if (_settings.spaceLimitMb > 0) _settings.spaceLimitMb * 1024 * 1024,
+      if (_settings.trafficLimitMb > 0)
+        _settings.trafficLimitMb * 1024 * 1024 - env.trafficUsedBytes!,
+    ].reduce(math.min);
     final result = await _preload.prefetch(
       target.url,
       currentChunk: target.currentChunk,
+      byteLimit: limit,
     );
+    if (!_canceled && result.buffer != null) {
+      _ready.removeWhere((_, value) => value.expired);
+      while (_ready.length >= _settings.maxEpisodes && _ready.isNotEmpty) {
+        _ready.remove(_ready.keys.first);
+      }
+      _ready[(target.workId, target.episodeToken, target.url)] = result.buffer!;
+    }
     final requests = _preload.requestCount - requestsBefore;
     final bytes = _preload.bytesFetched - bytesBefore;
     final hit = result.firstSegmentFetched;
@@ -845,7 +1027,7 @@ class PrefetchController {
     return outcome;
   }
 
-  /// 统一预取入口（A 的播放器 80% 进度只调用这一入口）：
+  /// 统一预取入口：
   /// 与 [prefetchAhead] 等价，按当前设置预取接下来 1 集或 2 集首片。
   Future<List<PrefetchEpisodeOutcome>> requestPrefetch({
     required List<PrefetchEpisodeTarget> upcoming,
@@ -1036,6 +1218,8 @@ class PrefetchController {
 
   void dispose() {
     cancel();
+    releaseActive();
+    _ready.clear();
     _preload.reset();
   }
 }

@@ -2,10 +2,12 @@
 library;
 
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
 /// 单个路径的文件系统信息（用于删除前的归属/越界/链接检查）。
@@ -186,8 +188,41 @@ Future<bool> copyFileVerified(String from, String to) async {
   }
 }
 
-/// 默认不猜测剩余空间（返回 null = 未知）；宿主可注入真实查询。
-Future<int?> freeDiskBytes(String dir) async => null;
+/// 首次播放时缓存目录可能尚未创建，查询同一卷上最近的现存父目录。
+Future<int?> freeDiskBytes(String dir) async {
+  if (!Platform.isWindows || dir.trim().isEmpty) return null;
+  try {
+    var folder = Directory(dir).absolute;
+    while (!await folder.exists()) {
+      if (folder.path == folder.parent.path) return null;
+      folder = folder.parent;
+    }
+    final query = DynamicLibrary.open('kernel32.dll')
+        .lookupFunction<
+          Int32 Function(
+            Pointer<Utf16>,
+            Pointer<Uint64>,
+            Pointer<Uint64>,
+            Pointer<Uint64>,
+          ),
+          int Function(
+            Pointer<Utf16>,
+            Pointer<Uint64>,
+            Pointer<Uint64>,
+            Pointer<Uint64>,
+          )
+        >('GetDiskFreeSpaceExW');
+    return using<int?>((arena) {
+      final available = arena<Uint64>();
+      final path = folder.path.toNativeUtf16(allocator: arena);
+      return query(path, available, nullptr, nullptr) != 0
+          ? available.value
+          : null;
+    });
+  } catch (_) {
+    return null;
+  }
+}
 
 /// 读取文件字节（测试与校验辅助）。
 Future<Uint8List> readDownloadBytes(String path) async {
