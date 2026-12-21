@@ -379,7 +379,7 @@ class _JsWorker {
       'headers': res.headers,
       'content': content,
       'status': res.status,
-      'ok': res.status >= 200 && res.status < 400,
+      'ok': !res.transportFailed && res.status >= 200 && res.status < 400,
       'url': url,
     });
   }
@@ -461,6 +461,11 @@ class _JsWorker {
         // ADR 003 §16.12：初始与重定向都只允许 https，封堵 30x 降级到明文。
         httpsOnlyRedirects: true,
       );
+      // curl 超时后仍可能留下半个脚本，错误页也可能是可解析的 JS。
+      // 模块请求不使用 Range，只接受完整的 HTTP 200 响应。
+      if (res.transportFailed || res.status != HttpStatus.ok) {
+        return jsonEncode({'ok': false});
+      }
       source = utf8.decode(res.bodyBytes, allowMalformed: true);
       final trimmed = source.replaceFirst('\uFEFF', '').trim();
       if (trimmed.isEmpty ||
@@ -588,7 +593,7 @@ class _JsWorker {
   // ---------------------------------------------------------------------------
   // 同步 HTTP（curl 子进程）
   // ---------------------------------------------------------------------------
-  _CurlResult _curl({
+  JsCurlResponse _curl({
     required String url,
     required String method,
     required Map<String, String> headers,
@@ -602,9 +607,6 @@ class _JsWorker {
     // 普通业务网络默认 false，保持 http/https 与重定向历史行为。
     bool httpsOnlyRedirects = false,
   }) {
-    // ADR 003 阶段 1：路径解析 / 参数构造 / 进程执行 / 响应解析 / 失败分类
-    // 全部委托给可注入的 [JsCurlHttp]；此处仅保留原有日志口径与 [_CurlResult]
-    // 形状，`_handleNet` / `_handleModule` 的调用与 JSON 契约不变。
     final res = _curlHttp(
       url: url,
       method: method,
@@ -617,7 +619,9 @@ class _JsWorker {
     );
     // 日志/端口里的 URL 一律先脱敏（去 query/fragment/userinfo）。
     final safeUrl = jsCurlSafeUrl(url);
-    if (res.transportFailed) {
+    if (res.transportFailed ||
+        res.status >= 400 ||
+        (httpsOnlyRedirects && res.status != HttpStatus.ok)) {
       // 与历史失败行保持同一前缀（exit/status/url/stderr），并补充结构化原因、
       // 执行器来源与 -k 降级标记，便于阶段 2 在真机日志定位。
       final message =
@@ -661,11 +665,7 @@ class _JsWorker {
         );
       }
     }
-    return _CurlResult(
-      status: res.status,
-      headers: res.headers,
-      bodyBytes: res.bodyBytes,
-    );
+    return res;
   }
 
   /// 把结构化 curl 诊断事件发给主 isolate（ADR 003 §9.2）。
@@ -720,7 +720,8 @@ class _JsWorker {
   void _emitModuleHttpBlocked(String rawUrl) {
     final safeUrl = jsCurlSafeUrl(rawUrl);
     final host = Uri.tryParse(rawUrl)?.host ?? '';
-    final message = 'JS 模块通道拒绝明文 HTTP 代码下载 scheme=http url=$safeUrl';
+    final message =
+        'JS 模块拒绝明文 HTTP，请将入口脚本及依赖地址改为 HTTPS。scheme=http url=$safeUrl';
     debugPrint(message);
     final port = logPort;
     if (port == null) return;
@@ -785,15 +786,4 @@ class _ResolvedModule {
   final String key;
   final String? source;
   final String? url;
-}
-
-class _CurlResult {
-  _CurlResult({
-    required this.status,
-    required this.headers,
-    required this.bodyBytes,
-  });
-  final int status;
-  final Map<String, String> headers;
-  final Uint8List bodyBytes;
 }

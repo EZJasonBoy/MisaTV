@@ -447,7 +447,10 @@ const String spiderJsBootstrap = r'''
   }
   function __moduleWarn(spec, baseUrl, reason) {
     try {
-      var text = '[module] 加载失败 spec=' + spec + ' base=' + String(baseUrl || '') +
+      function safeLocation(value) {
+        return String(value || '').split(/[?#]/)[0].replace(/^((?:https?:)?\/\/)[^/]*@/i, '$1');
+      }
+      var text = '[module] 加载失败 spec=' + safeLocation(spec) + ' base=' + safeLocation(baseUrl) +
         ' reason=' + __errText(reason);
       if (typeof console !== 'undefined' && console.warn) console.warn(text);
       // 同时收集到全局，供 __kniephosInitSpider 的返回体回传给宿主日志（去重、上限 20 条）。

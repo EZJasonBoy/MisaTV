@@ -39,14 +39,12 @@ final _reExportVar = RegExp(
   'export\\s+(const|let|var)\\s+($_idSrc)',
   unicode: true,
 );
-final _reExportDefault = RegExp(r'export\s+default\s*');
-// export class Name [extends X] / export default class Name / export default class。
-// 用 multiline ^ 锚定行首，字符串/注释里的同名文本先经 _maskNonCode 掩掉；
-// 名字位用 (?!extends\b) 排除匿名 `export default class extends X {}` 把
-// 关键字 extends 误当成类名。
+final _reExportDefault = RegExp(r'\bexport\s+default\b');
+// 只改写语句本身，保留掩膜中被替换为空格的前置注释。
+// 类名允许 Unicode 和 $，不能用 ASCII 单词边界截断。
 final _reExportClassDecl = RegExp(
-  '^([ \\t]*)export[ \\t]+(?:(default)[ \\t]+)?class'
-  '(?:[ \\t]+(?!extends\\b)($_idSrc))?\\b',
+  r'(^|[;}])([ \t]*)export\s+(?:(default)\s+)?class\b'
+  '(?:\\s+(?!extends\\b)($_idSrc))?',
   multiLine: true,
   unicode: true,
 );
@@ -165,23 +163,23 @@ String _applyExportClasses(String code, List<String> tail) {
   final masked = _maskNonCode(code);
   final matches = _reExportClassDecl.allMatches(masked).toList();
   for (final m in matches.reversed) {
-    final indent = m.group(1) ?? '';
-    final isDefault = m.group(2) != null;
-    final name = m.group(3);
+    final start = m.start + m.group(1)!.length + m.group(2)!.length;
+    final isDefault = m.group(3) != null;
+    final name = m.group(4);
     final String replacement;
     if (name != null) {
-      replacement = '${indent}class $name';
+      replacement = 'class $name';
       tail.add(
         'module.exports[${_jsonStr(isDefault ? 'default' : name)}] = $name;',
       );
     } else if (isDefault) {
       // 匿名 default class：保留为赋值表达式。
-      replacement = '${indent}module.exports.default = class';
+      replacement = 'module.exports.default = class';
     } else {
       // 非法 ESM（非 default 的匿名 class 导出），仅去 export 避免残留关键字。
-      replacement = '${indent}class';
+      replacement = 'class';
     }
-    code = code.replaceRange(m.start, m.end, replacement);
+    code = code.replaceRange(start, m.end, replacement);
   }
   return code;
 }
@@ -191,7 +189,9 @@ String _applyExportClasses(String code, List<String> tail) {
 String transformToCjs(String source, String moduleName) {
   try {
     if (!RegExp(_hasModuleSyntax).hasMatch(source) &&
-        !source.contains('export default')) {
+        !source.contains('export default') &&
+        !(source.contains('export') &&
+            _reExportClassDecl.hasMatch(_maskNonCode(source)))) {
       return source;
     }
     var code = source;
@@ -264,7 +264,15 @@ String transformToCjs(String source, String moduleName) {
     code = _applyExportClasses(code, tail);
 
     // 5) export default（函数/对象/匿名 class 等剩余形态）
-    code = code.replaceAll(_reExportDefault, 'module.exports.default = ');
+    if (code.contains('default')) {
+      for (final m
+          in _reExportDefault
+              .allMatches(_maskNonCode(code))
+              .toList()
+              .reversed) {
+        code = code.replaceRange(m.start, m.end, 'module.exports.default =');
+      }
+    }
 
     // 6) export function / export async function
     code = code.replaceAllMapped(_reExportFunc, (m) {

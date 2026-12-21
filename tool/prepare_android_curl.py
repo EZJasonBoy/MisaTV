@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and stage the ARM64 curl runtime used by CatVod JS spiders (ADR 003).
+"""Build and stage the Android curl runtime used by CatVod JS spiders (ADR 003).
 
 The JS spider `req()` bridge shells out to a real curl binary. Android 10+
 cannot execute files from the app data directory, so the PIE curl executable is
@@ -11,10 +11,10 @@ binary is trusted):
 
 * curl 8.24.0 source from curl.se (SHA-256 pinned);
 * TLS backend mbedTLS 3.6.8 (3.6 LTS, statically linked, SHA-256 pinned);
-* ABI arm64-v8a, Android platform android-24, NDK 28.2.13676358;
-* the produced PIE executable is validated as ELF64/AArch64/ET_DYN with the
-  ``/system/bin/linker64`` interpreter, then staged as
-  ``android/app/src/main/jniLibs/arm64-v8a/libcurl.so`` (main source set so
+* ABI arm64-v8a or armeabi-v7a, Android platform android-24, NDK 28.2.13676358;
+* the produced PIE executable is validated for the requested ARM ABI and Android
+  interpreter, then staged as
+  ``android/app/src/main/jniLibs/<abi>/libcurl.so`` (main source set so
   both the full and TV flavors package it);
 * the CA bundle and the two licenses are staged into
   ``assets/curl_runtime/`` together with a build manifest.
@@ -78,8 +78,8 @@ MBEDTLS_URLS = (
 )
 MBEDTLS_SHA256 = "bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b"
 
-# CA 包是滚动 URL：固定抓取日与当日字节哈希；上游轮换后需人工更新此常量。
-CA_URL = "https://curl.se/ca/cacert.pem"
+# Pin the dated archive, so upstream CA rotations do not break clean builds.
+CA_URL = "https://curl.se/ca/cacert-2026-12-03.pem"
 CA_FILE = "cacert.pem"
 CA_SHA256 = "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12"
 CA_FETCHED_DATE = "2026-12-20"
@@ -88,7 +88,11 @@ CA_FETCHED_DATE = "2026-12-20"
 # Fixed Android toolchain target
 # ---------------------------------------------------------------------------
 
-ABI = "arm64-v8a"
+# ELF class, e_machine, diagnostic name, Android interpreter.
+TARGETS = {
+    "arm64-v8a": (2, 183, "AArch64", "/system/bin/linker64"),
+    "armeabi-v7a": (1, 40, "ARM", "/system/bin/linker"),
+}
 ANDROID_PLATFORM = "android-24"
 NDK_VERSION = "28.2.13676358"
 CMAKE_VERSION = "3.22.1"
@@ -102,14 +106,17 @@ ALLOWED_NEEDED = frozenset({"libm.so", "libdl.so", "libc.so"})
 CACHE_DIR = ROOT / ".rtcache" / "android-curl"
 DOWNLOAD_DIR = CACHE_DIR / "downloads"
 SOURCE_ROOT = CACHE_DIR / "src"
-BUILD_ROOT = CACHE_DIR / "build"
-MBED_BUILD = BUILD_ROOT / "mbedtls"
-CURL_BUILD = BUILD_ROOT / "curl"
-MBED_INSTALL = CACHE_DIR / "install" / "mbedtls"
-
-JNI_DEST = ROOT / "android" / "app" / "src" / "main" / "jniLibs" / ABI
+JNI_ROOT = ROOT / "android" / "app" / "src" / "main" / "jniLibs"
 ASSET_DEST = ROOT / "assets" / "curl_runtime"
-STAGED_LIB = JNI_DEST / "libcurl.so"
+
+
+def mbed_install(abi: str) -> Path:
+    return CACHE_DIR / "install" / abi / "mbedtls"
+
+
+def curl_build(abi: str) -> Path:
+    return CACHE_DIR / "build" / abi / "curl"
+
 
 USER_AGENT = "MisaTV-Android-curl-builder"
 
@@ -310,11 +317,11 @@ def discover_paths(args: argparse.Namespace) -> tuple[Path, Path, Path, Path]:
     return sdk, ndk, cmake_exe, ninja_exe
 
 
-def android_cmake_common(ndk: Path, ninja_exe: Path) -> dict[str, str]:
+def android_cmake_common(ndk: Path, ninja_exe: Path, abi: str) -> dict[str, str]:
     return {
         "CMAKE_TOOLCHAIN_FILE": str(ndk / "build" / "cmake" / "android.toolchain.cmake"),
         "CMAKE_MAKE_PROGRAM": str(ninja_exe),
-        "ANDROID_ABI": ABI,
+        "ANDROID_ABI": abi,
         "ANDROID_PLATFORM": ANDROID_PLATFORM,
         "ANDROID_STL": "c++_static",
         "CMAKE_BUILD_TYPE": "Release",
@@ -338,18 +345,21 @@ def build_mbedtls(
     ninja_exe: Path,
     source: Path,
     force: bool,
+    abi: str,
 ) -> None:
+    build = CACHE_DIR / "build" / abi / "mbedtls"
+    install = mbed_install(abi)
     if force:
-        shutil.rmtree(MBED_BUILD, ignore_errors=True)
-        shutil.rmtree(MBED_INSTALL, ignore_errors=True)
-    if (MBED_INSTALL / "lib" / "libmbedtls.a").is_file():
+        shutil.rmtree(build, ignore_errors=True)
+        shutil.rmtree(install, ignore_errors=True)
+    if (install / "lib" / "libmbedtls.a").is_file():
         log("Using existing installed static mbedTLS")
         return
 
-    options = android_cmake_common(ndk, ninja_exe)
+    options = android_cmake_common(ndk, ninja_exe, abi)
     options.update(
         {
-            "CMAKE_INSTALL_PREFIX": str(MBED_INSTALL),
+            "CMAKE_INSTALL_PREFIX": str(install),
             "ENABLE_PROGRAMS": "OFF",
             "ENABLE_TESTING": "OFF",
             "USE_STATIC_MBEDTLS_LIBRARY": "ON",
@@ -360,13 +370,13 @@ def build_mbedtls(
         }
     )
     run_command(
-        [cmake_exe, "-S", source, "-B", MBED_BUILD, "-G", "Ninja"]
+        [cmake_exe, "-S", source, "-B", build, "-G", "Ninja"]
         + cmake_configure_args(options)
     )
-    run_command([cmake_exe, "--build", MBED_BUILD, "--parallel"])
-    run_command([cmake_exe, "--install", MBED_BUILD])
+    run_command([cmake_exe, "--build", build, "--parallel"])
+    run_command([cmake_exe, "--install", build])
     for library in ("libmbedtls.a", "libmbedx509.a", "libmbedcrypto.a"):
-        if not (MBED_INSTALL / "lib" / library).is_file():
+        if not (install / "lib" / library).is_file():
             raise SystemExit(f"mbedTLS install did not produce lib/{library}")
 
 
@@ -376,16 +386,19 @@ def build_curl(
     ninja_exe: Path,
     source: Path,
     force: bool,
+    abi: str,
 ) -> Path:
+    build = curl_build(abi)
+    install = mbed_install(abi)
     if force:
-        shutil.rmtree(CURL_BUILD, ignore_errors=True)
+        shutil.rmtree(build, ignore_errors=True)
 
-    curl_exe_candidate = CURL_BUILD / "src" / "curl"
+    curl_exe_candidate = build / "src" / "curl"
     if not force and curl_exe_candidate.is_file():
         log(f"Using existing curl build output {curl_exe_candidate}")
         return curl_exe_candidate
 
-    options = android_cmake_common(ndk, ninja_exe)
+    options = android_cmake_common(ndk, ninja_exe, abi)
     options.update(
         {
             # Static libcurl + static curl tool: the renamed executable must be
@@ -401,10 +414,10 @@ def build_curl(
             "CURL_USE_OPENSSL": "OFF",
             "CURL_USE_MBEDTLS": "ON",
             "MBEDTLS_USE_STATIC_LIBS": "ON",
-            "MBEDTLS_INCLUDE_DIR": str(MBED_INSTALL / "include"),
-            "MBEDTLS_LIBRARY": str(MBED_INSTALL / "lib" / "libmbedtls.a"),
-            "MBEDX509_LIBRARY": str(MBED_INSTALL / "lib" / "libmbedx509.a"),
-            "MBEDCRYPTO_LIBRARY": str(MBED_INSTALL / "lib" / "libmbedcrypto.a"),
+            "MBEDTLS_INCLUDE_DIR": str(install / "include"),
+            "MBEDTLS_LIBRARY": str(install / "lib" / "libmbedtls.a"),
+            "MBEDX509_LIBRARY": str(install / "lib" / "libmbedx509.a"),
+            "MBEDCRYPTO_LIBRARY": str(install / "lib" / "libmbedcrypto.a"),
             # No optional compression / HTTP2 / SSH / PSL dependencies: keeps
             # the cross build hermetic and the binary small.
             "CURL_ZLIB": "OFF",
@@ -433,48 +446,55 @@ def build_curl(
         }
     )
     run_command(
-        [cmake_exe, "-S", source, "-B", CURL_BUILD, "-G", "Ninja"]
+        [cmake_exe, "-S", source, "-B", build, "-G", "Ninja"]
         + cmake_configure_args(options)
     )
-    run_command([cmake_exe, "--build", CURL_BUILD, "--parallel"])
+    run_command([cmake_exe, "--build", build, "--parallel"])
 
-    candidates = [CURL_BUILD / "src" / "curl", CURL_BUILD / "src" / "curl.exe"]
+    candidates = [build / "src" / "curl", build / "src" / "curl.exe"]
     for candidate in candidates:
         if candidate.is_file():
             return candidate
     raise SystemExit(
-        f"curl build finished but executable not found under {CURL_BUILD / 'src'}"
+        f"curl build finished but executable not found under {build / 'src'}"
     )
 
 
 # ---------------------------------------------------------------------------
-# ELF validation (never execute the ARM64 output on the Windows/Linux host)
+# ELF validation (never execute the Android output on the Windows/Linux host)
 # ---------------------------------------------------------------------------
 
-def inspect_elf(path: Path) -> dict[str, object]:
+def inspect_elf(path: Path, abi: str) -> dict[str, object]:
+    elf_class, expected_machine, name, linker = TARGETS[abi]
+    is64 = elf_class == 2
     data = path.read_bytes()
-    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4:6] != b"\x02\x01":
-        raise SystemExit(f"{path} is not a little-endian ELF64 file")
+    if len(data) < 64 or data[:6] != b"\x7fELF" + bytes([elf_class, 1]):
+        raise SystemExit(f"{path} has the wrong ELF class or byte order for {abi}")
     elf_type, machine = struct.unpack_from("<HH", data, 16)
-    if machine != 183:
-        raise SystemExit(f"{path} is not AArch64 (e_machine={machine})")
-    if elf_type != 3:
-        raise SystemExit(f"{path} is not ET_DYN/PIE (e_type={elf_type})")
-
-    phoff = struct.unpack_from("<Q", data, 32)[0]
-    phentsize, phnum = struct.unpack_from("<HH", data, 54)
-    if phentsize != 56 or phoff + phentsize * phnum > len(data):
+    if machine != expected_machine or elf_type != 3:
+        raise SystemExit(f"{path} must be {name} ET_DYN/PIE")
+    phoff = struct.unpack_from("<Q" if is64 else "<I", data, 32 if is64 else 28)[0]
+    phentsize, phnum = struct.unpack_from("<HH", data, 54 if is64 else 42)
+    program = struct.Struct("<IIQQQQQQ" if is64 else "<IIIIIIII")
+    entry = struct.Struct("<QQ" if is64 else "<II")
+    if phentsize != program.size or phoff + phentsize * phnum > len(data):
         raise SystemExit(f"{path} has an invalid program-header table")
 
+    loads: list[tuple[int, int, int]] = []
     interp: bytes | None = None
     dynamic: tuple[int, int] | None = None
     android_api: int | None = None
     for index in range(phnum):
         offset = phoff + index * phentsize
-        kind, _flags, file_offset, _vaddr, _paddr, file_size, _memsz, _align = (
-            struct.unpack_from("<IIQQQQQQ", data, offset)
-        )
-        if kind == 3:  # PT_INTERP
+        header = program.unpack_from(data, offset)
+        # In ELF32 p_flags follows p_memsz, in ELF64 it follows p_type.
+        kind = header[0]
+        file_offset, vaddr, _, file_size = header[2:6] if is64 else header[1:5]
+        if file_size and file_offset + file_size > len(data):
+            raise SystemExit(f"{path} has a truncated segment")
+        if kind == 1:  # PT_LOAD
+            loads.append((vaddr, file_offset, file_size))
+        elif kind == 3:  # PT_INTERP
             interp = data[file_offset : file_offset + file_size].rstrip(b"\0")
         elif kind == 2:  # PT_DYNAMIC
             dynamic = (file_offset, file_size)
@@ -493,13 +513,15 @@ def inspect_elf(path: Path) -> dict[str, object]:
                     android_api = struct.unpack_from("<I", data, desc_offset)[0]
                 cursor = (desc_end + 3) & ~3
 
+    if interp != linker.encode("ascii"):
+        raise SystemExit(f"Expected {linker} for {abi}, got {interp!r}")
     needed: list[str] = []
     if dynamic is not None:
         dyn_offset, dyn_size = dynamic
         tags: dict[int, int] = {}
         needed_values: list[int] = []
-        for offset in range(dyn_offset, dyn_offset + dyn_size, 16):
-            tag, value = struct.unpack_from("<QQ", data, offset)
+        for offset in range(dyn_offset, dyn_offset + dyn_size, entry.size):
+            tag, value = entry.unpack_from(data, offset)
             if tag == 0:
                 break
             tags[tag] = value
@@ -508,14 +530,6 @@ def inspect_elf(path: Path) -> dict[str, object]:
         strtab = tags.get(5)  # DT_STRTAB (virtual address)
         if strtab is not None:
             # Translate vaddr -> file offset via PT_LOAD segments.
-            loads: list[tuple[int, int, int]] = []
-            for index in range(phnum):
-                offset = phoff + index * phentsize
-                kind, _f, file_offset, vaddr, _p, file_size, _m, _a = (
-                    struct.unpack_from("<IIQQQQQQ", data, offset)
-                )
-                if kind == 1:
-                    loads.append((vaddr, file_offset, file_size))
             strtab_offset: int | None = None
             for vaddr, file_offset, file_size in loads:
                 if vaddr <= strtab < vaddr + file_size:
@@ -527,8 +541,8 @@ def inspect_elf(path: Path) -> dict[str, object]:
                     needed.append(data[strtab_offset + value : end].decode("ascii", "replace"))
 
     return {
-        "elfClass": "ELF64",
-        "machine": "AArch64",
+        "elfClass": "ELF64" if is64 else "ELF32",
+        "machine": name,
         "type": "ET_DYN",
         "interpreter": interp.decode("ascii", "replace") if interp else None,
         "androidNoteApi": android_api,
@@ -604,13 +618,9 @@ def stage_outputs(
     curl_source: Path,
     mbed_source: Path,
     manifest: dict[str, object],
+    abi: str,
 ) -> None:
-    elf_info = inspect_elf(curl_exe)
-    if elf_info["interpreter"] != "/system/bin/linker64":
-        raise SystemExit(
-            f"curl executable interpreter is {elf_info['interpreter']!r}, "
-            "expected /system/bin/linker64 (not an Android PIE executable?)"
-        )
+    elf_info = inspect_elf(curl_exe, abi)
     needed = elf_info.get("needed")
     if not isinstance(needed, list) or not needed:
         raise SystemExit(
@@ -630,7 +640,7 @@ def stage_outputs(
         raise SystemExit("curl executable does not embed the expected curl version string")
 
     # 1) jniLibs (main source set: both full and tv flavors).
-    staged_lib = atomic_write(JNI_DEST, "libcurl.so", curl_bytes, executable=True)
+    staged_lib = atomic_write(JNI_ROOT / abi, "libcurl.so", curl_bytes, executable=True)
     lib_sha = sha256_file(staged_lib)
     log(f"Staged {staged_lib} ({staged_lib.stat().st_size} bytes, sha256={lib_sha})")
 
@@ -682,8 +692,9 @@ def stage_outputs(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Build and stage the Android arm64 curl runtime for JS spiders."
+        description="Build and stage the Android curl runtime for JS spiders."
     )
+    parser.add_argument("--abi", choices=TARGETS, default="arm64-v8a")
     parser.add_argument(
         "--force",
         action="store_true",
@@ -701,6 +712,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    abi = args.abi
     _sdk, ndk, cmake_exe, ninja_exe = discover_paths(args)
     log(f"NDK   : {ndk}")
     log(f"CMake : {cmake_exe}")
@@ -714,7 +726,7 @@ def main() -> None:
     mbed_source = extract_archive(mbed_archive, SOURCE_ROOT, MBEDTLS_SOURCE_DIR)
 
     if args.skip_build:
-        curl_exe = CURL_BUILD / "src" / "curl"
+        curl_exe = curl_build(abi) / "src" / "curl"
         if not curl_exe.is_file():
             raise SystemExit(
                 f"--skip-build needs an existing build output at {curl_exe}; "
@@ -722,8 +734,8 @@ def main() -> None:
             )
         log(f"Skip build; reusing {curl_exe}")
     else:
-        build_mbedtls(cmake_exe, ndk, ninja_exe, mbed_source, args.force)
-        curl_exe = build_curl(cmake_exe, ndk, ninja_exe, curl_source, args.force)
+        build_mbedtls(cmake_exe, ndk, ninja_exe, mbed_source, args.force, abi)
+        curl_exe = build_curl(cmake_exe, ndk, ninja_exe, curl_source, args.force, abi)
 
     cmake_version = capture_text([cmake_exe, "--version"]).splitlines()[0]
     # ADR 003 §16.10：入包 manifest 是随 APK 分发的公开制品，禁止包含主机构建
@@ -733,7 +745,7 @@ def main() -> None:
     manifest: dict[str, object] = {
         "schemaVersion": 1,
         "builtAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "target": {"abi": ABI, "androidPlatform": ANDROID_PLATFORM},
+        "target": {"abi": abi, "androidPlatform": ANDROID_PLATFORM},
         "toolchain": {
             "ndkVersion": NDK_VERSION,
             "cmakeVersion": cmake_version,
@@ -763,13 +775,12 @@ def main() -> None:
             "source": CA_URL,
             "sha256": CA_SHA256,
             "fetchedDate": CA_FETCHED_DATE,
-            "note": "Rolling curl.se CA bundle; pin is updated manually after verification.",
+            "note": "Dated curl.se CA bundle, checked against the pinned SHA-256.",
         },
     }
 
-    stage_outputs(curl_exe, ca_file, curl_source, mbed_source, manifest)
-    log("Android arm64 curl runtime staged successfully.")
-    log(f"  binary: {STAGED_LIB}")
+    stage_outputs(curl_exe, ca_file, curl_source, mbed_source, manifest, abi)
+    log(f"Android {abi} curl runtime staged successfully.")
     log(f"  assets: {ASSET_DEST}")
 
 

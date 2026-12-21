@@ -88,17 +88,15 @@ jobs:
       - name: Install pinned NDK and CMake for curl runtime
         # ADR 003 §16：TV 端同样会执行 type=3 JS 源，curl 运行时放 main 源集，
         # full/tv 共用。需要固定 NDK 28.2.13676358 与 SDK CMake 3.22.1。
-        if: matrix.abi == 'arm64-v8a'
         run: |
           sdkmanager="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
           "$sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1"
 
-      - name: Build and stage Android ARM64 curl runtime
+      - name: Build and stage Android curl for this TV ABI
         # 必须在 pub get / flutter build 前就位：pubspec 声明了
         # assets/curl_runtime/，且 CA/许可证/manifest 要在构建时打进 APK。
-        if: matrix.abi == 'arm64-v8a'
-        run: python3 tool/prepare_android_curl.py
+        run: python3 tool/prepare_android_curl.py --abi "${{ matrix.abi }}"
 
       - name: Install dependencies
         run: flutter pub get
@@ -110,7 +108,7 @@ jobs:
         id: signing
         # 与全功能版共用同一个 keystore：TV 版是独立包名，但签名一致，
         # 以后若要改名/合并也不会出现「签名冲突」。
-        # 非发布场景缺 secret 时与全功能版一致降级为 debug 签名（ADR 003 §16.15）。
+        # 仅 fork 手动构建无标签验证包且缺 secret 时与全功能版一致降级为 debug 签名（ADR 003 §16.15）。
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
@@ -118,6 +116,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           EVENT_NAME: ${{ github.event_name }}
+          IS_FORK: ${{ github.event.repository.fork }}
         run: |
           missing=""
           [ -z "$KEYSTORE_B64" ]  && missing="$missing ANDROID_KEYSTORE_BASE64"
@@ -125,8 +124,8 @@ jobs:
           [ -z "$KEY_ALIAS" ]      && missing="$missing ANDROID_KEY_ALIAS"
           [ -z "$KEY_PASSWORD" ]   && missing="$missing ANDROID_KEY_PASSWORD"
           if [ -n "$missing" ]; then
-            if [ "$EVENT_NAME" = "release" ] || [ -n "$RELEASE_TAG" ]; then
-              echo "::error::发布构建缺少签名 secret:$missing"
+            if [ "$IS_FORK" != "true" ] || [ "$EVENT_NAME" != "workflow_dispatch" ] || [ -n "$RELEASE_TAG" ]; then
+              echo "::error::缺少正式签名配置，仅允许 fork 手动构建无标签验证包：$missing"
               exit 1
             fi
             echo "::warning::缺少签名 secret:$missing，降级为 debug 签名（仅限真机验证，不可发布）"
@@ -269,20 +268,23 @@ jobs:
 
       - name: Verify bundled Android curl runtime
         # ADR 003：TV 包也必须带 main 源集的 libcurl.so 与 curl_runtime 资产。
-        # 只做 ELF 结构与 zip 条目校验，不运行 arm64 二进制。
-        if: matrix.abi == 'arm64-v8a'
+        # 只校验 ELF 和 ZIP 条目，不在构建机运行 Android 程序。
+        env:
+          ABI: ${{ matrix.abi }}
         run: |
           apk=build/app/outputs/flutter-apk/app-tv-release.apk
           work=$(mktemp -d)
           unzip -o -q "$apk" \
-            'lib/arm64-v8a/libcurl.so' \
+            "lib/$ABI/libcurl.so" \
             'assets/flutter_assets/assets/curl_runtime/*' -d "$work"
-          so="$work/lib/arm64-v8a/libcurl.so"
-          test -f "$so" || { echo "::error::TV APK 缺少 lib/arm64-v8a/libcurl.so"; exit 1; }
-          file "$so"
-          readelf -h "$so" | grep -Eq 'Type:.*DYN' || { echo "::error::TV libcurl.so 不是 ET_DYN/PIE"; exit 1; }
-          readelf -h "$so" | grep -Eq 'Machine:.*AArch64' || { echo "::error::TV libcurl.so 不是 AArch64"; exit 1; }
-          readelf -l "$so" | grep -q '/system/bin/linker64' || { echo "::error::TV libcurl.so 缺少 linker64 PT_INTERP"; exit 1; }
+          so="$work/lib/$ABI/libcurl.so"
+          test -f "$so" || { echo "::error::TV APK 缺少 lib/$ABI/libcurl.so"; exit 1; }
+          python3 - "$so" "$ABI" <<'PY'
+          import sys
+          from pathlib import Path
+          from tool.prepare_android_curl import inspect_elf
+          print(inspect_elf(Path(sys.argv[1]), sys.argv[2]))
+          PY
           # ADR 003 §16.8：DT_NEEDED 白名单（只允许 Android 系统自带库）。
           needed_list="$(readelf -d "$so" | awk -F'[][]' '/NEEDED/ {print $2}')"
           echo "TV DT_NEEDED: ${needed_list}"

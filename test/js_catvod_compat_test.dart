@@ -1523,6 +1523,35 @@ export default {
       expect(out['proto'], isTrue);
     }, skip: skipReason);
 
+    test('中文类名、同一行多个导出和跨行注释后导出可在 QuickJS 实例化', () {
+      const code =
+          'export class 站点 {}; export class Next extends 站点 {}\n'
+          '/* first line\n */ export class Last extends Next {}\n'
+          'export default class 入口 extends Last {}';
+      final js = newRuntime(
+        modules: {'https://example.com/m.js': transformToCjs(code, 'm.js')},
+      );
+      final result = js.evaluate(
+        '(function(){var m = require("https://example.com/m.js");'
+        'return new m.default() instanceof m.站点 && new m.Last() instanceof m.Next;})()',
+      );
+      expect(result.isError, isFalse, reason: result.stringResult);
+      expect(result.stringResult, 'true');
+    }, skip: skipReason);
+
+    test('导出转换保留字符串和注释中的 default 文本', () {
+      const src =
+          '/* header */ export class A {}\n'
+          'const msg = "export default class A {}";\n'
+          '// export default class Comment {}\n'
+          'export default "hello";';
+      final result = transformToCjs(src, 'a.js');
+      expect(result, contains('/* header */ class A {}'));
+      expect(result, contains('"export default class A {}"'));
+      expect(result, contains('// export default class Comment {}'));
+      expect(result, contains('module.exports.default = "hello"'));
+    });
+
     test('TC-ESM-03 export default class Name：类声明保留并挂 default，类名外露', () {
       final cjs = transformToCjs(
         'export default class X {\n'

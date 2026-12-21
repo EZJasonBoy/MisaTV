@@ -154,7 +154,7 @@ jobs:
         #   ANDROID_KEY_PASSWORD      密钥密码
         #
         # 发布场景（release 事件 / 指定 release_tag）必须齐全，缺一即失败。
-        # 非发布场景缺 secret 时降级为 debug 签名（ADR 003 §16.15）：产出 AOT+R8
+        # 仅 fork 手动构建无标签验证包且缺 secret 时降级为 debug 签名（ADR 003 §16.15）：产出 AOT+R8
         # 同形态的「验证用」包，可装真机但不可对外分发，也不会挂到 Release。
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -163,6 +163,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           EVENT_NAME: ${{ github.event_name }}
+          IS_FORK: ${{ github.event.repository.fork }}
         run: |
           missing=""
           [ -z "$KEYSTORE_B64" ]  && missing="$missing ANDROID_KEYSTORE_BASE64"
@@ -170,8 +171,8 @@ jobs:
           [ -z "$KEY_ALIAS" ]      && missing="$missing ANDROID_KEY_ALIAS"
           [ -z "$KEY_PASSWORD" ]   && missing="$missing ANDROID_KEY_PASSWORD"
           if [ -n "$missing" ]; then
-            if [ "$EVENT_NAME" = "release" ] || [ -n "$RELEASE_TAG" ]; then
-              echo "::error::发布构建缺少签名 secret:$missing"
+            if [ "$IS_FORK" != "true" ] || [ "$EVENT_NAME" != "workflow_dispatch" ] || [ -n "$RELEASE_TAG" ]; then
+              echo "::error::缺少正式签名配置，仅允许 fork 手动构建无标签验证包：$missing"
               echo "release 包必须用固定 keystore 签名，否则用户无法覆盖安装。"
               echo "请在仓库 Settings → Secrets and variables → Actions 里补齐。"
               exit 1

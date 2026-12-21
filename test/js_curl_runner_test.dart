@@ -891,6 +891,47 @@ void main() {
       expect(runner.calls.length, 1);
     });
 
+    for (final (exit, status) in [
+      (28, 200),
+      (0, 206),
+      (0, 302),
+      (0, 404),
+      (0, 503),
+    ]) {
+      test('模块下载 exit=$exit HTTP $status 拒绝残留内容，重试成功后才缓存', () {
+        var attempts = 0;
+        final runner = FakeCurlRunner((call) {
+          attempts++;
+          _writeArtifacts(
+            call,
+            body: utf8.encode('export const n = $attempts;'),
+          );
+          return attempts == 1
+              ? _proc(exit, httpStatus: status)
+              : _proc(0, httpStatus: 200);
+        });
+        final worker = newHarness(runner: runner);
+        Map load() => jsonDecode(
+          worker.handleModule({'spec': 'https://example.com/m.js'}),
+        ) as Map;
+        expect(load()['ok'], isFalse);
+        final good = load();
+        expect(good['ok'], isTrue);
+        expect(good['source'], contains('n = 2'));
+        expect(load(), good);
+        expect(attempts, 2);
+      });
+    }
+
+    test('curl 错误详情中的 URL 不保留账号、参数和片段', () {
+      expect(
+        sanitizeJsCurlDiagnostic(
+          'failed https://u:p@example.com/m.js?token=abc#x',
+        ),
+        'failed https://example.com/m.js',
+      );
+    });
+
     test('TC-CURL-22 空/空白/HTML/{"code":404 模块响应均 ok:false 且不缓存', () {
       final bodies = <String>[
         '',

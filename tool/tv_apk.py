@@ -36,7 +36,7 @@ def plan(pubspec, tag="", existing=()):
 def verify(archive, abi):
     python = TARGETS[abi][1]
     required = {
-        "libflutter.so", "libapp.so", f"libpython{python}.so",
+        "libflutter.so", "libapp.so", "libcurl.so", f"libpython{python}.so",
         "libchaquopy_java.so", "libfastdev_quickjs_runtime.so",
         "libfvp.so", "libmdk.so", "libffmpeg.so",
     }

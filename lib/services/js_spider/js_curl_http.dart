@@ -389,6 +389,10 @@ String sanitizeJsCurlDiagnostic(String text) {
     RegExp(r'(authorization|cookie)\s*:\s*[^\r\n]*', caseSensitive: false),
     (m) => '${m.group(1)}: ***',
   );
+  s = s.replaceAllMapped(
+    RegExp(r'https?://[^\s]+', caseSensitive: false),
+    (m) => jsCurlSafeUrl(m[0]!),
+  );
   if (s.length > 500) s = s.substring(0, 500);
   return s;
 }
@@ -774,7 +778,7 @@ class JsCurlHttp {
     final bool noProcess = proc == null;
     if (noProcess) {
       failureKind = JsCurlFailureKind.spawnError;
-    } else if (exitCode != 0 || status == 0) {
+    } else if (exitCode != 0 || status == 0 || status >= 400) {
       failureKind = classifyJsCurlFailure(
         exitCode: exitCode,
         stderr: stderrText,

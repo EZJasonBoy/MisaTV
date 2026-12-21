@@ -99,6 +99,7 @@ MisaTV 不内置影视源、直播源或解析接口。首次启动阅读使用�
 
 - 支持 TVBox JSON（链接、粘贴、本地文件、目录、ZIP、多仓）、CMS XML / JSON 接口、部分 Kazumi 规则源、本地 Python 蜘蛛及兼容的 CatVod 在线接口。
 - 支持 JavaScript（QuickJS）、Python、JAR / DEX 和 Node CatVod 蜘蛛。平台运行时有所区别，详见[随包运行时](#随包运行时与平台隔离)。
+- 远程 JavaScript 模块需要 HTTPS。若日志提示拒绝明文 HTTP，请将入口脚本和依赖地址一并迁移到 HTTPS，或使用可信的本地脚本包。普通视频和接口请求不受这一模块规则限制。
 - 支持订阅刷新、批量管理、站点检测、字段编辑、适配本地包路径和删除记录保护。
 - 多源并发聚合搜索、结果流式返回、搜索当前指定站点、线路与来源标识。
 - 影片分类、筛选、剧集详情、豆瓣元数据补全、海报兜底、收藏和历史记录。
@@ -249,10 +250,13 @@ flutter build macos --release
 
 macOS 正式 CI 当前构建并压缩 `.app`，尚未接入上述运行时准备及复制流程。参见 [macOS CI](.github/workflows/build-macos.yml)。
 
+Android 两个版本都需要在 Android SDK 中安装 NDK 28.2.13676358 和 CMake 3.22.1。请按目标架构准备 curl，再构建对应的 APK。
+
 **Android 全功能版**（Android SDK、JDK 17、Python 3.12）
 
 ```bash
 python3 tool/prepare_android_node_runtime.py
+python3 tool/prepare_android_curl.py --abi arm64-v8a
 flutter run --flavor full
 flutter build apk --release --flavor full --target-platform android-arm64
 ```
@@ -260,10 +264,12 @@ flutter build apk --release --flavor full --target-platform android-arm64
 **Android TV 精简版**
 
 ```bash
+python3 tool/prepare_android_curl.py --abi arm64-v8a
 flutter build apk --release --flavor tv --target lib/main_tv.dart \
   --target-platform android-arm64 --dart-define=MISA_TV=true
 
 # 32 位电视兼容版需要 Python 3.11，单独构建
+python3 tool/prepare_android_curl.py --abi armeabi-v7a
 flutter build apk --release --flavor tv --target lib/main_tv.dart \
   --target-platform android-arm --dart-define=MISA_TV=true
 ```
