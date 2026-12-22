@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_title_bar.dart';
 import '../../app.dart';
 import '../../models/dav.dart';
 import '../../models/vod.dart';
@@ -128,7 +129,7 @@ class _DavBrowsePageState extends State<DavBrowsePage> {
     final theme = Theme.of(context);
     final data = _data;
     return Scaffold(
-      appBar: AppBar(
+      appBar: windowPageToolbar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,

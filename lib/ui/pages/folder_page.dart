@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_title_bar.dart';
 import '../../app.dart';
 import '../../models/site_config.dart';
 import '../../models/vod.dart';
@@ -142,7 +143,7 @@ class _FolderBrowsePageState extends State<FolderBrowsePage> {
         if (!didPop) _back();
       },
       child: Scaffold(
-        appBar: AppBar(
+        appBar: windowPageToolbar(
           leading: IconButton(
             tooltip: _stack.length > 1 ? '返回上一级' : '返回',
             onPressed: _back,

@@ -11,6 +11,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../widgets/app_title_bar.dart';
 import '../../app.dart';
 import '../../models/tv_assist_contract.dart';
 import '../../services/tv_assist_host/tv_assist_session_host.dart';
@@ -60,7 +61,7 @@ class _TvAssistHostPageState extends State<TvAssistHostPage> {
     final theme = Theme.of(context);
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(
+      appBar: windowPageToolbar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         title: const Text('手机协助'),

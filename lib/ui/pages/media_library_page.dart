@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_title_bar.dart';
 import '../../app.dart';
 import '../../core/errors/app_error.dart';
 import '../../models/media_server.dart';
@@ -593,7 +594,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     final local = _local;
     final blocked = local != null && !local.allowed;
     return Scaffold(
-      appBar: AppBar(
+      appBar: windowPageToolbar(
         title: _localTab
             ? const Text('本地视频')
             : (server == null ? const Text('媒体库') : Text(server.name)),

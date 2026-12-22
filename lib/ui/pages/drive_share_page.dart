@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:url_launcher/url_launcher.dart';
 
+import '../widgets/app_title_bar.dart';
 import '../../app.dart';
 import '../../services/drive/share_listing.dart';
 import '../../services/drive/baidu_native.dart';
@@ -187,7 +188,7 @@ class _DriveSharePageState extends State<DriveSharePage> {
     final listing = _listing;
     final error = _error;
     return Scaffold(
-      appBar: AppBar(
+      appBar: windowPageToolbar(
         title: const Text('播放详情'),
         actions: [
           IconButton(

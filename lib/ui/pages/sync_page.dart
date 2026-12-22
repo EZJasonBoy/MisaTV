@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../widgets/app_title_bar.dart';
 import '../../app.dart';
 import '../../core/errors/app_error.dart';
 import '../../services/webdav/dav_service.dart';
@@ -317,7 +318,7 @@ class _SyncPageState extends State<SyncPage> {
     final running = app.lanServer.running;
 
     return Scaffold(
-      appBar: AppBar(
+      appBar: windowPageToolbar(
         title: const Text('多端同步'),
         actions: [
           if (_busy)

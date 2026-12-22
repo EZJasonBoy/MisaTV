@@ -1,6 +1,7 @@
 // MISA-05-02 C0：私人媒体库索引页（成员门禁、离线状态、疑似移动、纠错与真实播放）。
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_title_bar.dart';
 import '../../app.dart';
 import '../../models/viewer_identity.dart';
 import '../../services/media/local_media_scan_source.dart';
@@ -131,7 +132,7 @@ class _MediaLibraryIndexPageState extends State<MediaLibraryIndexPage> {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     return Scaffold(
-      appBar: AppBar(title: const Text('私人媒体库')),
+      appBar: windowPageToolbar(title: const Text('私人媒体库')),
       body: SafeArea(
         child: ListenableBuilder(
           listenable: controller,

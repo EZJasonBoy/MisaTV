@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_title_bar.dart';
 import '../../app.dart';
 import '../../models/download_task.dart';
 import '../../models/viewer_identity.dart' show ViewerKind;
@@ -1070,7 +1071,7 @@ class _VideoDownloadsPageState extends State<VideoDownloadsPage> {
         final dir = videoDownloadDir();
         final remaining = _remainingBytes;
         return Scaffold(
-          appBar: AppBar(
+          appBar: windowPageToolbar(
             title: const Text('下载管理'),
             actions: [
               PopupMenuButton<String>(

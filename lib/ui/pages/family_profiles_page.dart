@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:file_selector/file_selector.dart' show XTypeGroup;
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_title_bar.dart';
 import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../models/viewer_identity.dart';
@@ -50,7 +51,7 @@ class _FamilyProfilesPageState extends State<FamilyProfilesPage> {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('家庭档案')),
+      appBar: windowPageToolbar(title: const Text('家庭档案')),
       body: SafeArea(
         child: AnimatedBuilder(
           animation: app,

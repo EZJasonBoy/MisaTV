@@ -75,12 +75,28 @@ PreferredSizeWidget windowPageAppBar({
   required String title,
   Widget? leading,
   List<Widget> actions = const [],
+}) => windowPageToolbar(
+  title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+  leading: leading,
+  actions: actions,
+);
+
+PreferredSizeWidget windowPageToolbar({
+  required Widget title,
+  Widget? leading,
+  List<Widget> actions = const [],
+  PreferredSizeWidget? bottom,
+  Color? backgroundColor,
+  Color? foregroundColor,
 }) {
   final desktop =
       hasCustomWindowChrome && defaultTargetPlatform == TargetPlatform.windows;
   final bar = AppBar(
     leading: leading,
-    title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+    title: title,
+    bottom: bottom,
+    backgroundColor: backgroundColor,
+    foregroundColor: foregroundColor,
     titleSpacing: desktop ? 8 : null,
     actions: [...actions, if (desktop) const _WindowCaptionButtons()],
   );

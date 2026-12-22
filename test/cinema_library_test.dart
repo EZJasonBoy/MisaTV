@@ -28,6 +28,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:kniephos/models/viewer_identity.dart';
 import 'package:kniephos/services/viewer/member_runtime.dart';
 import 'package:kniephos/ui/pages/library_page.dart';
+import 'package:kniephos/ui/pages/media_library_page.dart';
+import 'package:kniephos/ui/pages/media_library_index_page.dart';
+import 'package:kniephos/ui/pages/sync_page.dart';
+import 'package:kniephos/ui/pages/video_downloads_page.dart';
 
 const _site = SourceBean(
   key: 'demo',
@@ -178,6 +182,20 @@ void main() {
           }
         }
         expect(tester.takeException(), isNull);
+      }
+
+      for (final (page, title) in [
+        (const SyncPage(), '多端同步'),
+        (const VideoDownloadsPage(), '下载管理'),
+        (const MediaLibraryPage(), '媒体库'),
+        (const MediaLibraryIndexPage(), '私人媒体库'),
+      ]) {
+        appNavigatorKey.currentState!.push(
+          MaterialPageRoute<void>(builder: (_) => page),
+        );
+        await tester.pumpAndSettle();
+        await checkBar(title);
+        await tap(find.byType(BackButton));
       }
 
       await tap(find.byKey(const Key('library-open-viewing-stats')));

@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_title_bar.dart';
 import '../../app.dart';
 import '../../core/errors/app_error.dart';
 import '../../models/download_task.dart';
@@ -115,7 +116,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
         final theme = Theme.of(context);
         final tasks = manager.tasks;
         return Scaffold(
-          appBar: AppBar(
+          appBar: windowPageToolbar(
             title: const Text('下载管理'),
             actions: [
               IconButton(
