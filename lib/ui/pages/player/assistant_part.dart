@@ -726,6 +726,14 @@ extension _AssistantPart on _PlayerPageState {
 
   Widget _gestureLockOverlay(BuildContext context) {
     if (!_gestureLocked) return const SizedBox.shrink();
+    if (_androidPhone) {
+      return Positioned.fill(
+        child: _PhoneLockOverlay(
+          onUnlock: _unlockGestures,
+          onExit: _requestExit,
+        ),
+      );
+    }
     return Positioned.fill(
       child: Material(
         color: Colors.black.withValues(alpha: 0.35),
@@ -931,7 +939,7 @@ extension _AssistantPart on _PlayerPageState {
     }
     final active = switch (id) {
       ChromeActionId.danmaku => _danmakuEnabled,
-      ChromeActionId.subtitles => _subtitleStatus.isNotEmpty,
+      ChromeActionId.subtitles => !_subtitleMuted && _subtitleStatus.isNotEmpty,
       ChromeActionId.skip => _skipIntro > 0 || _skipOutro > 0,
       ChromeActionId.details => _detailsVisible,
       _ => false,
@@ -1005,7 +1013,78 @@ extension _AssistantPart on _PlayerPageState {
     _toast('已复制视频链接');
   }
 
+  Widget _phoneTrackTile(BuildContext sheet, ChromeActionId id) {
+    final danmaku = id == ChromeActionId.danmaku;
+    final label = _chromeActionLabel(id);
+    void settings() {
+      Navigator.of(sheet).pop();
+      unawaited(danmaku ? _showDanmakuPanel() : _showSubtitlePanel());
+    }
+
+    return StatefulBuilder(
+      builder: (ctx, refresh) {
+        final loaded = _subtitleStatus.isNotEmpty || _activeSubtitle != null;
+        final enabled = danmaku ? _danmakuEnabled : loaded && !_subtitleMuted;
+        final status = enabled
+            ? '已开启'
+            : danmaku || _subtitleMuted || _subtitleMode == 'off'
+            ? '已关闭'
+            : '未加载';
+        return PlayerSheetTile(
+          key: ValueKey('more-action-${id.name}'),
+          leading: Icon(_chromeActionIcon(id)),
+          title: label,
+          subtitle: status,
+          onTap: settings,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Semantics(
+                label: '$label开关，$status',
+                child: Switch(
+                  key: ValueKey('more-toggle-${id.name}'),
+                  value: enabled,
+                  onChanged: (value) {
+                    if (danmaku) {
+                      unawaited(_toggleDanmaku());
+                    } else if (!loaded) {
+                      settings();
+                      return;
+                    } else {
+                      final controller = _controller;
+                      if (controller == null ||
+                          !controller.value.isInitialized) {
+                        return;
+                      }
+                      // 保留已选字幕、临时文件和偏移，仅切换内核的活动轨。
+                      if (!PlayerKernelHooks.setSubtitleTracks(
+                        controller,
+                        value ? [_activeSubtitle ?? 0] : const [],
+                      )) {
+                        _toast('当前播放内核无法切换字幕');
+                        return;
+                      }
+                      _subtitlePreviewSeq++;
+                      _setState(() => _subtitleMuted = !value);
+                    }
+                    refresh(() {});
+                  },
+                ),
+              ),
+              IconButton(
+                tooltip: '$label设置',
+                icon: const Icon(Icons.tune_rounded),
+                onPressed: settings,
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> _showMoreMenu() {
+    if (_androidPhone && !_live) _syncPhoneSubtitle();
     final canCopy = _currentVideoLink != null;
     return showPlayerSheet<void>(
       context,
@@ -1017,18 +1096,23 @@ extension _AssistantPart on _PlayerPageState {
           children: [
             for (final id in _chromePrefs.visibleOrder)
               if (id != ChromeActionId.quality && _chromeActionAvailable(id))
-                PlayerSheetTile(
-                  key: ValueKey('more-action-${id.name}'),
-                  leading: Icon(_chromeActionIcon(id)),
-                  title: _chromeActionLabel(id),
-                  subtitle: id == ChromeActionId.settings
-                      ? '画面比例 / 长按快进倍率 / 音轨 / 下载与无痕'
-                      : null,
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    _runChromeAction(id);
-                  },
-                ),
+                if (_androidPhone &&
+                    (id == ChromeActionId.danmaku ||
+                        id == ChromeActionId.subtitles))
+                  _phoneTrackTile(ctx, id)
+                else
+                  PlayerSheetTile(
+                    key: ValueKey('more-action-${id.name}'),
+                    leading: Icon(_chromeActionIcon(id)),
+                    title: _chromeActionLabel(id),
+                    subtitle: id == ChromeActionId.settings
+                        ? '画面比例 / 长按快进倍率 / 音轨 / 下载与无痕'
+                        : null,
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _runChromeAction(id);
+                    },
+                  ),
             if (!_live && !_chromePrefs.isVisible(ChromeActionId.quality))
               PlayerSheetTile(
                 key: const ValueKey('more-action-quality'),
@@ -1406,6 +1490,100 @@ class _CaptureShortcutDialogState extends State<_CaptureShortcutDialog> {
                 },
           child: const Text('保存'),
         ),
+      ],
+    );
+  }
+}
+
+class _PhoneLockOverlay extends StatefulWidget {
+  const _PhoneLockOverlay({required this.onUnlock, required this.onExit});
+
+  final VoidCallback onUnlock;
+  final VoidCallback onExit;
+
+  @override
+  State<_PhoneLockOverlay> createState() => _PhoneLockOverlayState();
+}
+
+class _PhoneLockOverlayState extends State<_PhoneLockOverlay> {
+  Timer? _timer;
+  bool _visible = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible = true;
+    _scheduleHide();
+  }
+
+  void _scheduleHide() {
+    _timer?.cancel();
+    if (MediaQuery.accessibleNavigationOf(context)) return;
+    _timer = Timer(const Duration(seconds: 2), () {
+      setState(() => _visible = false);
+    });
+  }
+
+  void _reveal() {
+    if (!_visible) setState(() => _visible = true);
+    _scheduleHide();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: Semantics(
+            label: '手势已锁定，轻触显示解锁与退出',
+            button: true,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _reveal,
+            ),
+          ),
+        ),
+        if (_visible)
+          SafeArea(
+            minimum: const EdgeInsets.all(8),
+            child: Align(
+              alignment: Alignment.topRight,
+              child: Material(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(24),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(width: 14),
+                    const Text(
+                      '已锁定',
+                      style: TextStyle(color: Colors.white, fontSize: 13),
+                    ),
+                    IconButton(
+                      key: const Key('player-unlock-button'),
+                      tooltip: '解锁',
+                      color: Colors.white,
+                      onPressed: widget.onUnlock,
+                      icon: const Icon(Icons.lock_open_rounded, size: 21),
+                    ),
+                    IconButton(
+                      key: const Key('player-lock-exit'),
+                      tooltip: '退出播放',
+                      color: Colors.white,
+                      onPressed: widget.onExit,
+                      icon: const Icon(Icons.exit_to_app_rounded, size: 20),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }

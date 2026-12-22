@@ -21,6 +21,7 @@ extension _PlayerSubtitleExt on _PlayerPageState {
     _sidecars = const [];
     _subtitleTracks = const [];
     _activeSubtitle = null;
+    _subtitleMuted = false;
     _subtitleMode = 'auto';
     _subtitleStatus = '';
     _subtitleOffsetMs = 0;
@@ -202,6 +203,28 @@ extension _PlayerSubtitleExt on _PlayerPageState {
     );
   }
 
+  // 手机端不自动改写内核选轨。打开更多时同步内核自行选中的内嵌字幕。
+  void _syncPhoneSubtitle() {
+    final controller = _controller;
+    if (controller == null ||
+        !controller.value.isInitialized ||
+        _subtitleMuted ||
+        _subtitleStatus.isNotEmpty ||
+        _subtitleMode == 'off') {
+      return;
+    }
+    if (_subtitleTracks.isEmpty) _readSubtitleTracks(controller);
+    if (_subtitleTracks.isEmpty) return;
+    try {
+      final index = controller.getActiveSubtitleTracks()?.firstOrNull;
+      if (index == null || index < 0 || index >= _subtitleTracks.length) return;
+      _activeSubtitle = index;
+      _subtitleStatus = _subtitleTracks[index].displayName(_subtitleTracks);
+    } catch (_) {
+      // 非 fvp 播放器可能不支持查询。
+    }
+  }
+
   Future<void> _showSubtitlePanel() async {
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) {
@@ -210,21 +233,23 @@ extension _PlayerSubtitleExt on _PlayerPageState {
     }
     final current = _subtitleGuard(controller);
     var choice = <String, String>{'mode': 'online'};
-    if (_embeddedEnabled || _sidecars.isNotEmpty) {
-      if (_embeddedEnabled && _subtitleTracks.isEmpty) {
+    if (_androidPhone || _embeddedEnabled || _sidecars.isNotEmpty) {
+      if ((_androidPhone || _embeddedEnabled) &&
+          _subtitleTracks.isEmpty &&
+          _subtitleSourceText == null) {
         _readSubtitleTracks(controller);
       }
       final originalOffset = _subtitleOffsetMs;
-      final hadExternal = _subtitleSourceText != null;
+      final hadExternal = !_subtitleMuted && _subtitleSourceText != null;
       final selected = await showPlayerSubtitleMenu(
         context,
         tracks: _subtitleTracks,
         sidecars: [for (final track in _sidecars) track.name],
-        mode: _subtitleMode,
-        activeIndex: _activeSubtitle,
-        status: _subtitleStatus,
+        mode: _subtitleMuted ? 'off' : _subtitleMode,
+        activeIndex: _subtitleMuted ? null : _activeSubtitle,
+        status: _subtitleMuted ? '' : _subtitleStatus,
         offsetMs: originalOffset,
-        offsetEnabled: _subtitleOffsetAvailable,
+        offsetEnabled: !_subtitleMuted && _subtitleOffsetAvailable,
         onOffsetPreview: (ms) {
           unawaited(_previewSubtitleOffset(controller, ms));
         },
@@ -272,7 +297,7 @@ extension _PlayerSubtitleExt on _PlayerPageState {
         currentName: _subtitleStatus,
         onClear: () {
           if (!current()) return;
-          if (_embeddedEnabled) {
+          if (_embeddedEnabled || _androidPhone) {
             unawaited(_selectSubtitle(controller, const {'mode': 'off'}));
             return;
           }
@@ -455,6 +480,7 @@ extension _PlayerSubtitleExt on _PlayerPageState {
         PlayerKernelHooks.setSubtitleTracks(controller, const [0]);
         _setState(() {
           _activeSubtitle = null;
+          _subtitleMuted = false;
           _subtitleMode = mode;
           final baseName = file?.name ?? displayName;
           _subtitleStatus = baseName.isEmpty ? '外挂字幕' : baseName;
@@ -525,6 +551,7 @@ extension _PlayerSubtitleExt on _PlayerPageState {
     _subtitleOffsetAvailable = false;
     _subtitleOffsetMs = 0;
     _setState(() {
+      _subtitleMuted = false;
       _activeSubtitle = track?.index;
       _subtitleStatus = track == null
           ? ''

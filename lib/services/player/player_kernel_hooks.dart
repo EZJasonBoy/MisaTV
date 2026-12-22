@@ -37,14 +37,25 @@ class PlayerKernelHooks {
     controller.setExternalSubtitle(path);
   }
 
-  static void setSubtitleTracks(
+  static void Function(VideoPlayerController, List<int>)?
+  debugSetSubtitleTracks;
+
+  static bool setSubtitleTracks(
     VideoPlayerController controller,
     List<int> tracks,
   ) {
     // 非 fvp 平台（官方内核、测试替身）没有轨道接口，忽略即可。
     try {
-      controller.setSubtitleTracks(tracks);
-    } catch (_) {}
+      final hook = debugSetSubtitleTracks;
+      if (hook != null) {
+        hook(controller, tracks);
+      } else {
+        controller.setSubtitleTracks(tracks);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   static Future<Uint8List?> snapshot(

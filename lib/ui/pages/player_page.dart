@@ -350,6 +350,7 @@ class _PlayerPageState extends State<PlayerPage>
   List<DanmakuLine> _allDanmaku = const [];
   int _danmakuSeq = 0;
   List<SubtitleSidecar> _sidecars = const [];
+  bool _subtitleMuted = false;
   String _subtitleStatus = '';
   List<EmbeddedSubtitle> _subtitleTracks = const [];
   int? _activeSubtitle;
@@ -4478,7 +4479,7 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   void _showControls() {
-    if (!mounted) return;
+    if (!mounted || (_androidPhone && _gestureLocked)) return;
     setState(() {
       _controls = true;
       _cursorVisible = true;
@@ -4707,10 +4708,10 @@ class _PlayerPageState extends State<PlayerPage>
     _showHoldRateChip();
   }
 
-  /// 轻提示：只在实际加速成功后短亮 0.8 秒；控制栏显示倍率时改为高亮数字。
+  /// 安卓手机即使显示控制栏也短暂提示加速，其他端沿用倍率高亮。
   void _showHoldRateChip() {
     _holdRateChipTimer?.cancel();
-    if (_controls) {
+    if (_controls && !_androidPhone) {
       if (mounted) setState(() => _holdRateChipVisible = false);
       return;
     }
@@ -4719,6 +4720,41 @@ class _PlayerPageState extends State<PlayerPage>
       if (!mounted) return;
       setState(() => _holdRateChipVisible = false);
     });
+  }
+
+  Widget _phoneRateHint({Widget? title}) {
+    if (!_androidPhone || (title != null && !_controls)) {
+      return title ?? const SizedBox.shrink();
+    }
+    final speed = _holdAppliedRate;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 140),
+      child: !_holdRateChipVisible || speed == null
+          ? title ?? const SizedBox.shrink()
+          : IgnorePointer(
+              child: Container(
+                key: const ValueKey('hold-rate-chip'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: const BoxDecoration(
+                  color: Colors.black87,
+                  borderRadius: BorderRadius.all(Radius.circular(16)),
+                ),
+                child: Text(
+                  '${_formatRate(speed)} 加速中',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+    );
   }
 
   Future<void> _endHoldRate() async {
@@ -4748,6 +4784,7 @@ class _PlayerPageState extends State<PlayerPage>
     _holdRateChipTimer?.cancel();
     _holdRateChipTimer = null;
     _holdAppliedRate = null;
+    if (_androidPhone && _rateBeforeHold != null) _rate = _rateBeforeHold!;
     _rateBeforeHold = null;
     if (mounted) setState(() => _holdRateChipVisible = false);
     AppLog.i('player', '长按被取消，恢复普通倍速');
@@ -4830,6 +4867,7 @@ class _PlayerPageState extends State<PlayerPage>
         _subtitleSourceName = name;
         _subtitleOffsetAvailable = true;
         _subtitleOffsetMs = 0;
+        _subtitleMuted = false;
         _subtitleMode = 'local';
         _activeSubtitle = null;
         _subtitleStatus = name;
@@ -5088,6 +5126,8 @@ class _PlayerPageState extends State<PlayerPage>
 
   bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  bool get _androidPhone => _isAndroid && !kMisaTv;
 
   // Windows 沉浸模式也使用底栏播放键，避免重复遮挡画面。
   bool get _useCenterControls => _isAndroid || kMisaTv;
@@ -6768,6 +6808,10 @@ class _PlayerPageState extends State<PlayerPage>
           autofocus: true,
           onKeyEvent: _onKey,
           child: Listener(
+            // 长按被识别后系统取消触点时，Flutter 不一定再派发 onLongPressCancel。
+            onPointerCancel: _androidPhone
+                ? (_) => unawaited(_endHoldRate())
+                : null,
             onPointerSignal: (event) {
               if (event is! PointerScrollEvent) return;
               _onWheelVolume(event.scrollDelta.dy);
@@ -6974,7 +7018,7 @@ class _PlayerPageState extends State<PlayerPage>
                         ),
                       ),
                     PlayerChromeVisibility(
-                      visible: _controls,
+                      visible: _controls && !(_androidPhone && _gestureLocked),
                       // 哨兵：只用来判断焦点是否落在控制栏子树里（方向键据此
                       // 交回焦点遍历），自己不参与焦点遍历。
                       child: Focus(
@@ -7036,7 +7080,14 @@ class _PlayerPageState extends State<PlayerPage>
                         ),
                       ),
                     ),
-                    if (_holdRateChipVisible &&
+                    if (_androidPhone && !_controls && !_gestureLocked)
+                      Positioned(
+                        top: MediaQuery.paddingOf(context).top + 6,
+                        right: MediaQuery.paddingOf(context).right + 12,
+                        child: _phoneRateHint(),
+                      ),
+                    if (!_androidPhone &&
+                        _holdRateChipVisible &&
                         !_controls &&
                         _holdAppliedRate != null)
                       Positioned(
@@ -7181,35 +7232,37 @@ class _PlayerPageState extends State<PlayerPage>
                   ),
                 if (!compact) const SizedBox(width: 8),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      HoverMarqueeText(
-                        _detail.name,
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w700,
-                          height: 1.25,
-                          fontSize: compact
-                              ? 16
-                              : _tvSemantics
-                              ? 24
-                              : 20,
+                  child: _phoneRateHint(
+                    title: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        HoverMarqueeText(
+                          _detail.name,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w700,
+                            height: 1.25,
+                            fontSize: compact
+                                ? 16
+                                : _tvSemantics
+                                ? 24
+                                : 20,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 4),
-                      HoverMarqueeText(
-                        subtitle,
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.8),
-                          fontSize: compact
-                              ? 12
-                              : _tvSemantics
-                              ? 16
-                              : 13,
+                        const SizedBox(height: 4),
+                        HoverMarqueeText(
+                          subtitle,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.8),
+                            fontSize: compact
+                                ? 12
+                                : _tvSemantics
+                                ? 16
+                                : 13,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
                 if (!mini && _isMobile && !kMisaTv && !_gestureLocked)
@@ -8158,7 +8211,7 @@ class _PlayerPageState extends State<PlayerPage>
         PlayerMenuEntry(
           icon: Icons.subtitles_outlined,
           title: '字幕',
-          subtitle: _subtitleMode == 'off'
+          subtitle: _subtitleMuted || _subtitleMode == 'off'
               ? '已关闭'
               : _subtitleStatus.isEmpty
               ? '未载入'

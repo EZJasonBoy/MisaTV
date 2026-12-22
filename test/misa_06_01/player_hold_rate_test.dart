@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
+import 'package:kniephos/core/app_variant.dart';
 import 'package:kniephos/core/net/app_http.dart';
 import 'package:kniephos/models/site_config.dart';
 import 'package:kniephos/models/user_data.dart';
@@ -20,6 +21,8 @@ import 'package:kniephos/services/js_spider_service.dart';
 import 'package:kniephos/services/live_service.dart';
 import 'package:kniephos/services/local_store.dart';
 import 'package:kniephos/services/py_spider_service.dart';
+import 'package:kniephos/services/player/player_kernel_hooks.dart';
+import 'package:kniephos/services/player/subtitle_offset_files.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/services/viewer/member_runtime.dart';
@@ -186,6 +189,178 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(windowChannel, null);
   });
+
+  for (final size in [const Size(844, 390), const Size(390, 844)]) {
+    testWidgets(
+      '安卓 $size 更多的开关和设置、锁定唤回与长按反馈',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = size;
+        addTearDown(tester.view.reset);
+        final dir = Directory.systemTemp.createTempSync('misa-phone-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final file = File('${dir.path}/video.mp4')..writeAsBytesSync([0, 1, 2]);
+        final app = await _app();
+        await app.setPlayerSettings(
+          app.playerSettings.copyWith(holdToSpeedRate: 2.5, useFfmpeg: false),
+        );
+        await app.setDanmakuSettings(
+          app.danmakuSettings.copyWith(enabled: true),
+        );
+        final platform = _Platform();
+        final previous = VideoPlayerPlatform.instance;
+        VideoPlayerPlatform.instance = platform;
+        final tracks = <List<int>>[];
+        PlayerKernelHooks.debugSetSubtitleTracks = (_, value) =>
+            tracks.add(value);
+        PlayerKernelHooks.debugSetExternalSubtitle = (_, path) {};
+        SubtitleOffsetFiles.debugWriteShifted = (_, ms, name) async =>
+            '${dir.path}/demo.srt';
+        addTearDown(() {
+          VideoPlayerPlatform.instance = previous;
+          PlayerKernelHooks.debugSetSubtitleTracks = null;
+          PlayerKernelHooks.debugSetExternalSubtitle = null;
+          SubtitleOffsetFiles.debugWriteShifted = null;
+        });
+        await _openPlayer(tester, app, file.path);
+        platform.initialized();
+        await tester.pump(const Duration(milliseconds: 300));
+        platform.playing(true);
+        Future<void> settle() async {
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
+          await tester.pump();
+        }
+
+        Future<void> tap(Finder f) async {
+          await settle();
+          await tester.ensureVisible(f);
+          await settle();
+          await tester.tap(f);
+          await settle();
+        }
+
+        final point = Offset(size.width * .24, size.height * .36);
+        final lock = find.byKey(const Key('player-lock-button'));
+        final unlock = find.byKey(const Key('player-unlock-button'));
+        final chip = find.byKey(const Key('hold-rate-chip'));
+        Future<void> controls() async {
+          if (lock.hitTestable().evaluate().isEmpty) {
+            await tester.tapAt(point);
+            await settle();
+            await settle();
+          }
+          expect(lock.hitTestable(), findsOneWidget);
+        }
+
+        await settle();
+        await controls();
+        for (final cancel in [false, true]) {
+          if (cancel) {
+            await tester.pump(const Duration(seconds: 5));
+            await settle();
+            expect(lock.hitTestable(), findsNothing);
+          }
+          final press = await tester.startGesture(point);
+          await tester.pump(
+            kLongPressTimeout + const Duration(milliseconds: 60),
+          );
+          await tester.pump(const Duration(milliseconds: 180));
+          expect(platform.speeds.last, 2.5);
+          expect(chip, findsOneWidget);
+          expect(find.text('2.5× 加速中'), findsOneWidget);
+          expect(tester.getCenter(chip).dy, lessThan(100));
+          if (cancel) {
+            await press.cancel();
+          } else {
+            await tester.pump(const Duration(seconds: 1));
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(chip, findsNothing);
+            expect(platform.speeds.last, 2.5);
+            await press.up();
+          }
+          await settle();
+          expect(platform.speeds.last, 1);
+          expect(chip, findsNothing);
+        }
+        await controls();
+        final held = await tester.startGesture(point);
+        await tester.pump(kLongPressTimeout + const Duration(milliseconds: 60));
+        await tester.pump(const Duration(milliseconds: 180));
+        expect(platform.speeds.last, 2.5);
+        await tap(lock);
+        await held.up();
+        await settle();
+        expect(platform.speeds.last, 1);
+        expect(chip, findsNothing);
+        expect(tester.getCenter(unlock).dy, lessThan(100));
+        await tester.pump(const Duration(seconds: 3));
+        expect(unlock, findsNothing);
+        final before = platform.speeds.length;
+        await tester.longPressAt(point);
+        await settle();
+        expect(platform.speeds.length, before);
+        final pauses = platform.pauseCalls;
+        await tester.tapAt(point);
+        await settle();
+        expect(platform.pauseCalls, pauses);
+        expect(find.byTooltip('退出播放'), findsOneWidget);
+        await tap(unlock);
+        Future<void> more() async {
+          await controls();
+          await tap(find.byKey(const Key('narrow-more-button')));
+        }
+
+        final dm = find.byKey(const Key('more-toggle-danmaku'));
+        final sub = find.byKey(const Key('more-toggle-subtitles'));
+        await more();
+        expect(find.text('未加载'), findsOneWidget);
+        expect(tester.widget<Switch>(dm).value, isTrue);
+        await tap(dm);
+        expect(tester.widget<Switch>(dm).value, isFalse);
+        expect(app.danmakuSettings.enabled, isFalse);
+        expect(find.text('已关闭'), findsOneWidget);
+        await tap(find.byTooltip('弹幕设置'));
+        expect(find.text('显示弹幕'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await settle();
+        await more();
+        await tap(sub);
+        expect(find.text('在线搜索字幕'), findsOneWidget);
+        await tap(find.text('关闭字幕'));
+        await more();
+        expect(find.text('已关闭'), findsNWidgets(2));
+        await tester.binding.handlePopRoute();
+        await settle();
+        // 使用测试播放器打开视频，收字幕时通过替身验证内核调用。
+        await app.setPlayerSettings(
+          app.playerSettings.copyWith(useFfmpeg: true),
+        );
+        final target =
+            tester.state(find.byType(PlayerPage)) as TvAssistMediaTarget;
+        await target.assistApplySubtitle(
+          name: 'demo.srt',
+          content: '1\n00:00:00,000 --> 00:00:01,000\n测试\n',
+        );
+        await settle();
+        await more();
+        expect(tester.widget<Switch>(sub).value, isTrue);
+        await tap(sub);
+        expect(tracks.last, isEmpty);
+        expect(tester.widget<Switch>(sub).value, isFalse);
+        await tap(sub);
+        expect(tracks.last, [0]);
+        expect(tester.widget<Switch>(sub).value, isTrue);
+        await tap(find.byTooltip('字幕设置'));
+        expect(find.text('字幕延迟（毫秒）'), findsOneWidget);
+        expect(find.text('加载本地字幕'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 3));
+      },
+      skip: kMisaTv,
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
 
   testWidgets('设置 2× 时长按实际 2×，松手恢复 1×；提示在顶边不占中间', (tester) async {
     tester.view.devicePixelRatio = 1.0;
