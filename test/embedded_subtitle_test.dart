@@ -136,6 +136,7 @@ void main() {
                 result = await showPlayerSubtitleMenu(
                   context,
                   tracks: tracks,
+                  sidecars: const ['E01.zh-CN.ass', 'E01.en.srt'],
                   mode: 'auto',
                   activeIndex: 9,
                   status: '已选中文',
@@ -158,5 +159,13 @@ void main() {
     await tester.tap(target);
     await tester.pumpAndSettle();
     expect(result, tracks.last.choice(tracks));
+    await tester.tap(find.text('展开'));
+    await tester.pumpAndSettle();
+    final subtitle = find.text('E01.zh-CN.ass');
+    await tester.ensureVisible(subtitle);
+    await tester.pumpAndSettle();
+    await tester.tap(subtitle);
+    await tester.pumpAndSettle();
+    expect(result, {'mode': 'sidecar', 'n': 'E01.zh-CN.ass'});
   });
 }

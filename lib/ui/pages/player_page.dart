@@ -114,6 +114,8 @@ import '../../services/danmaku/danmaku_query.dart';
 import '../../services/danmaku/danmaku_service.dart';
 import '../../services/danmaku/danmaku_settings.dart';
 import '../../services/subtitle/subtitle_models.dart';
+import '../../models/subtitle_sidecar.dart';
+import '../../services/subtitle/sidecar.dart';
 import '../../services/subtitle/embedded_subtitle.dart';
 import '../../services/subtitle/pick_entry.dart' show epOf;
 import '../../services/file_dialog_service.dart';
@@ -347,6 +349,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// 当前集拉到的全量弹幕；屏蔽词变化时据此重新过滤。
   List<DanmakuLine> _allDanmaku = const [];
   int _danmakuSeq = 0;
+  List<SubtitleSidecar> _sidecars = const [];
   String _subtitleStatus = '';
   List<EmbeddedSubtitle> _subtitleTracks = const [];
   int? _activeSubtitle;
@@ -2354,6 +2357,9 @@ class _PlayerPageState extends State<PlayerPage>
       _position = Duration.zero;
       _duration = Duration.zero;
       _resetSubtitles();
+      _sidecars = target.sidecars.isNotEmpty
+          ? target.sidecars
+          : resolved!.sidecars;
       _danmaku = const [];
       _allDanmaku = const [];
       _danmakuSeq++;

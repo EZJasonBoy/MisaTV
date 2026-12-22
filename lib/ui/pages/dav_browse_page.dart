@@ -4,6 +4,7 @@ import '../widgets/app_title_bar.dart';
 import '../../app.dart';
 import '../../models/dav.dart';
 import '../../models/vod.dart';
+import '../../models/subtitle_sidecar.dart';
 import '../../services/player/external_players.dart';
 import '../../services/relay/local_relay.dart';
 import '../raw_play.dart';
@@ -84,8 +85,12 @@ class _DavBrowsePageState extends State<DavBrowsePage> {
       return;
     }
     final url = _wrappedUrl(entry);
+    final service = AppScope.of(context).davService;
+    final entries = _data?.entries ?? const <DavEntry>[];
+    final id = widget.server.id;
+    final withSubtitles = service.subtitlesFor(id, entry, entries).isNotEmpty;
     // mkv/avi 等容器交外部播放器；没有外部播放器时仍回落到内置（部分桌面内核能硬解）。
-    if (!isDavInlinePlayable(entry.name)) {
+    if (!withSubtitles && !isDavInlinePlayable(entry.name)) {
       final players = detectExternalPlayers(
         custom: AppScope.of(context).customExternalPlayers,
       );
@@ -101,7 +106,7 @@ class _DavBrowsePageState extends State<DavBrowsePage> {
         return;
       }
     }
-    final videos = (_data?.entries ?? const <DavEntry>[])
+    final videos = entries
         .where((e) => !e.isDir && looksVideo(e.name))
         .toList();
     if (videos.isEmpty) {
@@ -121,6 +126,15 @@ class _DavBrowsePageState extends State<DavBrowsePage> {
       initialIndex: index < 0 ? 0 : index,
       sourceKey: 'dav:${widget.server.id}',
       flag: _flag,
+      resolveEpisode:
+          entries.any(
+            (e) => !e.isDir && SubtitleSidecar.extension.hasMatch(e.name),
+          )
+          ? (i) async => PlayResult(
+              url: episodes[i].url,
+              sidecars: service.subtitlesFor(id, videos[i], entries),
+            )
+          : null,
     );
   }
 

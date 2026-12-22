@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/models/live.dart';
 import 'package:kniephos/models/site_config.dart';
 import 'package:kniephos/models/vod.dart';
+import 'package:kniephos/models/subtitle_sidecar.dart';
 import 'package:kniephos/services/live/epg.dart';
 import 'package:kniephos/services/player/player_window_session.dart';
 
@@ -29,7 +30,10 @@ void main() {
         flag: '线路一',
         episodeIndex: 1,
         episodes: detail.episodeList('线路一'),
-        initialPlay: const PlayResult(
+        initialPlay: PlayResult(
+          sidecars: [
+            SubtitleSidecar('简体.srt', Uri.parse('https://example.org/01.srt')),
+          ],
           url: 'http://127.0.0.1:9978/play?url=x',
           flag: '线路一',
           headers: {'Referer': 'http://a/'},
@@ -45,6 +49,7 @@ void main() {
     expect(decoded, isNotNull);
     expect(decoded!.kind, 'vod');
     final vod = decoded.vod!;
+    expect(vod.initialPlay!.sidecars.single.name, '简体.srt');
     expect(vod.detail.id, 'v1');
     expect(vod.detail.detailLookupId, '/show/~xiaoya');
     expect(vod.detail.name, '示例影片');

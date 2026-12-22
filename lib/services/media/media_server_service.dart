@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../../models/media_server.dart';
 import '../../models/vod.dart';
+import '../../models/subtitle_sidecar.dart';
 import '../../core/app_version.dart';
 import '../../core/errors/app_error.dart';
 import '../../core/net/app_http.dart';
@@ -670,7 +671,39 @@ class MediaServerService {
     if (!identical(byId(server.id), server)) {
       throw MediaServerException('媒体服务器已变更，请重新选择');
     }
-    return PlayResult(url: uri.toString(), headers: {'Authorization': auth});
+    final headers = {'Authorization': auth};
+    final sidecars = <SubtitleSidecar>[];
+    final streams = source['MediaStreams'];
+    final sourceId = Uri.encodeComponent((source['Id'] as String).trim());
+    if (streams is List && sourceId != '..' && sourceId != '.') {
+      for (final stream in streams.whereType<Map>()) {
+        final index = int.tryParse('${stream['Index']}');
+        if (stream['Type'] != 'Subtitle' ||
+            stream['IsExternal'] != true ||
+            index == null ||
+            index < 0 ||
+            stream['IsTextSubtitleStream'] == false) {
+          continue;
+        }
+        final label = stream['DisplayTitle'] ?? stream['Language'] ?? '字幕';
+        final url = Uri.parse(
+          '$base/Videos/$itemId/$sourceId/Subtitles/$index/Stream.srt',
+        );
+        sidecars.add(
+          SubtitleSidecar(
+            '$label · $index.srt',
+            url,
+            headers: headers,
+            allowed: () => identical(byId(server.id), server),
+          ),
+        );
+      }
+    }
+    return PlayResult(
+      url: uri.toString(),
+      headers: headers,
+      sidecars: sidecars,
+    );
   }
 
   Future<Map<String, dynamic>> _get(

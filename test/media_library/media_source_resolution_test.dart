@@ -8,6 +8,7 @@ import 'package:kniephos/services/local_store.dart';
 import 'package:kniephos/services/media/media_server_service.dart';
 import 'package:kniephos/services/player/media_server_item_identity.dart';
 import 'package:kniephos/services/relay/local_relay.dart';
+import 'package:kniephos/services/subtitle/sidecar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -83,11 +84,27 @@ void main() {
                   'Id': '$source$id',
                   'Container': '$container,other',
                   'SupportsDirectStream': true,
+                  'MediaStreams': [
+                    {'Type': 'Subtitle', 'Index': 0, 'IsExternal': false},
+                    {
+                      'Type': 'Subtitle',
+                      'Index': 1,
+                      'IsExternal': true,
+                      'Language': 'zh',
+                    },
+                  ],
                 },
               ],
               'PlaySessionId': 'session-$id',
             }),
           );
+        } else if (path ==
+            '/library/Videos/16/${source}16/Subtitles/1/Stream.srt') {
+          expect(
+            req.headers.value(HttpHeaders.authorizationHeader),
+            contains('Token="$token"'),
+          );
+          req.response.write('1\n00:00:01,000 --> 00:00:02,000\nExample');
         } else if (path == '/library/Videos/16/stream.$container') {
           expect(
             req.headers.value(HttpHeaders.authorizationHeader),
@@ -126,6 +143,14 @@ void main() {
         '/library/Users/u1/Items',
         '/library/Items/16/PlaybackInfo',
       ]);
+      expect(
+        (await loadSidecar(play.sidecars.single)).text,
+        contains('Example'),
+      );
+      expect(
+        paths.removeLast(),
+        '/library/Videos/16/${source}16/Subtitles/1/Stream.srt',
+      );
       final temp = await Directory.systemTemp.createTemp('misa-media-relay-');
       addTearDown(() => temp.delete(recursive: true));
       final relay = LocalRelay.instance;

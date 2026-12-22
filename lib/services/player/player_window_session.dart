@@ -53,7 +53,20 @@ class VodWindowSession {
     'flag': flag,
     'episodeIndex': episodeIndex,
     'episodes': episodes.map((e) => e.toJson()).toList(),
-    'initialPlay': initialPlay?.toJson(includeAlternatives: true),
+    'initialPlay': initialPlay == null
+        ? null
+        : {
+            ...initialPlay!.toJson(includeAlternatives: true),
+            // 仅传给独立播放器，带服务端鉴权或本地权限回调的字幕必须由原入口重新解析。
+            if (initialPlay!.sidecars.isNotEmpty)
+              'subs': [
+                for (final item in initialPlay!.sidecars)
+                  if (item.allowed == null &&
+                      item.headers.isEmpty &&
+                      ['http', 'https'].contains(item.uri.scheme))
+                    {'name': item.name, 'url': item.uri.toString()},
+              ],
+          },
     'startPositionMs': startPositionMs,
     'ephemeral': ephemeral,
     'loadFullDetail': loadFullDetail,

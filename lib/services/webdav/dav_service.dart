@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../../models/dav.dart';
+import '../../models/subtitle_sidecar.dart';
 import '../local_store.dart';
 import '../../core/logging/app_log.dart';
 import 'dav.dart';
@@ -91,6 +92,31 @@ class DavService {
   }
 
   /// `/play` 中继用：该服务器的 Authorization 头值（不存在/无凭据 → 空串）。
+  List<SubtitleSidecar> subtitlesFor(
+    String id,
+    DavEntry video,
+    List<DavEntry> entries,
+  ) {
+    final server = _require(id);
+    final auth = authHeader(id);
+    final folder = video.path.substring(0, video.path.lastIndexOf('/') + 1);
+    return [
+      for (final file in entries)
+        if (!file.isDir &&
+            !file.path.split('/').contains('..') &&
+            file.path.substring(0, file.path.lastIndexOf('/') + 1) == folder &&
+            SubtitleSidecar.matches(video.name, file.name))
+          SubtitleSidecar(
+            file.name,
+            Uri.parse(davJoin(server.url, file.path)),
+            headers: {
+              if (auth.isNotEmpty) HttpHeaders.authorizationHeader: auth,
+            },
+            allowed: () => identical(byId(id), server),
+          ),
+    ];
+  }
+
   String authHeader(String id) {
     final server = byId(id);
     if (server == null) return '';

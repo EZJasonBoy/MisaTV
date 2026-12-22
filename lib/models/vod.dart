@@ -1,4 +1,5 @@
 import '../core/utils/text_utils.dart';
+import 'subtitle_sidecar.dart';
 
 class FilterOption {
   const FilterOption({this.tab = '', required this.n, required this.v});
@@ -316,6 +317,7 @@ enum WebMediaKind { video, hls, dash }
 class PlayResult {
   const PlayResult({
     this.alternatives = const [],
+    this.sidecars = const [],
     this.qualityLabel = '',
     required this.url,
     this.parse = 0,
@@ -338,6 +340,7 @@ class PlayResult {
 
   /// 同次取链的其他清晰度，只在本次播放时使用，不把临时地址存入历史。
   final List<PlayResult> alternatives;
+  final List<SubtitleSidecar> sidecars;
   final String qualityLabel;
 
   /// 直链来自网盘「免登录（游客态）」取链。
@@ -365,6 +368,7 @@ class PlayResult {
   };
 
   factory PlayResult.fromJson(Map<String, dynamic> json) => PlayResult(
+    sidecars: SubtitleSidecar.fromSpider(json),
     qualityLabel: (json['qualityLabel'] ?? '').toString(),
     alternatives: [
       if (json['alternatives'] is List)

@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../core/net/url_utils.dart';
 import '../core/utils/text_utils.dart';
 import '../models/vod.dart';
+import '../models/subtitle_sidecar.dart';
 import 'play_page_unwrap.dart' show looksLikeImageMediaUrl;
 
 /// 把 JS/PY 蜘蛛 `playerContent` / `play` 的返回（JSON 文本或裸地址）
@@ -116,6 +117,7 @@ PlayResult normalizeSpiderPlay(String text, String flag) {
           headers: result.headers,
           message: result.message,
           qualityLabel: label,
+          sidecars: result.sidecars,
         ),
       );
     }
@@ -127,6 +129,7 @@ PlayResult normalizeSpiderPlay(String text, String flag) {
         headers: first.headers,
         message: first.message,
         qualityLabel: first.qualityLabel,
+        sidecars: first.sidecars,
         alternatives: choices.values.skip(1).toList(growable: false),
       );
     }
@@ -241,6 +244,7 @@ PlayResult _normalizeAddress(
     flag: flag,
     headers: headers,
     message: msg,
+    sidecars: SubtitleSidecar.fromSpider(map),
     qualityLabel: _variantName(map['resolutionName'] ?? map['quality']),
   );
 }
