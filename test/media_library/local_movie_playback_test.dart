@@ -21,11 +21,15 @@ import '../misa_06_02/support.dart' show buildTestApp;
 
 class _Video extends VideoPlayerPlatform {
   DataSource? source;
-  final events = StreamController<VideoEvent>();
+  // 在测试时钟所在的 Zone 完成取消，让切集时的 dispose 可以正常结束。
+  var events = StreamController<VideoEvent>(onCancel: () async {});
   @override
   Future<void> init() async {}
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async {
+    if (events.isClosed) {
+      events = StreamController<VideoEvent>(onCancel: () async {});
+    }
     source = options.dataSource;
     return 1;
   }
@@ -190,8 +194,6 @@ void main() {
           expect(list, hasLength(3));
           expect(list.last.workKey, isNot(list.first.workKey));
           expect(list.last.canPlay(), isTrue);
-          File(list.last.episode.url).deleteSync();
-          expect(list.last.canPlay(), isFalse);
           expect(controller.index!.roots, isNotEmpty);
           await controller.renameWork(entry.workId, '改名');
           await controller.resetIndex();
@@ -217,7 +219,42 @@ void main() {
             size: const Size(640, 360),
           ),
         );
-        await tester.pump(const Duration(milliseconds: 500));
+        for (var i = 0; i < 12; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        if (mode == '同目录连播') {
+          await tester.tap(find.byTooltip('下一集').first);
+          for (var i = 0; i < 22; i++) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(Uri.parse(video.source!.uri!).pathSegments.last, '片段2.mp4');
+          video.events.add(
+            VideoEvent(
+              eventType: VideoEventType.initialized,
+              duration: const Duration(minutes: 5),
+              size: const Size(640, 360),
+            ),
+          );
+          for (var i = 0; i < 10; i++) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          video.events.add(VideoEvent(eventType: VideoEventType.completed));
+          for (var i = 0; i < 72; i++) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+          expect(Uri.parse(video.source!.uri!).pathSegments.last, '片段10.mp4');
+          final last = page.session.localPlaylist.last;
+          File(last.episode.url).deleteSync();
+          expect(last.canPlay(), isFalse);
+          video.events.add(
+            VideoEvent(
+              eventType: VideoEventType.initialized,
+              duration: const Duration(minutes: 5),
+              size: const Size(640, 360),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 300));
+        }
       }
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 26));

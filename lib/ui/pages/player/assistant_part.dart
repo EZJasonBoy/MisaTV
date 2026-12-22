@@ -18,7 +18,15 @@ extension _AssistantPart on _PlayerPageState {
 
   double _initialSeriesRate() => _preferredRateForDetail(_detail);
 
+  ({String key, bool trusted}) _localWatchIdentity(LocalPlaylistItem item) => (
+    key:
+        '${item.workKey}|${item.token}|v${normalizedEpisodeVersionId(item.versionId)}',
+    trusted: item.workKey.isNotEmpty && item.token.isNotEmpty,
+  );
+
   ({String key, bool trusted}) _currentEpisodeWatchIdentity() {
+    final item = _localItemAt(_index);
+    if (item != null) return _localWatchIdentity(item);
     final name = _episodeName.trim().isEmpty ? '正片' : _episodeName;
     final url = _index >= 0 && _index < _episodes.length
         ? _episodes[_index].url
@@ -73,12 +81,15 @@ extension _AssistantPart on _PlayerPageState {
         detail.sourceKey == _detail.sourceKey && detail.id == _detail.id
         ? _episodeVersionId
         : null;
-    final id = episodeWatchKeyFor(
-      workKey: _workKeyOf(detail),
-      episode: episode,
-      index: index,
-      versionId: versionId,
-    );
+    final item = detail == _detail ? _localItemAt(index) : null;
+    final id = item != null
+        ? _localWatchIdentity(item)
+        : episodeWatchKeyFor(
+            workKey: _workKeyOf(detail),
+            episode: episode,
+            index: index,
+            versionId: versionId,
+          );
     return EpisodeWatchStateStore(
       _app.store,
       viewerId: _sessionViewerId,
