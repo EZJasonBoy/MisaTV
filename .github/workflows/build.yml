@@ -66,6 +66,10 @@ jobs:
       - name: 静态分析
         run: flutter analyze
 
+      - name: 验证 Windows 播放页无障碍节点
+        if: inputs.release_tag != ''
+        run: flutter test test/player_windows_semantics_test.dart
+
       - name: 单元测试
         if: inputs.release_tag == ''
         # 已知偶发：整套测试在 CI 上偶尔被整体中止，受害者随机（表现为某个 test

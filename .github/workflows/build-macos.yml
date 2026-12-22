@@ -11,7 +11,7 @@ on:
         default: macos-latest
         options:
           - macos-latest
-          - macos-15
+          - macos-26-intel
           - macos-15-intel
       release_tag:
         description: 'Upload to the release or draft for this tag (leave blank for artifacts only)'
@@ -34,10 +34,20 @@ jobs:
     if: github.event_name != 'release' || !contains(github.event.release.assets.*.name, 'MisaTV-1.7.2-macos-arm64.zip')
     name: macOS release
     # Apple Silicon 队列繁忙时可手动切换构建机，发布包仍需支持 arm64。
-    runs-on: ${{ inputs.runner == 'macos-15-intel' && 'macos-15-intel' || inputs.runner == 'macos-15' && 'macos-15' || 'macos-latest' }}
+    runs-on: ${{ inputs.runner == 'macos-15-intel' && 'macos-15-intel' || inputs.runner == 'macos-26-intel' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+
+      # video_player_avfoundation 的 Swift 并发接口需要 Xcode 26。
+      - name: 选择 Xcode 26 或更高版本
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(xcodebuild -version | awk 'NR == 1 {print int($2)}')" -lt 26 ]]; then
+            sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          fi
+          xcodebuild -version
 
       - uses: subosito/flutter-action@v2
         with:
@@ -48,7 +58,6 @@ jobs:
       - name: 环境信息
         run: |
           flutter --version
-          xcodebuild -version
           pod --version || true
 
       - name: 拉取依赖
@@ -97,6 +106,7 @@ jobs:
           test -d "$APP"
           EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")
           lipo "$APP/Contents/MacOS/$EXE" -verify_arch arm64
+          codesign --verify --verbose=2 "$APP/Contents/MacOS/$EXE"
           find "$APP/Contents" -type f -print0 | while IFS= read -r -d '' binary; do
             if file -b "$binary" | grep -q 'Mach-O'; then
               lipo "$binary" -verify_arch arm64

@@ -384,7 +384,9 @@ void main() {
           ),
         );
       }
-      await tester.pumpAndSettle();
+      // 未提供播放地址时加载环会持续动画，只等待详情结果和选集面板更新。
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('line · 共 ${detailFails ? 1 : 3} 集'), findsOneWidget);
       Navigator.of(
         tester.element(find.text('line · 共 ${detailFails ? 1 : 3} 集')),

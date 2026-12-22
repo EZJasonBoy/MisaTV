@@ -21,7 +21,7 @@ void registerAppShutdown(Future<void> Function() hook) => _shutdownHook = hook;
 class _WindowChromeObserver with WindowListener {
   _WindowChromeObserver() {
     windowManager.addListener(this);
-    windowManager.isMaximized().then(
+    windowManager.isMaximized().then<void>(
       (value) => maximized.value = value,
       onError: (_) {},
     );

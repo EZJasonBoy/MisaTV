@@ -131,7 +131,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 30));
     }
     expect(find.text('当前源没有内容'), findsOneWidget);
-    expect(find.textContaining('在右上角切换其它源'), findsOneWidget);
+    expect(find.text('请选择其他内容源，或到搜索页检索'), findsOneWidget);
     expect(find.text('手机协助导入'), findsNothing);
   });
 }
