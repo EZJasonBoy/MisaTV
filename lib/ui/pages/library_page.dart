@@ -8,6 +8,7 @@ import '../widgets/library_tabs.dart';
 import 'favorites_page.dart';
 import 'follow_center_page.dart';
 import 'history_page.dart';
+import 'media_library_page.dart';
 import 'viewing_stats_host_page.dart';
 
 /// 追片：把原本分开的「历史」与「收藏」合并成一个底部导航页。
@@ -147,6 +148,17 @@ class _LibraryPageState extends State<LibraryPage> {
                           const SizedBox(width: 24),
                           section(LibraryTab.favorites),
                         ],
+                      ),
+                    ),
+                  ),
+                  action(
+                    'library-open-media',
+                    Icons.video_library_outlined,
+                    '本地媒体库',
+                    () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            const MediaLibraryPage(initialLocal: true),
                       ),
                     ),
                   ),

@@ -18,6 +18,7 @@ Future<PersistentPlaybackResult> openPersistentPlayback(
   AppState app,
   PersistentPlaybackRequest request, {
   PersistentResourceResolver? resolveResource,
+  List<LocalPlaylistItem> localPlaylist = const [],
   bool Function(
     String scopeKind,
     String mediaScopeId,
@@ -174,12 +175,18 @@ Future<PersistentPlaybackResult> openPersistentPlayback(
   final episodeLabel = resource.episodeLabel.trim().isEmpty
       ? request.episodeToken
       : resource.episodeLabel.trim();
+  final selected = localPlaylist.indexWhere(
+    (e) => e.episode.url == localPath && e.versionId == request.versionId,
+  );
+  final usePlaylist = selected >= 0 && localPlaylist.length > 1;
   final detail = VodDetail(
     id: vodId,
     name: resource.workTitle.trim().isEmpty ? episodeLabel : resource.workTitle,
     flags: [flag],
     episodes: {
-      flag: [Episode(name: episodeLabel, url: url)],
+      flag: usePlaylist
+          ? [for (final item in localPlaylist) item.episode]
+          : [Episode(name: episodeLabel, url: url)],
     },
     sourceKey: sourceKey,
   );
@@ -195,9 +202,15 @@ Future<PersistentPlaybackResult> openPersistentPlayback(
     detail: detail,
     site: site,
     flag: flag,
-    episodeIndex: 0,
+    episodeIndex: usePlaylist ? selected : 0,
+    localPlaylist: selected >= 0 ? localPlaylist : const [],
     episodes: detail.episodeList(flag),
-    initialPlay: PlayResult(url: url, headers: resource.headers),
+    initialPlay: PlayResult(
+      url: localPath != null && url.startsWith('/')
+          ? Uri.file(url).toString()
+          : url,
+      headers: resource.headers,
+    ),
     startPositionMs: resolvedStart,
     ephemeral: !request.allowRecord,
     versionId: resource.versionId ?? request.versionId,
@@ -207,7 +220,7 @@ Future<PersistentPlaybackResult> openPersistentPlayback(
     viewerId: request.memberId.isEmpty ? null : ViewerId(request.memberId),
   );
   try {
-    await openVodPlayer(context, app, session);
+    await openVodPlayer(context, app, session, forceEmbedded: usePlaylist);
   } catch (_) {
     return PersistentPlaybackResult(
       status: PersistentPlaybackStatus.sourceUnavailable,

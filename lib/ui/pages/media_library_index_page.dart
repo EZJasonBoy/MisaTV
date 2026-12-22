@@ -159,6 +159,41 @@ class _MediaLibraryIndexPageState extends State<MediaLibraryIndexPage> {
                     onChanged: (value) =>
                         controller.setAllowChildMembers(value),
                   ),
+                if (controller.canManage)
+                  ListTile(
+                    key: const Key('media-reset-index'),
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.delete_sweep_outlined),
+                    title: const Text('清空索引与纠错'),
+                    subtitle: const Text('保留授权目录和磁盘原片'),
+                    onTap: () async {
+                      final member = controller.memberId;
+                      final confirmed = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('清空本地媒体库索引？'),
+                          content: const Text(
+                            '将移除全部索引、已移除目录记录、纠错和播放列表设置。不会删除磁盘文件或撤销目录授权。',
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx),
+                              child: const Text('取消'),
+                            ),
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: const Text('清空'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (mounted &&
+                          confirmed == true &&
+                          controller.memberId == member) {
+                        await controller.resetIndex();
+                      }
+                    },
+                  ),
                 if (controller.message.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),

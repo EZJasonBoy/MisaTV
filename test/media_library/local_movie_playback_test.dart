@@ -61,7 +61,7 @@ void main() {
     expect(buildEpisodeToken(0, 2), isEmpty);
   });
 
-  for (final mode in ['首次播放', '旧索引续播', '文件移除', '儿童档案', '内容过滤']) {
+  for (final mode in ['同目录连播', '首次播放', '旧索引续播', '文件移除', '儿童档案', '内容过滤']) {
     testWidgets('本地目录扫描 → 私人媒体库 → $mode', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(1280, 900);
@@ -80,6 +80,13 @@ void main() {
       addTearDown(() => dir.deleteSync(recursive: true));
       final file = File('${dir.path}/测试电影.2024.mp4')
         ..writeAsBytesSync([1, 2, 3]);
+      if (mode == '同目录连播') {
+        for (final name in ['片段10.mp4', '片段2.mp4', '其他/片段5.mp4']) {
+          File('${dir.path}/$name')
+            ..createSync(recursive: true)
+            ..writeAsBytesSync([1, 2, 3]);
+        }
+      }
       final repo = MediaLibraryRepository(app.store);
       final controller = MediaLibraryController(
         repository: repo,
@@ -95,7 +102,26 @@ void main() {
         await controller.load();
         await controller.scan();
       });
-      final entry = controller.entries.single;
+      final entry = controller.entries.singleWhere(
+        (e) => e.path.endsWith('测试电影.2024.mp4'),
+      );
+      if (mode == '同目录连播') {
+        expect(controller.folders.length, 2);
+        final files = controller.playlistFor(entry);
+        expect(files.map(MediaLibraryController.fileName), [
+          '测试电影.2024.mp4',
+          '片段2.mp4',
+          '片段10.mp4',
+        ]);
+        await controller.togglePlaylist(files[1]);
+        await controller.load();
+        expect(controller.playlistFor(entry).map((e) => e.resourceRef), [
+          files.first.resourceRef,
+          files.last.resourceRef,
+        ]);
+        expect(controller.playlistFor(files[1]), hasLength(1));
+        await controller.togglePlaylist(files[1]);
+      }
       expect(entry.episodeToken, kMovieEpisodeToken);
       expect(controller.playBlockedReason(entry), isEmpty);
       expect(
@@ -159,6 +185,23 @@ void main() {
         expect(video.source, isNull);
       } else {
         final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
+        if (mode == '同目录连播') {
+          final list = page.session.localPlaylist;
+          expect(list, hasLength(3));
+          expect(list.last.workKey, isNot(list.first.workKey));
+          expect(list.last.canPlay(), isTrue);
+          File(list.last.episode.url).deleteSync();
+          expect(list.last.canPlay(), isFalse);
+          expect(controller.index!.roots, isNotEmpty);
+          await controller.renameWork(entry.workId, '改名');
+          await controller.resetIndex();
+          await controller.load();
+          expect(controller.index!.roots, isEmpty);
+          expect(controller.index!.entries, isEmpty);
+          expect(controller.index!.corrections, isEmpty);
+          expect(file.existsSync(), isTrue);
+          expect(app.localMedia.dirs, contains(dir.path));
+        }
         expect(page.session.progressEpisodeToken, kMovieEpisodeToken);
         expect(page.session.progressWorkKey, entry.workId);
         expect(page.session.startPositionMs, mode == '旧索引续播' ? 125000 : 0);

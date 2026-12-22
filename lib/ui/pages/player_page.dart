@@ -157,6 +157,17 @@ typedef PlayerPlaybackSignalCallback = void Function(
   String message,
 );
 
+/// 文件夹内的影片可属于不同作品或版本，进度不能共用首集身份。
+typedef LocalPlaylistItem = ({
+  String title,
+  String workId,
+  String workKey,
+  String token,
+  String versionId,
+  Episode episode,
+  bool Function() canPlay,
+});
+
 class PlayerSession {
   const PlayerSession({
     required this.detail,
@@ -178,6 +189,7 @@ class PlayerSession {
     this.progressWorkKey,
     this.progressEpisodeToken,
     this.progressVersionId,
+    this.localPlaylist = const [],
   });
 
   final VodDetail detail;
@@ -228,6 +240,7 @@ class PlayerSession {
   final String? progressWorkKey;
   final String? progressEpisodeToken;
   final String? progressVersionId;
+  final List<LocalPlaylistItem> localPlaylist;
 
   bool isHistoryPlaceholder(List<Episode> playlist) =>
       loadFullDetail != null && identical(playlist, episodes);
@@ -1163,7 +1176,16 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 当前条目的可信剪辑版本：仅当仍播放打开会话的同一详情时沿用；
   /// 自动换到其他来源/作品后版本未知（null），不能套用原版本。
+  LocalPlaylistItem? _localItemAt(int index) {
+    final items = widget.session.localPlaylist;
+    return _detail.sourceKey == 'media' && index >= 0 && index < items.length
+        ? items[index]
+        : null;
+  }
+
   String? get _episodeVersionId {
+    final item = _localItemAt(_index);
+    if (item != null) return item.versionId;
     final s = widget.session;
     if (s.detail.sourceKey == _detail.sourceKey && s.detail.id == _detail.id) {
       return s.versionId;
@@ -1939,6 +1961,11 @@ class _PlayerPageState extends State<PlayerPage>
     if (!mounted || _exiting || index < 0 || index >= _episodes.length) {
       return false;
     }
+    final localItem = _localItemAt(index);
+    if (localItem != null && !localItem.canPlay()) {
+      _toast('文件不可用或当前档案无权播放');
+      return false;
+    }
     // 媒体库的 initialPlay 只携带条目标识。每次起播（含切集）都要向
     // 对应服务器重新获取当前 MediaSourceId 和 PlaySessionId。
     final mediaServer = _detail.sourceKey.startsWith('media:');
@@ -2002,6 +2029,12 @@ class _PlayerPageState extends State<PlayerPage>
       // 刚选的那一集，不得沿用上一集的时间轴或清晰度。
       if (_index != index) {
         _index = index;
+        if (localItem != null) {
+          _detail = _detail.copyWith(
+            id: localItem.workId,
+            name: localItem.title,
+          );
+        }
         _currentPlayIndex = null;
         _episodeQualities = null;
         _position = _duration = Duration.zero;
@@ -3083,6 +3116,14 @@ class _PlayerPageState extends State<PlayerPage>
 
   Future<PlayResult?> _resolve(int index) async {
     if (index < 0 || index >= _episodes.length) return null;
+    final localItem = _localItemAt(index);
+    if (localItem != null) {
+      if (!localItem.canPlay()) return null;
+      final path = localItem.episode.url;
+      return PlayResult(
+        url: path.startsWith('/') ? Uri.file(path).toString() : path,
+      );
+    }
     final resolveEpisode = widget.session.resolveEpisode;
     if (resolveEpisode != null && _detail == widget.session.detail) {
       return resolveEpisode(index);
@@ -4390,7 +4431,9 @@ class _PlayerPageState extends State<PlayerPage>
         ? _episodes[_index]
         : Episode(name: episodeName, url: '');
     final versionId = _episodeVersionId;
-    final stableWorkKey = widget.session.progressWorkKey?.trim() ?? '';
+    final localItem = _localItemAt(_index);
+    final stableWorkKey =
+        localItem?.workKey ?? widget.session.progressWorkKey?.trim() ?? '';
     final workKey = stableWorkKey.isNotEmpty
         ? stableWorkKey
         : playbackWorkKey(
@@ -4398,9 +4441,10 @@ class _PlayerPageState extends State<PlayerPage>
             sourceKey: siteKey,
             vodId: detail.id,
           );
-    final stableToken = widget.session.progressEpisodeToken?.trim() ?? '';
+    final stableToken =
+        localItem?.token ?? widget.session.progressEpisodeToken?.trim() ?? '';
     final identityKey = stableToken.isNotEmpty
-        ? '$workKey|$stableToken|v${normalizedEpisodeVersionId(widget.session.progressVersionId ?? versionId)}'
+        ? '$workKey|$stableToken|v${normalizedEpisodeVersionId(localItem?.versionId ?? widget.session.progressVersionId ?? versionId)}'
         : episodeWatchKeyFor(
             workKey: workKey,
             episode: episode,

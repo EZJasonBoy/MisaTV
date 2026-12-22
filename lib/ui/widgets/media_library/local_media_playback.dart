@@ -1,6 +1,9 @@
 // 媒体库本机条目播放：统一走 A 的持久化播放入口，并在异步解析后复核权限。
 import 'package:flutter/widgets.dart';
 
+import '../../../models/vod.dart';
+import '../../../services/playback/playback_progress.dart';
+import '../../pages/player_page.dart';
 import '../../../services/media/media_library_index.dart';
 import '../../../services/media/media_library_service.dart';
 import '../../../services/playback/persistent_playback.dart';
@@ -61,10 +64,52 @@ Future<String> playLocalMediaEntry(
     launchedAtMs: intent.launchedAtMs,
     expectedDurationMs: intent.expectedDurationMs,
   );
+  bool allowed(LocalMediaEntry item) =>
+      request.memberId == app.activeViewerId.value &&
+      controller.memberId == request.memberId &&
+      app.allowsPersistentScope(
+        scopeKind: request.scopeKind,
+        mediaScopeId: request.mediaScopeId,
+        workId: item.workId,
+        resourceRef: item.resourceRef,
+      ) &&
+      ((!app.familyRestrictedActive && !app.contentFilter.enabled) ||
+          item.title.trim().isNotEmpty) &&
+      app.familyAllowsVod(
+        VodItem(id: item.workId, name: item.title, sourceKey: 'media'),
+        surface: 'history',
+      );
+  final playlist = <LocalPlaylistItem>[];
+  for (final item in controller.playlistFor(entry).where(allowed)) {
+    final key = playbackProgressKey(
+      query: PlaybackProgressQuery(
+        memberId: request.memberId,
+        scopeKind: request.scopeKind,
+        mediaScopeId: request.mediaScopeId,
+        workId: item.workId,
+        episodeToken: item.episodeToken,
+        versionId: item.versionId,
+      ),
+    );
+    playlist.add((
+      title: item.title,
+      workId: item.workId,
+      workKey: key.workKey,
+      token: key.token,
+      versionId: item.versionId,
+      episode: Episode(
+        name: MediaLibraryController.fileName(item),
+        url: item.path,
+      ),
+      canPlay: () =>
+          allowed(item) && controller.playBlockedReason(item).isEmpty,
+    ));
+  }
   final result = await openPersistentPlayback(
     context,
     app,
     request,
+    localPlaylist: playlist,
     resolveResource: (req) async {
       // 异步解析后再复核：成员切换、目录撤权或文件被移动都拒绝。
       final check = controller.playBlockedReason(entry);

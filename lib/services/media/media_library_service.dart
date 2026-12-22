@@ -12,7 +12,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 import '../../models/user_data.dart';
 import '../../models/viewer_identity.dart';
@@ -22,19 +24,27 @@ import 'media_library_index.dart';
 import 'media_library_platform.dart';
 
 class MediaLibrarySettings {
-  const MediaLibrarySettings({this.allowChildMembers = false});
+  const MediaLibrarySettings({
+    this.allowChildMembers = false,
+    this.excludedFromPlaylist = const {},
+  });
 
   final bool allowChildMembers;
+  final Set<String> excludedFromPlaylist;
 
   Map<String, dynamic> toJson() => {
     'schemaVersion': 1,
     'allowChildMembers': allowChildMembers,
+    'excludedFromPlaylist': excludedFromPlaylist.toList(),
   };
 
   static MediaLibrarySettings tryFromJson(Object? raw) {
     if (raw is! Map) return const MediaLibrarySettings();
     return MediaLibrarySettings(
       allowChildMembers: raw['allowChildMembers'] == true,
+      excludedFromPlaylist: raw['excludedFromPlaylist'] is List
+          ? (raw['excludedFromPlaylist'] as List).whereType<String>().toSet()
+          : const {},
     );
   }
 }
@@ -259,6 +269,76 @@ class MediaLibraryController extends ChangeNotifier {
     ];
   }
 
+  bool get canManage =>
+      _allowed &&
+      _member?.kind == ViewerKind.standard &&
+      !_scanning &&
+      !incognito;
+
+  bool inPlaylist(LocalMediaEntry entry) =>
+      !_settings.excludedFromPlaylist.contains(entry.resourceRef);
+
+  static String fileName(LocalMediaEntry e) =>
+      p.posix.basename(e.path.replaceAll('\\', '/'));
+  static String folderName(LocalMediaEntry e) =>
+      p.posix.dirname(e.path.replaceAll('\\', '/'));
+
+  List<List<LocalMediaEntry>> get folders {
+    final groups = groupBy(entries, (e) => (e.rootKey, folderName(e)));
+    for (final files in groups.values) {
+      files.sort((a, b) => compareNatural(fileName(a), fileName(b)));
+    }
+    return groups.values.toList();
+  }
+
+  List<LocalMediaEntry> playlistFor(LocalMediaEntry selected) {
+    if (!inPlaylist(selected)) return [selected];
+    final files = entries
+        .where(
+          (e) =>
+              e.rootKey == selected.rootKey &&
+              folderName(e) == folderName(selected) &&
+              inPlaylist(e) &&
+              e.episodeToken.isNotEmpty,
+        )
+        .toList();
+    files.sort((a, b) => compareNatural(fileName(a), fileName(b)));
+    return files;
+  }
+
+  Future<void> togglePlaylist(LocalMediaEntry entry) async {
+    if (!canManage) return;
+    final excluded = {..._settings.excludedFromPlaylist};
+    if (!excluded.remove(entry.resourceRef)) excluded.add(entry.resourceRef);
+    _settings = MediaLibrarySettings(
+      allowChildMembers: _settings.allowChildMembers,
+      excludedFromPlaylist: excluded,
+    );
+    await repository.saveSettings(_settings);
+    _notify();
+  }
+
+  Future<void> resetIndex() async {
+    if (!canManage) return;
+    _index = LocalMediaIndex(
+      libraryId: libraryId,
+      entries: const [],
+      corrections: const [],
+      aliases: const {},
+      updatedAtMs: _now(),
+    );
+    _settings = MediaLibrarySettings(
+      allowChildMembers: _settings.allowChildMembers,
+    );
+    _report = null;
+    _preview = null;
+    _resolvedMoves.clear();
+    await repository.saveIndex(_index!);
+    await repository.saveSettings(_settings);
+    _message = '已清空索引与纠错，可重新扫描';
+    _notify();
+  }
+
   List<LocalMediaWork> get works {
     if (!_allowed) return const [];
     final visible = entries;
@@ -374,7 +454,10 @@ class MediaLibraryController extends ChangeNotifier {
 
   Future<void> setAllowChildMembers(bool value) async {
     if (_settings.allowChildMembers == value) return;
-    _settings = MediaLibrarySettings(allowChildMembers: value);
+    _settings = MediaLibrarySettings(
+      allowChildMembers: value,
+      excludedFromPlaylist: _settings.excludedFromPlaylist,
+    );
     await repository.saveSettings(_settings);
     _refreshMember();
     if (!_allowed) _message = _blockedReason;

@@ -161,6 +161,7 @@ class VodDetail {
   final String sourceKey;
 
   VodDetail copyWith({
+    String? name,
     String? id,
     String? detailRequestId,
     List<String>? flags,
@@ -168,7 +169,7 @@ class VodDetail {
   }) => VodDetail(
     id: id ?? this.id,
     detailRequestId: detailRequestId ?? this.detailRequestId,
-    name: name,
+    name: name ?? this.name,
     pic: pic,
     type: type,
     year: year,

@@ -23,14 +23,15 @@ import 'media_library_index_page.dart';
 
 /// 媒体库：Emby / Jellyfin 服务器 + 本地文件夹。
 class MediaLibraryPage extends StatefulWidget {
-  const MediaLibraryPage({super.key});
+  const MediaLibraryPage({super.key, this.initialLocal = false});
+  final bool initialLocal;
 
   @override
   State<MediaLibraryPage> createState() => _MediaLibraryPageState();
 }
 
 class _MediaLibraryPageState extends State<MediaLibraryPage> {
-  bool _localTab = false;
+  late bool _localTab = widget.initialLocal;
 
   String? _serverId;
   String _libraryId = '';
@@ -77,7 +78,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     )..load();
     _sync = MediaServerSyncService(app.store, app.mediaServers);
     app.addListener(_onAppChanged);
-    if (app.mediaServers.servers.isNotEmpty) {
+    if (!_localTab && app.mediaServers.servers.isNotEmpty) {
       _openServer(app, app.mediaServers.servers.first);
     }
   }
@@ -613,7 +614,14 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
           if (_localTab && !blocked)
             IconButton(
               tooltip: '稳定索引与纠错',
-              onPressed: () => openMediaLibraryIndexPage(context),
+              onPressed: () async {
+                if (local == null || local.scanning) {
+                  _toast('请等待扫描结束');
+                  return;
+                }
+                await openMediaLibraryIndexPage(context);
+                if (mounted) await local.load();
+              },
               icon: const Icon(Icons.auto_awesome_motion_outlined),
             ),
           if (_localTab && !blocked)
@@ -1010,7 +1018,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
       builder: (context, _) {
         final dirs = app.localMedia.dirs;
         final roots = local.roots;
-        final works = local.works;
+        final folders = local.folders;
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
           children: [
@@ -1023,7 +1031,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
               onChanged: (value) => local.setAllowChildMembers(value),
             ),
             Text(
-              '扫描本机文件夹里的视频，用内置播放器或外部播放器打开。'
+              '同一文件夹内的视频按文件名顺序连播，可单独移出或重新加入播放列表。'
               '文件不会被移动或转码；离线或权限撤销不会清空已有索引。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
@@ -1086,7 +1094,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                   ),
                 const SizedBox(width: 12),
                 Text(
-                  '${works.length} 个作品 · ${local.entries.length} 个文件',
+                  '${folders.length} 个文件夹 · ${local.entries.length} 个文件',
                   style: theme.textTheme.labelSmall,
                 ),
               ],
@@ -1127,7 +1135,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
               ),
             ],
             const SizedBox(height: 8),
-            if (works.isEmpty)
+            if (folders.isEmpty)
               const Padding(
                 padding: EdgeInsets.only(top: 40),
                 child: EmptyState(
@@ -1137,7 +1145,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                 ),
               )
             else
-              for (final work in works)
+              for (final files in folders)
                 Card(
                   elevation: 0,
                   margin: const EdgeInsets.only(bottom: 8),
@@ -1150,20 +1158,19 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          work.displayTitle,
+                          MediaLibraryController.folderName(files.first),
                           style: theme.textTheme.bodyMedium?.copyWith(
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        for (final entry in work.versions)
+                        for (final entry in files)
                           Row(
                             children: [
                               Expanded(
                                 child: Text(
                                   [
-                                    entry.versionLabel,
-                                    if (entry.rootLabel.isNotEmpty)
-                                      entry.rootLabel,
+                                    MediaLibraryController.fileName(entry),
+                                    if (!local.inPlaylist(entry)) '单独播放',
                                     _rootStateText(local, entry),
                                   ].where((e) => e.isNotEmpty).join(' · '),
                                   maxLines: 1,
@@ -1174,6 +1181,18 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                                   ),
                                 ),
                               ),
+                              if (local.canManage)
+                                IconButton(
+                                  tooltip: local.inPlaylist(entry)
+                                      ? '从播放列表移除'
+                                      : '加入播放列表',
+                                  icon: Icon(
+                                    local.inPlaylist(entry)
+                                        ? Icons.playlist_remove
+                                        : Icons.playlist_add,
+                                  ),
+                                  onPressed: () => local.togglePlaylist(entry),
+                                ),
                               TextButton(
                                 key: Key(
                                   'media-local-play-${entry.resourceRef}',
