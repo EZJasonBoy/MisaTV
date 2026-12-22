@@ -280,21 +280,22 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
               ],
             ),
             const SizedBox(height: 14),
-            if (_searching && _progress != null)
+            if (_progress != null && (_searching || _progress!.timedOut))
               Row(
                 children: [
-                  SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: theme.colorScheme.primary,
+                  if (_searching)
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: theme.colorScheme.primary,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
+                  if (_searching) const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      '已搜索 ${_progress!.done}/${_progress!.total} 个源 · '
+                      '${_searching ? '已处理' : '已停止'} ${_progress!.done}/${_progress!.total} 个源 · '
                       '${_visibleItems.length} 条结果'
                       '${_selectedSourceKey == null ? '' : '（只看所选源）'}',
                       maxLines: 1,
@@ -304,6 +305,14 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
                       ),
                     ),
                   ),
+                  if (_searching && _progress!.generation > 0)
+                    IconButton(
+                      tooltip: '停止搜索并保留结果',
+                      onPressed: () => app.searchService.cancelActiveRound(
+                        generation: _progress!.generation,
+                      ),
+                      icon: const Icon(Icons.stop_circle_outlined),
+                    ),
                 ],
               ),
             if (sources.isNotEmpty) ...[

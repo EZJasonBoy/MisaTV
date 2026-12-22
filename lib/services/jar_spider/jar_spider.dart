@@ -291,6 +291,9 @@ class JarSpiderService {
   /// 当前生效的池大小（供界面回显）。
   int get servePoolSize => _servePoolMax;
 
+  /// 桌面端共用 JVM 的搜索并发上限；其他运行时由各自的执行器调度。
+  int? get searchPoolLimit => Platform.isAndroid ? null : servePoolSize;
+
   /// 设置每个 JAR 源的常驻 JVM 上限；超出范围会被夹紧。
   ///
   /// 调小不会立刻杀掉已有 host：它们在空闲超时后自然回收，避免打断正在播放

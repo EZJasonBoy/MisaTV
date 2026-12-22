@@ -7,11 +7,34 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from tool.tv_apk import plan, verify
+from tool.tv_apk import plan, verify, verify_badging
 from tool import prepare_android_curl as curl
 
 
 class TvApkTest(unittest.TestCase):
+    def test_tv_manifest_after_merge(self):
+        output = """package: name='com.kniephos.kniephos.tv' versionCode='20'
+minSdkVersion:'24'
+application: label='MisaTV' icon='res/icon.png' banner='res/banner.xml'
+launchable-activity: name='com.kniephos.kniephos.MainActivity'
+leanback-launchable-activity: name='com.kniephos.kniephos.MainActivity'
+  uses-feature-not-required: name='android.hardware.faketouch'
+  uses-feature-not-required: name='android.hardware.touchscreen'
+  uses-feature-not-required: name='android.hardware.wifi'
+  uses-feature-not-required: name='android.software.leanback'
+"""
+        verify_badging(output)
+        verify_badging(output.replace("minSdkVersion", "sdkVersion"))
+        for old, new in [
+            ("kniephos.tv", "kniephos"),
+            ("'24'", "'29'"),
+            ("leanback-launchable-activity:", "other-activity:"),
+            ("banner='res/banner.xml'", "banner=''"),
+            ("uses-feature-not-required:", "uses-feature:"),
+        ]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verify_badging(output.replace(old, new))
+
     def test_published_version_stays_arm64(self):
         current = "version: 1.7.0+19"
         name = "MisaTV-1.7.0-TV-arm64.apk"

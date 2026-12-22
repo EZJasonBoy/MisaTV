@@ -2,11 +2,8 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
-/// 大屏 / TV 上的导入导出目录。
-///
-/// 桌面设置页用系统文件选择器（`FileDialogService`）让用户挑路径，遥控器上根本
-/// 操作不了。这里统一落到应用数据目录下的 `exports/`：导出直接写进去并把路径
-/// 报给用户，导入从同一个目录里列出文件让用户选。
+/// 沉浸模式应用内导出目录，仍用于旧备份、片头片尾和审计报告。
+/// Android TV 新设置备份由 TvBackupStore 写入公共下载目录。
 Future<Directory> tvExportDirectory() async {
   final support = await getApplicationSupportDirectory();
   final dir = Directory('${support.path}${Platform.pathSeparator}exports');

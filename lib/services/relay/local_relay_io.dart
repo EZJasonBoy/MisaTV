@@ -235,102 +235,183 @@ class LocalRelay {
 
   void _unregisterPlaySession(int id) => _playSessions.remove(id);
 
-  /// 主动释放正在进行的 `/play` 转发。
-  ///
-  /// [keepUrl] 非空时保留地址与之相同的会话（播放器刚切过去的那条），其余
-  /// 全部取消。返回被取消的会话数。
-  /// 把一条 `/play` 的上游响应体转发给播放器，并登记成可取消的会话。
-  ///
-  /// 三个结束条件，谁先到谁收尾：
-  ///   1. 上游读完（正常结束）→ 注销会话；
-  ///   2. 播放器断开（`res.done` 完成）→ 取消上游订阅、丢掉未读字节；
-  ///   3. 外部调 [releasePlaySessions] → 走同一条取消路径。
+  /// 转发已发出响应头的媒体流。仅在上游提前断开时补一次缺失区间，
+  /// 不能把播放器切集、关闭或拖动导致的下游断开当作上游故障。
   Future<void> _forwardPlayBody(
     HttpResponse res,
     HttpClientResponse upstream,
-    String target,
-  ) async {
-    final completer = Completer<void>();
-    StreamSubscription<List<int>>? sub;
-
-    /// 上游已经读完（正常结束 / 上游报错）。这只表示「没有更多数据」，
-    /// **不代表外部不能再要求取消** —— 两者是独立状态。
-    var finished = false;
-
-    /// 已经执行过取消。防止 `res.done` 与 `releasePlaySessions()` 重复取消。
+    String target, {
+    required StreamCacheWriter? writer,
+    required Future<HttpClientResponse?> Function(int) resume,
+  }) async {
+    final expected = upstream.contentLength;
+    var written = 0;
     var cancelled = false;
+    var retried = false;
+    var failed = false;
+    StreamSubscription<List<int>>? input;
+    final body = StreamController<List<int>>();
+    body.onPause = () => input?.pause();
+    body.onResume = () => input?.resume();
 
-    void completeOnce() {
-      if (!completer.isCompleted) completer.complete();
-    }
-
-    /// 上游正常结束 / 报错收尾。
-    void finish() {
-      if (finished) return;
-      finished = true;
-      completeOnce();
-    }
-
-    /// 立即停止转发并释放上游连接。
-    ///
-    /// ★ 这个函数**不看 [finished]**。原实现 `if (closed) return` 把「上游读完」
-    ///   和「外部要求取消」混成一个标志，导致播放器已经读完当前分片时
-    ///   `releasePlaySessions()` 变成空操作 —— 实测 2026-11-18 14:09：
-    ///   日志写了「释放 1 条旧播放会话」，2 毫秒后那条直链还在发新请求。
-    Future<void> cancelUpstream() async {
-      if (cancelled) return;
+    void cancel() {
+      if (cancelled || body.isClosed) return;
       cancelled = true;
+      unawaited(input?.cancel().catchError((_) {}));
+      unawaited(body.close());
+    }
+
+    final id = _registerPlaySession(target, cancel);
+    unawaited(res.done.then<void>((_) => cancel(), onError: (_) => cancel()));
+
+    late void Function(HttpClientResponse) attach;
+    Future<void> finish({bool error = false}) async {
+      if (cancelled || body.isClosed) return;
+      input = null;
+      if (expected > 0 && written < expected && !retried) {
+        retried = true;
+        try {
+          final next = await resume(written);
+          if (next != null) {
+            if (cancelled) {
+              await next.listen(null).cancel();
+              return;
+            }
+            AppLog.i('relay', '/play 补取剩余区间 offset=$written total=$expected');
+            attach(next);
+            return;
+          }
+        } catch (_) {
+          // 重试失败后终止当前响应，不将错误页或不匹配的数据拼到播放器。
+        }
+      }
+      if (cancelled) return;
+      failed = error || (expected >= 0 && written != expected);
+      if (failed) {
+        AppLog.w('relay', '/play 上游提前中断 received=$written expected=$expected');
+      }
+      await body.close();
+    }
+
+    attach = (response) {
+      input = response.listen(
+        (chunk) {
+          if (cancelled) return;
+          written += chunk.length;
+          writer?.add(chunk);
+          PlaySpeedMeter.instance.add(chunk.length);
+          body.add(chunk);
+        },
+        onError: (Object _) => unawaited(finish(error: true)),
+        onDone: () => unawaited(finish()),
+        cancelOnError: true,
+      );
+      if (body.isPaused) input!.pause();
+    };
+
+    try {
+      body.onCancel = cancel;
+      body.onListen = () => attach(upstream);
+      await res.addStream(body.stream);
+      await res.close();
+      if (!cancelled && !failed) {
+        await writer?.commit();
+        return;
+      }
+    } catch (_) {
+      cancel();
       try {
-        await sub?.cancel();
-      } catch (_) {
-        // 已断开
-      }
-      // 上游没读完就断开时必须 drain：否则这条连接会带着未读字节回到
-      // keep-alive 池，下次请求写进这条死管道后永远等不到响应。
-      if (!finished) {
-        try {
-          await upstream.drain<void>().timeout(const Duration(seconds: 2));
-        } catch (_) {
-          // 超时 / 已断开都无所谓：HttpClient 会丢弃这条连接
-        }
-      }
-      finished = true;
-      completeOnce();
+        await res.close();
+      } catch (_) {}
+    } finally {
+      _unregisterPlaySession(id);
     }
+    await writer?.abort();
+  }
 
-    final id = _registerPlaySession(target, () {
-      unawaited(cancelUpstream());
-    });
+  static final _byteRange = RegExp(
+    r'^bytes\s+(\d+)-(\d+)/(\d+)$',
+    caseSensitive: false,
+  );
 
-    // 播放器断开 / 响应关闭时 `res.done` 会完成，据此提前收掉上游，
-    // 不必等整段 32MB 读完。
-    void onPlayerGone() {
-      if (!cancelled) unawaited(cancelUpstream());
+  /// 原响应可能本来就是一个非零起点的 206。续传的偏移量必须相对原文件。
+  Future<HttpClientResponse?> _resumePlayBody({
+    required HttpClientResponse original,
+    required int written,
+    required String target,
+    required String finalUrl,
+    required Map<String, String> headers,
+    required String provider,
+    required bool guardPrivate,
+  }) async {
+    final length = original.contentLength;
+    if (length <= written ||
+        _responseHeader(
+          original,
+          HttpHeaders.contentEncodingHeader,
+        ).isNotEmpty ||
+        !_cacheableContentType(_responseContentType(original))) {
+      return null;
     }
-
-    unawaited(
-      res.done.then((_) => onPlayerGone()).catchError((Object _) {
-        onPlayerGone();
-      }),
+    var start = 0;
+    var total = length;
+    if (original.statusCode == 206) {
+      final match = _byteRange.firstMatch(
+        _responseHeader(original, HttpHeaders.contentRangeHeader),
+      );
+      if (match == null) return null;
+      start = int.parse(match[1]!);
+      total = int.parse(match[3]!);
+      if (int.parse(match[2]!) != start + length - 1 ||
+          start + length > total) {
+        return null;
+      }
+    } else if (original.statusCode != 200 ||
+        _responseHeader(original, HttpHeaders.contentRangeHeader).isNotEmpty) {
+      return null;
+    }
+    final first = start + written;
+    final last = start + length - 1;
+    final tag = _responseHeader(original, HttpHeaders.etagHeader);
+    final modified = _responseHeader(original, HttpHeaders.lastModifiedHeader);
+    final validator = tag.startsWith('"') ? tag : modified;
+    final retryHeaders = Map<String, String>.of(headers);
+    if (validator.isNotEmpty) {
+      _setHeader(retryHeaders, HttpHeaders.ifRangeHeader, validator);
+    }
+    final next = await _openPlayWithSession(
+      target,
+      method: 'GET',
+      headers: retryHeaders,
+      range: 'bytes=$first-$last',
+      provider: provider,
     );
-
-    sub = upstream.listen(
-      (chunk) {
-        if (cancelled) return;
-        PlaySpeedMeter.instance.add(chunk.length);
-        try {
-          res.add(chunk);
-        } catch (_) {
-          // 播放器已断开：res.done 回调会收尾
-        }
-      },
-      onError: (Object _) => finish(),
-      onDone: finish,
-      cancelOnError: true,
+    final response = next.response;
+    final range = _byteRange.firstMatch(
+      _responseHeader(response, HttpHeaders.contentRangeHeader),
     );
-
-    await completer.future;
-    _unregisterPlaySession(id);
+    if (response.statusCode != 206 ||
+        (guardPrivate && RelayAccessPolicy.isPrivateTarget(next.finalUrl)) ||
+        (validator.isEmpty && next.finalUrl != finalUrl) ||
+        range == null ||
+        range[1] != '$first' ||
+        range[2] != '$last' ||
+        range[3] != '$total' ||
+        response.contentLength != length - written ||
+        _responseHeader(
+          response,
+          HttpHeaders.contentEncodingHeader,
+        ).isNotEmpty ||
+        !_cacheableContentType(_responseContentType(response)) ||
+        (tag.isNotEmpty &&
+            tag != _responseHeader(response, HttpHeaders.etagHeader)) ||
+        (modified.isNotEmpty &&
+            modified !=
+                _responseHeader(response, HttpHeaders.lastModifiedHeader))) {
+      await response.listen(null).cancel();
+      return null;
+    }
+    return response;
   }
 
   int releasePlaySessions({String? keepUrl}) {
@@ -1046,44 +1127,21 @@ class LocalRelay {
           )
         : null;
 
-    if (writer == null) {
-      // 没开边播缓存：同样要计量，否则「详情」里的实时速度永远是 0。
-      //
-      // 用「登记会话 + 手动 listen」而不是 `await res.addStream(...)`：
-      //   · addStream 的 Future 只有整段流结束（或抛错）时才完成，期间播放器
-      //     断开没人知道，中继会继续把整片 32MB 从上游拉完；
-      //   · 手动 listen 拿到 StreamSubscription，能被 releasePlaySessions()
-      //     取消 —— 播放器切集时立刻掐掉旧上游，不再和当前这一集抢带宽。
-      await _forwardPlayBody(res, upstream, target);
-      await res.close();
-      return;
-    }
-    try {
-      // 用 addStream 转发，而不是 res.add 的裸循环：
-      // addStream 会把播放器的读取背压一路传回上游，缓存开启时也不会
-      // 把整段分片先读进内存再排队（内存抖动会表现成播放卡顿）。
-      await res.addStream(
-        upstream.transform(
-          StreamTransformer<List<int>, List<int>>.fromHandlers(
-            handleData: (chunk, sink) {
-              writer.add(chunk);
-              // 实时网速就是这里转发的字节量（fvp 的 bitRate 是标称码率，
-              // Remux 源常常是 0）。
-              PlaySpeedMeter.instance.add(chunk.length);
-              sink.add(chunk);
-            },
-          ),
-        ),
-      );
-      await res.close();
-      await writer.commit();
-    } catch (_) {
-      // 播放器提前断开（拖动 / 切集）：半截文件不留在缓存里。
-      await writer.abort();
-      try {
-        await res.close();
-      } catch (_) {}
-    }
+    await _forwardPlayBody(
+      res,
+      upstream,
+      target,
+      writer: writer,
+      resume: (written) => _resumePlayBody(
+        original: upstream,
+        written: written,
+        target: target,
+        finalUrl: finalUrl,
+        headers: headers,
+        provider: provider,
+        guardPrivate: guardPrivate,
+      ),
+    );
   }
 
   /// 记录一次上游 Range 结果到 [PlaySeekProbe]，供播放页判定「是否只顺读」。

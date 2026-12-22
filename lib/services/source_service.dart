@@ -259,15 +259,13 @@ class SourceService {
         'play',
         'resolve site=${site.key} flag=$flag ${sw.elapsedMilliseconds}ms '
             'url=${redactUrl(result.url)} parse=${result.parse} '
-            'raw=${shorten(redactUrl(rawUrl), 120)} '
             'msg=${shorten(result.message, 160)}',
       );
       return result;
     } catch (e, s) {
       AppLog.e(
         'play',
-        'resolve site=${site.key} flag=$flag ${sw.elapsedMilliseconds}ms '
-            'raw=${redactUrl(rawUrl)}',
+        'resolve site=${site.key} flag=$flag ${sw.elapsedMilliseconds}ms',
         e,
         s,
       );

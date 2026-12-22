@@ -2,7 +2,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
+import 'package:kniephos/core/app_variant.dart';
 import 'package:kniephos/core/net/app_http.dart';
+import 'package:kniephos/services/backup_data.dart';
 import 'package:kniephos/services/cms_source.dart';
 import 'package:kniephos/services/jar_spider_service.dart';
 import 'package:kniephos/services/js_spider_service.dart';
@@ -17,6 +19,7 @@ import 'package:kniephos/ui/immersive/immersive_settings_page.dart';
 import 'package:kniephos/ui/immersive/immersive_settings_widgets.dart';
 import 'package:kniephos/ui/immersive/immersive_tokens.dart';
 import 'package:kniephos/ui/immersive/immersive_widgets.dart';
+import 'package:kniephos/ui/immersive/settings/group_data.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Future<AppState> _app() async {
@@ -52,6 +55,32 @@ FocusNode _focusUnder(WidgetTester tester, Finder item) {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  if (kMisaTv) {
+    testWidgets('TV 数据页导出设置备份后显示公共保存位置', (tester) async {
+      const downloads = MethodChannel('com.kniephos.kniephos/tv_backup');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      String? json;
+      String? saved;
+      messenger.setMockMethodCallHandler(downloads, (call) async {
+        expect(call.method, 'save');
+        json = call.arguments['text'] as String;
+        saved = 'Download/MisaTV/${call.arguments['name']}';
+        return saved;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(downloads, null));
+      final app = await _app();
+      final item = dataGroup(app).items
+          .singleWhere((item) => item.title == '导出设置备份');
+      await tester.pumpWidget(_wrap(app, TvItemRow(item: item)));
+      expect(find.textContaining('明文'), findsOneWidget);
+      await tester.tap(find.text('导出设置备份'));
+      await tester.pumpAndSettle();
+      expect(json, isNotNull);
+      expect(BackupData.parse(json!)['playerSettings'], isA<Map>());
+      expect(find.text('设置备份已保存到 $saved'), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
 
   testWidgets('大屏设置页：分类胶囊可切换，条目用 TvSettingRow 渲染', (tester) async {
     final app = await _app();

@@ -634,6 +634,9 @@ class _SearchPageState extends State<SearchPage> {
       perSource: progress.perSource,
       done: progress.done,
       total: progress.total,
+      generation: progress.generation,
+      skipped: progress.skipped,
+      filterSummary: progress.filterSummary,
       finished: progress.finished,
       timedOut: progress.timedOut,
       sourceItems: {
@@ -914,6 +917,9 @@ class _SearchPageState extends State<SearchPage> {
                           : _keyword,
                       visibleCount: visibleItems.length,
                       searching: _searching,
+                      onStop: () => app.searchService.cancelActiveRound(
+                        generation: progress.generation,
+                      ),
                       selectedKey: _filterSourceKey,
                       hidden: hiddenCount,
                       onSelect: (key) => setState(() {
@@ -1087,6 +1093,7 @@ class _ProgressPanel extends StatelessWidget {
     required this.keyword,
     required this.visibleCount,
     required this.searching,
+    required this.onStop,
     required this.selectedKey,
     required this.onSelect,
     this.hidden = 0,
@@ -1096,6 +1103,7 @@ class _ProgressPanel extends StatelessWidget {
   final String keyword;
   final int visibleCount;
   final bool searching;
+  final VoidCallback onStop;
   final String? selectedKey;
   final ValueChanged<String?> onSelect;
 
@@ -1106,14 +1114,19 @@ class _ProgressPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final errors = progress.perSource.where((s) => s.status == 'error').length;
+    final errors =
+        progress.perSource.where((s) => s.status == 'error').length -
+        progress.skipped;
     final hitSources = [
       for (final source in progress.perSource)
         if (source.status == 'ok' && source.count > 0) source,
     ];
     final summary = [
       if (searching) '搜索中 ${progress.done}/${progress.total} 站',
+      if (!searching && progress.total > 1)
+        '已处理 ${progress.done}/${progress.total} 站',
       if (hitSources.length > 1) '${hitSources.length} 个站点命中',
+      if (progress.skipped > 0) '跳过 ${progress.skipped} 站',
       if (errors > 0) '$errors 个站点出错',
       if (progress.filterSummary.isNotEmpty) progress.filterSummary,
       if (hidden > 0) '已屏蔽 $hidden 条',
@@ -1146,6 +1159,12 @@ class _ProgressPanel extends StatelessWidget {
                 ],
               ),
             ),
+            if (searching && progress.generation > 0)
+              IconButton(
+                tooltip: '停止搜索并保留结果',
+                onPressed: onStop,
+                icon: const Icon(Icons.stop_circle_outlined),
+              ),
             ?clarity,
           ],
         ),

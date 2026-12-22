@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 
 import '../core/logging/app_log.dart';
 import '../models/site_config.dart';
@@ -15,7 +17,7 @@ class SearchService {
   SearchService(
     this.sourceService, {
     SourceCircuitBreaker? breaker,
-    this.roundBudget = _defaultRoundBudget,
+    this.roundBudget,
   }) : breaker = breaker ?? SourceCircuitBreaker();
   final SourceService sourceService;
 
@@ -51,16 +53,10 @@ class SearchService {
   static const _queryCacheTtl = Duration(minutes: 3);
   static const _queryCacheMax = 40;
 
-  /// 尾部收口：结果已经够用、且剩下的全是慢源（type=3）时，再等这么久就收口。
-  ///
-  /// 订阅里几十个 JAR 源会把「搜索中」拖满整轮预算；用户其实早就看到结果了。
-  static const _tailMinResults = 12;
-  static const _tailGrace = Duration(seconds: 6);
-
-  /// 一轮聚合搜索的硬预算：到点先收起界面并作废排队中的 JAR 调用。
-  /// 已返回的结果全部保留；只是不再等剩下的慢源，避免 100 个源排队几分钟。
-  static const _defaultRoundBudget = Duration(seconds: 35);
-  final Duration roundBudget;
+  /// 用户搜索只限制单源耗时，排队不占用后续站点的时间。
+  /// 自动换源仍有整轮上限，调用方也可以显式指定预算。
+  static const _autoSwitchBudget = Duration(seconds: 35);
+  final Duration? roundBudget;
 
   /// 同源同关键词的短期结果缓存：搜索页来回切关键词时不必重复打源站。
   final Map<String, _SearchCacheEntry> _cache = {};
@@ -73,13 +69,13 @@ class SearchService {
 
   /// 当前这一轮的取消入口。打开详情 / 播放时调用 [cancelActiveRound]，
   /// 让搜索立刻收口并释放正被搜索占用的 JAR host，避免详情取链排在搜索后面。
-  void Function()? _cancelActiveRound;
+  void Function({required bool superseded})? _cancelActiveRound;
 
   /// [generation] 非空时仅在当前活动轮次仍是该代际时才取消；
   /// 自动换源持有自己的代际号，用户新开的搜索轮次不会被误取消。
   void cancelActiveRound({int? generation}) {
     if (generation != null && generation != _generation) return;
-    _cancelActiveRound?.call();
+    _cancelActiveRound?.call(superseded: false);
   }
 
   void clearCache() {
@@ -125,24 +121,28 @@ class SearchService {
     // 每次 search() 领一个代际号：流的消费者可以「先取消订阅、再发起新搜索」，
     // 而 cancel 回调与在途的源请求不是同步的 —— 旧搜索的 emit 仍可能在
     // 新搜索已经开始之后才到达。用代际号让旧搜索彻底闭嘴，而不是只靠布尔位。
+    _cancelActiveRound?.call(superseded: true);
     final generation = ++_generation;
     _cancelActiveRound = null;
     sourceService.beginSearchRound(generation);
     var cancelled = false;
-    bool stale() => cancelled || generation != _generation;
     var closed = false;
+    bool stale() => cancelled || closed || generation != _generation;
     Timer? emitTimer;
     Timer? budgetTimer;
-    Timer? tailTimer;
     controller.onCancel = () {
       cancelled = true;
       emitTimer?.cancel();
       budgetTimer?.cancel();
-      tailTimer?.cancel();
-      sourceService.cancelSearchRound(generation);
+      if (generation == _generation) _cancelActiveRound = null;
+      if (!closed) sourceService.cancelSearchRound(generation);
     };
     // 关键词级聚合缓存命中：直接回放上一轮的最终结果（finished），不再打源站。
-    final queryKey = '$query\u0000${usable.map((s) => s.key).join(',')}';
+    // 聚合结果已应用年份、分类等条件，不能只用去掉条件的关键词命中。
+    final queryKey = jsonEncode([
+      keyword.trim(),
+      for (final s in usable) healthKeyOf(s),
+    ]);
     final cachedRound = _queryCache[queryKey];
     if (cachedRound != null) {
       if (DateTime.now().difference(cachedRound.at) < _queryCacheTtl) {
@@ -210,15 +210,9 @@ class SearchService {
     final sourceItems = <String, List<VodItem>>{};
     final autoExclusions = <String, String>{};
     var done = 0;
-    // 尾部收口用：快源（CMS 等）与慢源（type=3）各自的总数 / 已完成数。
-    var fastTotal = 0;
-    var fastDone = 0;
-    var slowTotal = 0;
-    var slowDone = 0;
     // 关键词级缓存只存「干净」的一轮：有源失败 / 被跳过 / 超时收口都不存，
     // 否则重搜会一直回放旧结果，熔断恢复与零结果探测就永远等不到。
-    var anyFailed = false;
-    var anySkipped = false;
+    var skipped = 0;
     // 相关度分只跟片名有关：每次上屏都对全部条目重算，源多时是明显的 CPU 热点
     // （低端安卓 / TV 上每次 emit 都掉帧）。按片名缓存一次即可。
     final scores = <String, int>{};
@@ -297,10 +291,10 @@ class SearchService {
     }
 
     void emit({required bool finished, bool timedOut = false}) {
-      if (stale() || closed) return;
+      if (stale()) return;
       if (finished) {
+        emitTimer?.cancel();
         budgetTimer?.cancel();
-        tailTimer?.cancel();
       }
       final progress = SearchProgress(
         items: snapshot(),
@@ -309,6 +303,7 @@ class SearchService {
         sourceItems: Map<String, List<VodItem>>.from(sourceItems),
         done: done,
         total: usable.length,
+        skipped: skipped,
         finished: finished,
         timedOut: timedOut,
         filterSummary: parsed.filterSummary,
@@ -318,49 +313,43 @@ class SearchService {
       controller.add(progress);
       if (finished) {
         closed = true;
-        // 本轮的全部耗时已经齐了，交给上层落盘，下次启动沿用学到的顺序。
-        // 只在这一轮仍然有效时回调：被取消 / 换代的那轮不写盘。
-        if (!stale()) {
-          onRoundFinished?.call();
-          if (query.isNotEmpty && !timedOut && !anyFailed && !anySkipped) {
-            _rememberQuery(queryKey, progress);
-          }
+        _cancelActiveRound = null;
+        final hits = perSource.where((s) => s.status == 'ok').length;
+        final empty = perSource.where((s) => s.status == 'empty').length;
+        final total = usable.length;
+        final failures = done - hits - empty - skipped;
+        final results = progress.aggregatedItems.length;
+        AppLog.i(
+          'search',
+          '搜索结束 完成=$done/$total 命中=$hits 空=$empty '
+              '跳过=$skipped 失败=$failures 条目=$results',
+        );
+        onRoundFinished?.call();
+        if (!timedOut && failures == 0 && skipped == 0) {
+          _rememberQuery(queryKey, progress);
         }
         unawaited(controller.close());
       }
     }
 
-    // 搜索页每个源完成都会 setState 重建结果网格；把高频事件压到 80ms
-    // 一次，既保持流式上屏，又避免十几个源同时返回时连续掉帧。
+    // 按固定间隔合并刷新。源持续返回时也要上屏，不能反复推迟到最后。
     void scheduleEmit() {
-      emitTimer?.cancel();
       if (done >= usable.length) {
         emit(finished: true);
       } else {
-        emitTimer = Timer(_emitInterval, () => emit(finished: false));
+        emitTimer ??= Timer(_emitInterval, () {
+          emitTimer = null;
+          emit(finished: false);
+        });
       }
-    }
-
-    /// 尾部收口：结果够用、且只剩慢源时，再等 [_tailGrace] 就收口。
-    void maybeStartTailTimer() {
-      if (tailTimer != null || closed || stale()) return;
-      if (merged.length < _tailMinResults) return;
-      if (fastDone < fastTotal) return;
-      if (slowDone >= slowTotal) return;
-      tailTimer = Timer(_tailGrace, () {
-        if (stale() || closed) return;
-        AppLog.i('search', '结果已够用且只剩慢源，${_tailGrace.inSeconds}s 后收口（剩余源不再等待）');
-        sourceService.cancelSearchRound(generation);
-        emit(finished: true, timedOut: true);
-      });
     }
 
     Future<void> run(SourceBean site) async {
       final started = DateTime.now().millisecondsSinceEpoch;
       final healthKey = healthKeyOf(site);
       try {
-        // 同源同关键词 2 分钟内直接复用结果，不重复请求源站。
-        final cacheKey = '${site.key}\u0000$query';
+        // 同源同关键词 5 分钟内直接复用结果，不重复请求源站。
+        final cacheKey = '$healthKey\u0000$query';
         final cached = _cache[cacheKey];
         final fresh =
             cached != null && DateTime.now().difference(cached.at) < _cacheTtl;
@@ -390,13 +379,13 @@ class SearchService {
             // 的关键词，污染熔断器会让该源在后续正常搜索里被误判为冷却中。
             if (e is! SearchCancelledException && !stale()) {
               breaker.recordFailure(healthKey, e);
-              anyFailed = true;
               onHealthChanged?.call();
             }
             rethrow;
           }
+          if (stale()) return;
           breaker.recordSuccess(healthKey);
-          // 熔断只管失败；「成功但 0 条」单独记账，长期零结果的源后续会被跳过。
+          // 空结果不是故障。只在播放器自动换源时利用历史空结果减少探测。
           if (rawItems.isEmpty) {
             breaker.recordEmpty(healthKey);
           } else {
@@ -461,8 +450,19 @@ class SearchService {
               '${items.isEmpty ? '空' : '${items.length} 条'} ${ms}ms',
         );
       } catch (e) {
-        if (e is SearchCancelledException) return;
         if (stale()) return;
+        if (e is SearchCancelledException) {
+          skipped++;
+          perSource.add(
+            SearchPerSource(
+              key: site.key,
+              name: site.displayName,
+              status: 'error',
+              error: '搜索已取消',
+            ),
+          );
+          return;
+        }
         final ms = DateTime.now().millisecondsSinceEpoch - started;
         // 原始错误常常是英文堆栈或一句「常驻蜘蛛调用失败」，用户看不出该做什么。
         // 这里归因成「缺少运行时 / 源失效 / 网络异常…」并附上下一步动作；
@@ -481,13 +481,7 @@ class SearchService {
       } finally {
         if (!stale()) {
           done++;
-          if (site.type == 3) {
-            slowDone++;
-          } else {
-            fastDone++;
-          }
           scheduleEmit();
-          maybeStartTailTimer();
         }
       }
     }
@@ -499,7 +493,7 @@ class SearchService {
       final key = healthKeyOf(site);
       if (breaker.isAvailable(key)) {
         // 长期「成功但 0 条」的源：隔几轮放行一次探测，其余轮次直接跳过。
-        if (breaker.shouldSkipAsEmpty(key)) {
+        if (autoFilter != null && breaker.shouldSkipAsEmpty(key)) {
           perSource.add(
             SearchPerSource(
               key: site.key,
@@ -513,7 +507,7 @@ class SearchService {
           );
           sourceItems[site.key] = const <VodItem>[];
           done++;
-          anySkipped = true;
+          skipped++;
           continue;
         }
         available.add(site);
@@ -531,92 +525,95 @@ class SearchService {
       );
       sourceItems[site.key] = const <VodItem>[];
       done++;
-      anySkipped = true;
+      skipped++;
     }
     if (available.isEmpty) {
       emit(finished: true);
       return controller.stream;
     }
 
-    // CMS 与蜘蛛各自独立并发：以前只要订阅里有一个 type=3 源，所有源都退化为
-    // 3 个 worker，几十个普通 CMS 要排队几十轮，整体搜索比原版慢一个量级。
-    // CMS 16 个 worker：只是一次 HTTP GET，瓶颈在源站。
-    //
-    // 蜘蛛池以前限 3（后来 6），理由是「JAR 源常驻 host 有上限」。这是误判：
-    //   · 蜘蛛源慢的主因是**等源站响应**（网络 I/O），不是本地 CPU；限并发只是
-    //     让慢源排队，把总耗时按 ceil(N/并发) 成倍拉长；
-    //   · 真正需要限流的是「每个 JAR 源能起几只 JVM」，那一层由
-    //     `JarSpiderService._servePoolMax` 独立兜住，多出来的请求会自动排队；
-    //   · JS / PY 源各有自己的执行器池，同样不吃这个 worker 数。
-    // 所以这里按源数量放开：让所有源同时发出去，谁先回来谁先上屏。
-    // 蜘蛛池并发 = 池内源数量（见上方说明），上限只用来防御异常大的订阅。
-
-    // 启动顺序：健康度优先（近期失败的源排后），同类内保持订阅原顺序。
     final cmsSites = _orderByHealth(available.where((s) => s.type != 3));
-    // 同类（type=3）里 JS / PY 先跑，需要冷启动 JVM 的 JAR / 加固壳排最后，
-    // 让不依赖 JVM 的源先返回结果。
     final spiderSites = _orderByHealth(
       available.where((s) => s.type == 3),
       jarLast: true,
     );
-    fastTotal = cmsSites.length;
-    slowTotal = spiderSites.length;
 
-    // CMS 与蜘蛛各自独立并发。
-    // CMS 16 个 worker：只是一次 HTTP GET，瓶颈在源站。
-    const cmsConcurrency = 16;
-    //
-    // 关键理由：蜘蛛源慢是**在等源站响应**（网络 I/O），不是吃本地 CPU。
-    // 限并发只会让慢源排队，总耗时按 ceil(N/并发) 成倍拉长；而真正需要
-    // 限流的是「每个 JAR 源起几只 JVM」，那由 JarSpiderService._servePoolMax
-    // 独立兜住，多出的请求会自动排队。JS / PY 也各有自己的执行器池。
-    const int spiderConcurrencyCap = 32;
-    final spiderConcurrency = spiderSites.length < spiderConcurrencyCap
-        ? spiderSites.length
-        : spiderConcurrencyCap;
+    Future<void> runPool(
+      List<SourceBean> pool,
+      int concurrency, {
+      int? jarLimit,
+    }) async {
+      // 同一 JAR 的站点共用常驻 JVM。只把有空位的站点交给 run() 开始计时，
+      // 其余留在队列中，避免占满所有 worker 或在等待 JVM 时超时。
+      final ready = Queue<SourceBean>();
+      final waiting = <String, Queue<SourceBean>>{};
+      final slots = <String, int>{};
+      final globalJar = sourceService.jar.globalJar.trim();
+      String? group(SourceBean site) {
+        if (jarLimit == null || !site.isJarSpider) return null;
+        final jar = site.jar.trim();
+        return jar.isEmpty ? globalJar : jar;
+      }
 
-    Future<void> runPool(List<SourceBean> pool, int concurrency) async {
-      var cursor = 0;
+      for (final site in pool) {
+        final key = group(site);
+        if (key != null) {
+          final used = slots[key] ?? 0;
+          if (used >= jarLimit!) {
+            (waiting[key] ??= Queue<SourceBean>()).add(site);
+            continue;
+          }
+          slots[key] = used + 1;
+        }
+        ready.add(site);
+      }
       Future<void> worker() async {
-        while (!stale()) {
-          final index = cursor++;
-          if (index >= pool.length) return;
-          await run(pool[index]);
+        while (!stale() && ready.isNotEmpty) {
+          final site = ready.removeFirst();
+          await run(site);
+          final deferred = waiting[group(site)];
+          if (deferred != null && deferred.isNotEmpty) {
+            ready.add(deferred.removeFirst());
+          }
         }
       }
 
-      final count = pool.length < concurrency ? pool.length : concurrency;
+      final count = ready.length.clamp(0, concurrency);
       await Future.wait([for (var i = 0; i < count; i++) worker()]);
     }
 
-    // 硬预算：到点先让界面收口，并作废 JAR 队列里还没开始的调用。
-    // 已返回的结果全部保留，只是不再等剩下的慢源（100 个源排队几分钟的根因）。
-    budgetTimer = Timer(roundBudget, () {
-      if (stale() || closed) return;
-      AppLog.i('search', '搜索达到 ${roundBudget.inSeconds}s 预算，先收起已返回结果（剩余源不再等待）');
-      sourceService.cancelSearchRound(generation);
-      emit(finished: true, timedOut: true);
-    });
+    final budget =
+        roundBudget ?? (autoFilter == null ? null : _autoSwitchBudget);
+    if (budget != null) {
+      budgetTimer = Timer(budget, () {
+        if (stale()) return;
+        AppLog.i('search', '搜索达到整轮时间预算');
+        sourceService.cancelSearchRound(generation);
+        emit(finished: true, timedOut: true);
+      });
+    }
 
-    _cancelActiveRound = () {
-      if (stale() || closed) return;
-      AppLog.i('search', '打开详情 / 播放，取消本轮剩余搜索');
+    _cancelActiveRound = ({required bool superseded}) {
+      if (stale()) return;
+      if (superseded) {
+        // 下一轮 beginSearchRound 会中止旧 JAR 请求，旧流只发 done，不覆盖新结果。
+        closed = true;
+        emitTimer?.cancel();
+        budgetTimer?.cancel();
+        unawaited(controller.close());
+        return;
+      }
+      AppLog.i('search', '取消本轮剩余搜索');
       sourceService.cancelSearchRound(generation);
       emit(finished: true, timedOut: true);
     };
 
-    unawaited(() async {
-      // CMS 与蜘蛛**同时**启动。
-      //
-      // 原来蜘蛛要等 1200ms 才开跑，理由是「JVM 冷启动抢 CPU 拖慢 CMS」。但那是
-      // 早期只有 3 个 worker、CMS 也要排队时的权衡；现在 CMS 有 16 个 worker、
-      // 蜘蛛并发也不受限，这 1.2 秒只是让整轮搜索无条件晚了 1.2 秒 —— 用户感受
-      // 得到的就是「点搜索后什么都没发生」。JVM 冷启动的 CPU 争抢交给操作系统
-      // 调度即可，不值得用固定延迟去换。
-      final cmsRun = runPool(cmsSites, cmsConcurrency);
-      final spiderRun = runPool(spiderSites, spiderConcurrency);
-      await Future.wait([cmsRun, spiderRun]);
-    }());
+    // 分池并发，慢源不阻塞 CMS。每个源仅在真正派发时启动自己的超时。
+    if (autoFilter == null) scheduleEmit();
+    unawaited(runPool(cmsSites, 16));
+    unawaited(
+      runPool(spiderSites, 32, jarLimit: sourceService.jar.searchPoolLimit),
+    );
     return controller.stream;
   }
 

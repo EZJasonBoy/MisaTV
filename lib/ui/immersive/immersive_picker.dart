@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'immersive_remote_scope.dart';
 import 'immersive_tokens.dart';
 import 'immersive_widgets.dart';
 import 'tv_keys.dart';
@@ -27,7 +28,7 @@ Future<T?> showImmersivePicker<T>(
     context: context,
     builder: (dialogContext) => Theme(
       data: theme,
-      child: Focus(
+      child: ImmersiveRemoteScope(
         // 遥控器返回键（含手柄 B）关闭选择器；Esc 由对话框路由自己处理。
         onKeyEvent: (node, event) {
           if (event is! KeyDownEvent) return KeyEventResult.ignored;

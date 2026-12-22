@@ -52,6 +52,7 @@ class MainActivity : FlutterActivity() {
     private data class ImportBudget(var entries: Int = 0, var bytes: Long = 0)
 
     private val importExecutor = Executors.newSingleThreadExecutor()
+    private val tvBackups = TvBackupDownloads(this, importExecutor)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingDirectoryImport: MethodChannel.Result? = null
 
@@ -449,6 +450,15 @@ class MainActivity : FlutterActivity() {
         return redacted.take(300)
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (tvBackups.onPermissionResult(requestCode, grantResults)) return
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != OPEN_DOCUMENT_TREE_REQUEST) return
@@ -481,6 +491,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         pendingDirectoryImport = null
+        tvBackups.cancelPending()
         importExecutor.shutdownNow()
         try {
             releaseMulticastLock()
@@ -509,6 +520,8 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(NodeHostPlugin())
         // TVBus（Go P2P 直播）宿主：Java 包装随包，Go .so 由直播源按需下载。
         flutterEngine.plugins.add(TvBusPlugin())
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TvBackupDownloads.CHANNEL)
+            .setMethodCallHandler(tvBackups)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SLEEP_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {

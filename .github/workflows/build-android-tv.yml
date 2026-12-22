@@ -227,6 +227,10 @@ jobs:
           [ -n "$APKSIGNER_CMD" ] || { echo "::error::未找到 apksigner"; exit 1; }
           info=$(eval "$APKSIGNER_CMD verify --print-certs '$apk'" 2>&1)
           echo "$info"
+          # Android 9 安装校验，另检查最终合并清单，不能仅凭 APK 文件名判定兼容。
+          eval "$APKSIGNER_CMD verify --min-sdk-version 28 --max-sdk-version 28 --verbose '$apk'"
+          "$bt/zipalign" -c 4 "$apk"
+          "$bt/aapt2" dump badging "$apk" | python3 tool/tv_apk.py badging
           if [ "${{ steps.signing.outputs.mode }}" = "debug" ]; then
             if ! echo "$info" | grep -qi "Android Debug"; then
               echo "::error::降级模式要求 debug 签名，但 apksigner 未看到 Android Debug 证书"

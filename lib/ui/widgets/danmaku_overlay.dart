@@ -74,71 +74,72 @@ List<DanmakuSlot> scheduleDanmaku({
   double fixedLife = 4.0,
   int fixedLanes = 3,
 }) {
-  final lanes = math.max(1, math.min(240, laneCount));
-  final pxPerSecond = speed.clamp(20.0, 400.0).toDouble();
-  final scrollFree = List<double>.filled(lanes, double.negativeInfinity);
-  final topFree = List<double>.filled(lanes, double.negativeInfinity);
-  final bottomFree = List<double>.filled(lanes, double.negativeInfinity);
-  final order = [
-    for (var i = 0; i < items.length; i++)
-      if (i < widths.length) i,
-  ]..sort((a, b) => items[a].time.compareTo(items[b].time));
+  final lanes = _DanmakuLanes(laneCount, fixedLanes);
+  final order = List.generate(math.min(items.length, widths.length), (i) => i)
+    ..sort((a, b) => items[a].time.compareTo(items[b].time));
   final out = <DanmakuSlot>[];
-  final maxFixed = math.max(1, math.min(lanes, fixedLanes));
-
   for (final index in order) {
     final item = items[index];
-    if (item.text.trim().isEmpty) continue;
-    final textWidth = widths[index];
-    if (textWidth <= 0) continue;
-    if (item.type == 'top' || item.type == 'bottom') {
-      final free = item.type == 'top' ? topFree : bottomFree;
-      var lane = -1;
-      var best = double.negativeInfinity;
-      for (var i = 0; i < maxFixed; i++) {
-        if (free[i] <= item.time && (lane < 0 || free[i] > best)) {
-          best = free[i];
-          lane = i;
-        }
-      }
-      if (lane < 0) continue;
-      free[lane] = item.time + fixedLife;
-      out.add(
-        DanmakuSlot(
-          index: index,
-          lane: lane,
-          start: item.time,
-          life: fixedLife,
-          speed: 0,
-          type: item.type,
-        ),
-      );
-      continue;
-    }
-
-    var lane = -1;
-    var best = double.negativeInfinity;
-    for (var i = 0; i < lanes; i++) {
-      if (scrollFree[i] <= item.time && (lane < 0 || scrollFree[i] > best)) {
-        best = scrollFree[i];
-        lane = i;
-      }
-    }
-    if (lane < 0) continue;
-    final life = (width + textWidth) / pxPerSecond;
-    scrollFree[lane] = item.time + (textWidth + gap) / pxPerSecond;
-    out.add(
-      DanmakuSlot(
-        index: index,
-        lane: lane,
-        start: item.time,
-        life: life,
-        speed: pxPerSecond,
-        type: 'scroll',
-      ),
+    if (item.text.trim().isEmpty || widths[index] <= 0) continue;
+    final slot = lanes.reserve(
+      index,
+      item,
+      width,
+      speed,
+      () => widths[index],
+      gap: gap,
+      fixedLife: fixedLife,
     );
+    if (slot != null) out.add(slot);
   }
   return out;
+}
+
+/// 排轨只依赖各轨道下一次可用的时间。没有空轨时不创建文本排版对象。
+class _DanmakuLanes {
+  _DanmakuLanes(int laneCount, int fixedLanes) {
+    final count = laneCount.clamp(1, 240);
+    final fixed = fixedLanes.clamp(1, count);
+    _scroll = List.filled(count, double.negativeInfinity);
+    _top = List.filled(fixed, double.negativeInfinity);
+    _bottom = List.filled(fixed, double.negativeInfinity);
+  }
+  late final List<double> _scroll, _top, _bottom;
+
+  DanmakuSlot? reserve(
+    int index,
+    DanmakuLine item,
+    double width,
+    double speed,
+    double Function() measure, {
+    double gap = 24,
+    double fixedLife = 4,
+  }) {
+    final free = switch (item.type) {
+      'top' => _top,
+      'bottom' => _bottom,
+      _ => _scroll,
+    };
+    var lane = -1;
+    for (var i = 0; i < free.length; i++) {
+      if (free[i] <= item.time && (lane < 0 || free[i] > free[lane])) lane = i;
+    }
+    if (lane < 0) return null;
+    final textWidth = measure();
+    if (textWidth <= 0) return null;
+    final scroll = identical(free, _scroll);
+    final velocity = speed.clamp(20.0, 400.0);
+    free[lane] =
+        item.time + (scroll ? (textWidth + gap) / velocity : fixedLife);
+    return DanmakuSlot(
+      index: index,
+      lane: lane,
+      start: item.time,
+      life: scroll ? (width + textWidth) / velocity : fixedLife,
+      speed: scroll ? velocity : 0,
+      type: scroll ? 'scroll' : item.type,
+    );
+  }
 }
 
 /// fvp 画面之上的弹幕层：滚动 / 顶部 / 底部三种。
@@ -195,6 +196,8 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   double _rate = 1;
 
   _DanmakuSchedule? _schedule;
+  List<DanmakuLine> _ordered = const [];
+  int _maxLength = 0;
   _ScheduleKey? _key;
   _DanmakuPainter? _painter;
 
@@ -209,6 +212,13 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   @override
   void didUpdateWidget(covariant DanmakuOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if ((!widget.enabled || widget.items.isEmpty) && _schedule != null) {
+      _schedule?.dispose();
+      _schedule = null;
+      _key = null;
+      _painter = null;
+      _ordered = const [];
+    }
     final resumed = !oldWidget.playing && widget.playing;
     final reenabled = !oldWidget.enabled && widget.enabled;
     if (widget.position != oldWidget.position ||
@@ -273,7 +283,11 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
               );
               if (_key != key) {
                 _schedule?.dispose();
-                _schedule = _buildSchedule(key);
+                if (!identical(_key?.items, key.items) ||
+                    _key?.density != key.density) {
+                  _indexItems(key);
+                }
+                _schedule = _DanmakuSchedule(key, _ordered, _maxLength);
                 _painter = _DanmakuPainter(_schedule!, _clockMs);
                 _key = key;
               }
@@ -285,66 +299,23 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     );
   }
 
-  _DanmakuSchedule _buildSchedule(_ScheduleKey key) {
-    final width = key.size.width;
-    final regionHeight =
-        key.size.height * key.regionRatio.clamp(0.1, 1.0).toDouble();
-    final laneHeight = key.fontSize + 8;
-    final density = key.density.clamp(0.1, 1.0).toDouble();
-    // 显示区域只决定可用轨道高度；密度只抽稀条目数量，不能再压缩轨道数，
-    // 否则「显示区域 100%」也会因为密度低而只占屏幕上方一小块。
-    final laneCount = danmakuLaneCount(
-      height: key.size.height,
-      fontSize: key.fontSize,
-      regionRatio: key.regionRatio,
-    );
-
-    final prepared = <_PreparedDanmaku>[];
+  // 仅换弹幕源或调整密度才重建索引，切全屏和拖动窗口沿用同一份。
+  void _indexItems(_ScheduleKey key) {
+    final density = key.density.clamp(0.1, 1.0);
+    _maxLength = 0;
+    _ordered = [];
+    var sorted = true;
     for (final item in key.items) {
-      if (item.text.trim().isEmpty) continue;
-      if (!_keepForDensity(item, density)) continue;
-      final painter = _textPainter(item, key.fontSize, key.opacity);
-      prepared.add(
-        _PreparedDanmaku(item: item, painter: painter, width: painter.width),
-      );
+      if (!item.time.isFinite ||
+          item.text.trim().isEmpty ||
+          !_keepForDensity(item, density)) {
+        continue;
+      }
+      if (_ordered.isNotEmpty && _ordered.last.time > item.time) sorted = false;
+      _ordered.add(item);
+      _maxLength = math.max(_maxLength, item.text.length);
     }
-
-    final slots = scheduleDanmaku(
-      items: [for (final item in prepared) item.item],
-      widths: [for (final item in prepared) item.width],
-      width: width,
-      laneCount: laneCount,
-      speed: key.speed,
-      fixedLanes: math.min(3, laneCount),
-    );
-
-    final used = <int>{};
-    final entries = <_DanmakuEntry>[];
-    for (final slot in slots) {
-      used.add(slot.index);
-      final preparedItem = prepared[slot.index];
-      entries.add(
-        _DanmakuEntry(
-          painter: preparedItem.painter,
-          textWidth: preparedItem.width,
-          type: slot.type,
-          start: slot.start,
-          life: slot.life,
-          lane: slot.lane,
-          speed: slot.speed,
-          laneHeight: laneHeight,
-        ),
-      );
-    }
-    // 被丢弃的条目不再参与绘制，及时释放 TextPainter。
-    for (var i = 0; i < prepared.length; i++) {
-      if (!used.contains(i)) prepared[i].painter.dispose();
-    }
-    return _DanmakuSchedule(
-      entries: entries,
-      width: width,
-      regionHeight: regionHeight,
-    );
+    if (!sorted) _ordered.sort((a, b) => a.time.compareTo(b.time));
   }
 
   /// 按密度抽稀：用「时间 + 文本」的稳定散列保留对应比例，同一视频重进或
@@ -355,7 +326,11 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     return bucket < (density * 1000).round();
   }
 
-  TextPainter _textPainter(DanmakuLine item, double fontSize, double opacity) {
+  static TextPainter _textPainter(
+    DanmakuLine item,
+    double fontSize,
+    double opacity,
+  ) {
     final color = _colorOf(item.color).withValues(alpha: opacity);
     return TextPainter(
       text: TextSpan(
@@ -382,18 +357,6 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     if (value == null || text.length != 6) return Colors.white;
     return Color(0xFF000000 | value);
   }
-}
-
-class _PreparedDanmaku {
-  const _PreparedDanmaku({
-    required this.item,
-    required this.painter,
-    required this.width,
-  });
-
-  final DanmakuLine item;
-  final TextPainter painter;
-  final double width;
 }
 
 class _ScheduleKey {
@@ -438,44 +401,83 @@ class _ScheduleKey {
   );
 }
 
+/// 只排版可能还在屏幕上的弹幕。播放时按时间递增入轨，跳转时二分定位。
 class _DanmakuSchedule {
-  _DanmakuSchedule({
-    required this.entries,
-    required this.width,
-    required this.regionHeight,
-  });
+  _DanmakuSchedule(this.key, this.items, int maxLength)
+    : lookback = math.max(
+        4.0,
+        (key.size.width + 2 * key.fontSize * maxLength + 24) /
+            key.speed.clamp(20.0, 400.0),
+      );
 
-  final List<_DanmakuEntry> entries;
-  final double width;
-  final double regionHeight;
+  final _ScheduleKey key;
+  final List<DanmakuLine> items;
+  // 用两倍字号估算最宽字符，回看足够长的时间以覆盖慢速、长文本和固定弹幕。
+  final double lookback;
+  final entries = <({DanmakuSlot slot, TextPainter painter})>[];
+  late _DanmakuLanes _lanes;
+  int _next = 0;
+  double? _last;
+  double get width => key.size.width;
+  double get regionHeight => key.size.height * key.regionRatio.clamp(0.1, 1.0);
+
+  void advance(double now) {
+    final last = _last;
+    // 播放器低频校时会小幅回拨，保留半秒历史避免每次回报都重新排轨。
+    if (last == null || now < last - .5 || now > last + 5) {
+      dispose();
+      _lanes = _DanmakuLanes(
+        danmakuLaneCount(
+          height: key.size.height,
+          fontSize: key.fontSize,
+          regionRatio: key.regionRatio,
+        ),
+        3,
+      );
+      var low = 0;
+      var high = items.length;
+      while (low < high) {
+        final mid = (low + high) ~/ 2;
+        if (items[mid].time < now - lookback) {
+          low = mid + 1;
+        } else {
+          high = mid;
+        }
+      }
+      _next = low;
+    }
+    _last = now;
+    entries.removeWhere((entry) {
+      if (entry.slot.start + entry.slot.life >= now - .5) return false;
+      entry.painter.dispose();
+      return true;
+    });
+    while (_next < items.length && items[_next].time <= now + .25) {
+      final index = _next++;
+      final item = items[index];
+      TextPainter? painter;
+      final slot = _lanes.reserve(index, item, width, key.speed, () {
+        painter = _DanmakuOverlayState._textPainter(
+          item,
+          key.fontSize,
+          key.opacity,
+        );
+        return painter!.width;
+      });
+      if (slot == null || slot.start + slot.life < now - .5) {
+        painter?.dispose();
+      } else {
+        entries.add((slot: slot, painter: painter!));
+      }
+    }
+  }
 
   void dispose() {
     for (final entry in entries) {
       entry.painter.dispose();
     }
+    entries.clear();
   }
-}
-
-class _DanmakuEntry {
-  const _DanmakuEntry({
-    required this.painter,
-    required this.textWidth,
-    required this.type,
-    required this.start,
-    required this.life,
-    required this.lane,
-    required this.speed,
-    required this.laneHeight,
-  });
-
-  final TextPainter painter;
-  final double textWidth;
-  final String type;
-  final double start;
-  final double life;
-  final int lane;
-  final double speed;
-  final double laneHeight;
 }
 
 class _DanmakuPainter extends CustomPainter {
@@ -491,23 +493,25 @@ class _DanmakuPainter extends CustomPainter {
     final regionHeight = schedule.regionHeight;
     canvas.save();
     canvas.clipRect(Rect.fromLTWH(0, 0, width, regionHeight));
-    for (final entry in schedule.entries) {
+    schedule.advance(current);
+    final laneHeight = schedule.key.fontSize + 8;
+    for (final (slot: entry, :painter) in schedule.entries) {
       final elapsed = current - entry.start;
       if (elapsed < 0 || elapsed > entry.life) continue;
       final double x;
       final double y;
       if (entry.type == 'top') {
-        x = (width - entry.textWidth) / 2;
-        y = entry.lane * entry.laneHeight;
+        x = (width - painter.width) / 2;
+        y = entry.lane * laneHeight;
       } else if (entry.type == 'bottom') {
-        x = (width - entry.textWidth) / 2;
-        y = regionHeight - entry.laneHeight - entry.lane * entry.laneHeight;
+        x = (width - painter.width) / 2;
+        y = regionHeight - laneHeight - entry.lane * laneHeight;
       } else {
         x = width - elapsed * entry.speed;
-        y = entry.lane * entry.laneHeight;
-        if (x > width || x + entry.textWidth < 0) continue;
+        y = entry.lane * laneHeight;
+        if (x > width || x + painter.width < 0) continue;
       }
-      entry.painter.paint(canvas, Offset(x, y));
+      painter.paint(canvas, Offset(x, y));
     }
     canvas.restore();
   }

@@ -1,4 +1,4 @@
-"""Plan per-ABI TV jobs and verify their packaged native libraries."""
+"""Plan per-ABI TV jobs and check native libraries and Android TV metadata."""
 
 import json
 import os
@@ -31,6 +31,27 @@ def plan(pubspec, tag="", existing=()):
             jobs.append(dict(abi=abi, platform=platform, python=python,
                              filename=filename, artifact=artifact))
     return jobs
+
+
+def verify_badging(badging):
+    """Check AAPT2 output from the final APK, after Gradle merges manifests."""
+    if not re.search(r"^package: name='com\.kniephos\.kniephos\.tv'", badging, re.M):
+        raise ValueError("Unexpected TV package name")
+    # Different build-tools releases use sdkVersion or minSdkVersion.
+    sdk = re.search(r"^(?:minSdkVersion|sdkVersion):'(\d+)'", badging, re.M)
+    if not sdk or int(sdk[1]) != 24:
+        raise ValueError("TV APK must retain minSdk 24")
+    for kind in ("launchable-activity", "leanback-launchable-activity"):
+        if not re.search(rf"^{kind}: name='com\.kniephos\.kniephos\.MainActivity'", badging, re.M):
+            raise ValueError(f"Missing TV entry point: {kind}")
+    if not re.search(r"^application: .*banner='[^']+'", badging, re.M):
+        raise ValueError("Missing TV application banner")
+    for feature in ("hardware.touchscreen", "hardware.faketouch", "hardware.wifi",
+                    "software.leanback"):
+        name = re.escape("android." + feature)
+        if (not re.search(rf"^\s*uses-feature-not-required: name='{name}'", badging, re.M)
+                or re.search(rf"^\s*uses-feature: name='{name}'", badging, re.M)):
+            raise ValueError(f"TV feature must be optional: {feature}")
 
 
 def verify(archive, abi):
@@ -67,5 +88,7 @@ if __name__ == "__main__":
     elif len(sys.argv) == 4 and sys.argv[1] == "verify":
         with zipfile.ZipFile(sys.argv[3]) as apk:
             verify(apk, sys.argv[2])
+    elif sys.argv[1:] == ["badging"]:
+        verify_badging(sys.stdin.read())
     else:
-        sys.exit("Usage: tv_apk.py plan | verify ABI FILE")
+        sys.exit("Usage: tv_apk.py plan | verify ABI FILE | badging < aapt2-output")

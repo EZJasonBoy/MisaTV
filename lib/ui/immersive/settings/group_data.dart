@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -8,6 +9,7 @@ import '../../../core/logging/app_log.dart';
 import '../../../services/fonts/hero_fonts.dart';
 import '../../../services/relay/local_relay.dart';
 import '../../../services/playback/cache_download_identity.dart';
+import '../../../services/tv_backup_store.dart';
 import '../../../services/tv_file_store.dart';
 import '../../../state/app_state.dart';
 import '../../widgets/play_diagnosis_panel.dart';
@@ -115,9 +117,6 @@ TvGroup driveGroup(AppState app) => TvGroup(
 );
 
 /// 「数据」分类：备份 / 片头片尾 / 清空 / 日志。
-///
-/// 导入导出不再弹系统文件选择器：导出直接写进应用数据目录的 `exports/` 并把
-/// 路径报给用户，导入从同一个目录里列文件让用户选。
 TvGroup dataGroup(AppState app) => TvGroup(
   title: '数据',
   icon: Icons.storage_rounded,
@@ -126,38 +125,49 @@ TvGroup dataGroup(AppState app) => TvGroup(
       TvActionItem(
         icon: Icons.backup_outlined,
         title: '导出设置备份',
-        hint: '订阅、收藏、历史、播放设置与网盘 Cookie（备份文件为明文）',
+        hint: TvBackupStore.usesDownloads
+            ? '公共目录 Download/MisaTV · 含明文订阅和网盘 Cookie，请妥善保管'
+            : '订阅、收藏、历史、播放设置与网盘 Cookie（备份文件为明文）',
         run: (context) async {
           try {
             final text = const JsonEncoder.withIndent('  ')
                 .convert(app.buildBackupData());
-            final path = await exportTextFile(
-              _stampName('misatv-backup'),
-              text,
-            );
+            final path = await TvBackupStore.save(text);
             if (context.mounted) _snack(context, '设置备份已保存到 $path');
           } catch (e) {
-            if (context.mounted) _snack(context, '导出备份失败：$e');
+            if (context.mounted) _snack(context, '导出备份失败：${_backupError(e)}');
           }
         },
       ),
       TvActionItem(
         icon: Icons.settings_backup_restore_rounded,
         title: '导入设置备份',
-        hint: '从导出目录里选一份备份；会覆盖当前数据',
+        hint: TvBackupStore.usesDownloads
+            ? '从下载目录或应用内旧备份中选择，确认后会覆盖当前数据'
+            : '从导出目录里选一份备份；会覆盖当前数据',
         run: (context) async {
-          final picked = await _pickExportFile(
-            context,
-            title: '导入设置备份',
-            suffix: '.json',
-          );
-          if (picked == null) return;
-          final text = await readTextFile(picked);
-          if (text == null) {
-            if (context.mounted) _snack(context, '读取备份失败');
+          final String? text;
+          try {
+            final files = await TvBackupStore.choices();
+            if (!context.mounted) return;
+            if (files.isEmpty) {
+              _snack(context, '导出目录里还没有备份文件');
+              return;
+            }
+            final picked = await showImmersivePicker<TvBackupChoice>(
+              context,
+              title: '导入设置备份',
+              options: [
+                for (final file in files) (label: file.label, value: file),
+              ],
+            );
+            if (picked == null || !context.mounted) return;
+            text = await picked.read();
+          } catch (e) {
+            if (context.mounted) _snack(context, '读取备份失败：${_backupError(e)}');
             return;
           }
-          if (!context.mounted) return;
+          if (!context.mounted || text == null) return;
           final result = await restoreBackupImmersive(
             context,
             app,
@@ -365,12 +375,8 @@ Future<String?> _pickExportFile(
   );
 }
 
-String _stampName(String prefix) {
-  final now = DateTime.now();
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '$prefix-${now.year}${two(now.month)}${two(now.day)}-'
-      '${two(now.hour)}${two(now.minute)}.json';
-}
+String _backupError(Object error) =>
+    error is PlatformException ? error.message ?? '请检查存储权限' : error.toString();
 
 void _snack(BuildContext context, String message) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));

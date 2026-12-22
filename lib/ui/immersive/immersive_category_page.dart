@@ -5,6 +5,7 @@ import '../../models/site_config.dart';
 import '../../models/vod.dart';
 import '../../services/jar_spider/spider_failure.dart';
 import 'immersive_metrics.dart';
+import 'immersive_remote_scope.dart';
 import 'immersive_widgets.dart';
 
 /// 沉浸观影分类浏览：大屏网格 + 换页。
@@ -98,7 +99,10 @@ class _ImmersiveCategoryPageState extends State<ImmersiveCategoryPage> {
   bool get _canNext => !_loading && (_pageCount <= 0 || _page < _pageCount);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ImmersiveRemoteScope(child: _buildPage(context));
+
+  Widget _buildPage(BuildContext context) {
     final theme = immersiveTheme(context);
     final m = ImmersiveMetrics.of(context);
     final horizontal = m.wideGutter;

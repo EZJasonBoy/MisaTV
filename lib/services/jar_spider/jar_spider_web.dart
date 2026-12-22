@@ -100,6 +100,9 @@ class JarSpiderService {
 
   void setKeepHostsWarm(bool value) {}
 
+  /// 桌面端共用 JVM 的搜索并发上限；其他运行时由各自的执行器调度。
+  int? get searchPoolLimit => null;
+
   void setServePoolSize(int value) {}
 
   bool supportsWindowsNativePlaybackScan(String flag) => false;

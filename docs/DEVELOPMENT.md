@@ -538,6 +538,26 @@ Flutter 3.47 在 Windows 默认走 Impeller OpenGLESSDF 后端，本项目的圆
 全功能版和 TV 版可并存。两种 TV 架构共用包名和签名。TV 工作流从 pubspec 读取版本，
 1.7.0 仅保留原 ARM64 资产，后续版本增加 TV32。发布草稿已有某个架构时只补缺少的包。
 
+### TV 首次安装排查
+
+TV 工作流会检查 APK 内原生库、Android 9 签名、ZIP 对齐和最终清单。用
+`aapt2 dump badging "$apk" | python3 tool/tv_apk.py badging` 可复查清单。
+这些检查不能代替真机安装。请先在电视的「设置 → 应用」里查看 MisaTV 是否存在。
+部分 Android TV 桌面只显示有 `LEANBACK_LAUNCHER` 入口的应用。
+
+电视已连接并授权 ADB 时，先核对系统报告的 API、ABI 和包状态，无需 root。
+
+```sh
+adb shell getprop ro.build.version.sdk
+adb shell getprop ro.product.cpu.abilist
+adb shell pm path com.kniephos.kniephos.tv
+```
+
+Android 9 对应 API 28。TV32 要求 API ≥ 24 且 ABI 列表包含 `armeabi-v7a`。
+若返回 `package:…`，说明已安装，继续检查桌面入口和启动情况。若没有安装，
+在 APK 所在目录执行 `adb install "实际文件名.apk"`，保留 `Failure [...]` 完整一行。
+反馈时附上电视型号和包名即可，无须上传完整设备日志或设备序列号。
+
 ### 用 `--dart-define` 而不是 productFlavors 的原因
 
 Dart 侧能直接 `if (kMisaTv)` 把整块 UI 摇掉（tree-shaking 生效）。只改 Gradle
@@ -1010,10 +1030,14 @@ JS / PY 也各有自己的执行器池。**不要把这两个层次混为一谈*
 
 ### 搜索轮次预算与 JAR 排队
 
-搜索有 **35 秒整轮预算**（`SearchService.roundBudget`，默认值）。到点先收起界面并保留已返回
-结果，同时把本轮标记为 `timedOut`，不再等剩下的慢源。原因是 serve host 是单线程
-顺序执行的：100 个源一起派发时，UI 超时后排在后面的 JAR 调用仍会继续跑几分钟，
-把 JVM、磁盘和缓存目录占满，下一次搜索 / 播放也会跟着慢。
+常规和沉浸搜索按批次处理所有可搜索且未被屏蔽、未处于失败冷却期的站点。
+手动搜索没有整轮时间上限，单源超时从派发时开始计算。已返回的结果分批显示，
+用户可随时停止并保留当前结果。连续多次搜索为空不会导致手动搜索跳过该站点。
+播放器自动换源默认保留 35 秒整轮预算，调用方也可显式指定 `SearchService.roundBudget`。
+
+CMS 池最多并发 16 个请求，蜘蛛池最多 32 个。桌面端使用同一 JAR 的站点按常驻
+JVM 池容量排队，其他 JAR 可独立派发。查看日志中的「搜索结束」可核对已处理站点、
+命中、空结果、跳过、失败和实际条目数。已处理站点包含跳过的站点。
 
 取消不能只靠 UI 的布尔位：
 

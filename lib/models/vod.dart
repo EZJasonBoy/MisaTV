@@ -440,6 +440,7 @@ class SearchProgress {
     required this.done,
     required this.total,
     this.finished = false,
+    this.skipped = 0,
     this.sourceItems = const {},
     this.allItems,
     this.filterSummary = '',
@@ -453,6 +454,9 @@ class SearchProgress {
   final List<SearchPerSource> perSource;
   final int done;
   final int total;
+
+  /// 已计入 done 但因冷却等原因未派发的站点。
+  final int skipped;
   final bool finished;
 
   /// 是否因为整轮时间预算到期而提前收口（部分源未返回，已返回结果保留）。

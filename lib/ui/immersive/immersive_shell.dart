@@ -7,13 +7,13 @@ import 'package:flutter/services.dart';
 import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../core/platform/window_service.dart';
-import '../../services/tv_assist_host/tv_assist_navigation_intent.dart';
 import 'immersive_features_page.dart';
 import 'immersive_home_page.dart';
 import 'immersive_library_page.dart';
 import 'immersive_live_page.dart';
 import 'immersive_metrics.dart';
 import 'immersive_rail.dart';
+import 'immersive_remote_scope.dart';
 import 'immersive_search_page.dart';
 import 'immersive_settings_page.dart';
 import 'immersive_widgets.dart';
@@ -54,7 +54,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   final FocusNode _railExit = FocusNode(debugLabel: 'immersive-rail-exit');
   bool get _windows =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
-  bool get _directionalRail => kMisaTv || _windows;
+  bool get _directionalRail => kMisaTv || _windows || _isAndroid;
 
   /// 已经访问过的 Tab：没打开过的页面不构建，
   /// 避免启动时同时拉首页、直播频道 + EPG、设置页整棵树。
@@ -269,26 +269,6 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
       return;
     }
     setState(() => _chromeVisible = false);
-  }
-
-  // 手机没有硬件按键事件。只在本页的焦点链内复用卡片和侧栏的处理，
-  // 不向系统注入按键，也不触发外层快捷键或退出应用。
-  bool _remoteNavigation(TvAssistNavigationIntent intent) {
-    final focus = primaryFocus;
-    if (focus == null || ModalRoute.isCurrentOf(context) != true) return false;
-    if (!_chromeFocus.hasFocus && !_contentFocus.hasFocus) return false;
-    final event = intent.keyEvent;
-    if (event == null) {
-      if (_chromeFocus.hasFocus) return false;
-      _returnToRail();
-      return true;
-    }
-    for (final node in [focus, ...focus.ancestors]) {
-      final result = node.onKeyEvent?.call(node, event);
-      if (result != null && result != KeyEventResult.ignored) return true;
-      if (node == _chromeFocus || node == _contentFocus) break;
-    }
-    return false;
   }
 
   void _returnToRail() {
@@ -565,12 +545,11 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
         ),
       ),
     );
-    return Actions(
-      actions: {
-        if (_directionalRail && metrics.useRail)
-          TvAssistNavigationIntent: CallbackAction<TvAssistNavigationIntent>(
-            onInvoke: _remoteNavigation,
-          ),
+    return ImmersiveRemoteScope(
+      onBack: () {
+        if (_chromeFocus.hasFocus) return false;
+        _returnToRail();
+        return true;
       },
       child: shell,
     );

@@ -9,6 +9,7 @@ import '../models/vod.dart';
 import '../services/jar_spider/spider_failure.dart';
 import 'immersive/immersive_metrics.dart';
 import 'immersive/immersive_picker.dart';
+import 'immersive/immersive_remote_scope.dart';
 import 'immersive/immersive_tokens.dart';
 import 'immersive/immersive_widgets.dart';
 import 'immersive/tv_keys.dart';
@@ -58,6 +59,9 @@ class _TvDetailPageState extends State<TvDetailPage> {
   bool _playing = false;
   int _initialEpisode = 0;
   final FocusNode _playFocus = FocusNode(debugLabel: 'tv-detail-play');
+  final Map<String, FocusNode> _lines = {};
+  FocusNode _line(String flag) =>
+      _lines.putIfAbsent(flag, () => FocusNode(debugLabel: 'tv-line-$flag'));
   final ScrollController _episodeShelfController = ScrollController();
 
   /// 货架卡片各自的焦点节点：显式管理左右移动，不依赖默认遍历。
@@ -75,6 +79,9 @@ class _TvDetailPageState extends State<TvDetailPage> {
   @override
   void dispose() {
     _playFocus.dispose();
+    for (final node in _lines.values) {
+      node.dispose();
+    }
     for (final node in _episodeNodes.values) {
       node.dispose();
     }
@@ -118,13 +125,45 @@ class _TvDetailPageState extends State<TvDetailPage> {
     return KeyEventResult.handled;
   }
 
-  /// 把第 [index] 集滚进视口并聚焦。
+  KeyEventResult _onGridKey(KeyEvent event, int columns) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final current = _focusedEpisodeIndex();
+    if (current == null) return KeyEventResult.ignored;
+    final intent = tvIntentOf(event.logicalKey, tvSemantics: true);
+    if (intent == TvIntent.up && current < columns) {
+      _moveTo(_detail!.flags.length > 1 ? _line(_flag) : _playFocus);
+      return KeyEventResult.handled;
+    }
+    final next = switch (intent) {
+      TvIntent.left => current % columns == 0 ? current : current - 1,
+      TvIntent.right => (current + 1) % columns == 0 ? current : current + 1,
+      TvIntent.down => current + columns,
+      TvIntent.up => current - columns,
+      _ => null,
+    };
+    if (next == null) return KeyEventResult.ignored;
+    if (next < _episodes.length && next != current) _focusEpisode(next);
+    return KeyEventResult.handled;
+  }
+
+  void _moveTo(FocusNode node) {
+    node.requestFocus();
+    final target = node.context;
+    if (target != null) {
+      unawaited(Scrollable.ensureVisible(target, alignment: .5));
+    }
+  }
+
   void _focusEpisode(int index) {
+    if (_episodes.length <= _episodeShelfThreshold) {
+      _moveTo(_episodeNode(index));
+      return;
+    }
     if (!_episodeShelfController.hasClients) return;
     _scrollEpisodeIntoView(index);
     final node = _episodeNode(index);
     if (node.context != null) {
-      node.requestFocus();
+      _moveTo(node);
       return;
     }
     // 卡片还没构建：等这一帧布局完再聚焦，最多再等两帧。
@@ -158,7 +197,7 @@ class _TvDetailPageState extends State<TvDetailPage> {
       if (!mounted) return;
       final node = _episodeNode(index);
       if (node.context != null) {
-        node.requestFocus();
+        _moveTo(node);
         return;
       }
       if (retries > 0) _focusEpisodeWhenBuilt(index, retries - 1);
@@ -210,10 +249,10 @@ class _TvDetailPageState extends State<TvDetailPage> {
         await _play(_defaultEpisode);
       }
       // 自动续播结束后详情仍在栈内，给遥控器一个可见的返回落点。
-      if (mounted && episodes.isNotEmpty) {
+      if (mounted && (episodes.isNotEmpty || flags.length > 1)) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
-            _playFocus.requestFocus();
+            (episodes.isNotEmpty ? _playFocus : _line(_flag)).requestFocus();
           }
         });
       }
@@ -231,6 +270,7 @@ class _TvDetailPageState extends State<TvDetailPage> {
     }
     final site = _site;
     if (site == null) return;
+    final flag = _flag;
     setState(() => _playing = true);
     try {
       final config = app.config;
@@ -241,7 +281,7 @@ class _TvDetailPageState extends State<TvDetailPage> {
       final play = await app.sourceService.resolvePlay(
         site: site,
         config: config,
-        flag: _flag,
+        flag: flag,
         rawUrl: episodes[index].url,
         jarReady: app.jarReady,
       );
@@ -249,7 +289,7 @@ class _TvDetailPageState extends State<TvDetailPage> {
       final history = app.historyFor(detail.sourceKey, detail.id);
       final sameEpisode =
           history != null &&
-          history.flag == _flag &&
+          history.flag == flag &&
           history.episodeIndex == index;
       final startMs = widget.fromStart || !sameEpisode ? 0 : history.positionMs;
       await openVodPlayer(
@@ -258,7 +298,7 @@ class _TvDetailPageState extends State<TvDetailPage> {
         PlayerSession(
           detail: detail,
           site: site,
-          flag: _flag,
+          flag: flag,
           episodeIndex: index,
           episodes: episodes,
           initialPlay: play,
@@ -327,11 +367,44 @@ class _TvDetailPageState extends State<TvDetailPage> {
   Widget _buildPage(BuildContext context) {
     final detail = _detail;
     final m = ImmersiveMetrics.of(context);
-    return Focus(
+    return ImmersiveRemoteScope(
       // 菜单键切线路：卡片与按钮都不消费菜单键，事件会冒到这里。
       onKeyEvent: (node, event) {
         if (event is! KeyDownEvent) return KeyEventResult.ignored;
-        if (tvIntentOf(event.logicalKey, tvSemantics: true) != TvIntent.menu) {
+        final intent = tvIntentOf(event.logicalKey, tvSemantics: true);
+        final flags = detail?.flags ?? const <String>[];
+        final line = flags.indexWhere(
+          (f) => _lines[f]?.hasPrimaryFocus == true,
+        );
+        if (line >= 0 &&
+            (intent == TvIntent.left || intent == TvIntent.right)) {
+          final next = (line + (intent == TvIntent.left ? -1 : 1)).clamp(
+            0,
+            flags.length - 1,
+          );
+          _moveTo(_line(flags[next]));
+          return KeyEventResult.handled;
+        }
+        if (intent == TvIntent.down &&
+            (_playFocus.hasPrimaryFocus || line >= 0)) {
+          if (_playFocus.hasPrimaryFocus && flags.length > 1) {
+            _moveTo(_line(_flag));
+          } else if (_episodes.isNotEmpty) {
+            _focusEpisode(_defaultEpisode);
+          }
+          return KeyEventResult.handled;
+        }
+        if (intent == TvIntent.up && line >= 0 && _episodes.isNotEmpty) {
+          _moveTo(_playFocus);
+          return KeyEventResult.handled;
+        }
+        if (intent == TvIntent.up &&
+            _episodes.length > _episodeShelfThreshold &&
+            _focusedEpisodeIndex() != null) {
+          _moveTo(flags.length > 1 ? _line(_flag) : _playFocus);
+          return KeyEventResult.handled;
+        }
+        if (intent != TvIntent.menu) {
           return KeyEventResult.ignored;
         }
         unawaited(_showLinePicker());
@@ -603,6 +676,7 @@ class _TvDetailPageState extends State<TvDetailPage> {
         const Text('播放线路', style: TextStyle(color: Colors.white54)),
         for (final flag in detail.flags)
           ImmersiveFocusable(
+            focusNode: _line(flag),
             onTap: () {
               if (_flag == flag) return;
               setState(() {
@@ -734,27 +808,32 @@ class _TvDetailPageState extends State<TvDetailPage> {
                     .floor()
                     .clamp(3, 8)
                     .toInt();
-                return GridView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  padding: const EdgeInsets.only(top: 6, bottom: 12),
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: columns,
-                    mainAxisExtent: 54,
-                    crossAxisSpacing: 8,
-                    mainAxisSpacing: 8,
+                return Focus(
+                  canRequestFocus: false,
+                  onKeyEvent: (_, event) => _onGridKey(event, columns),
+                  child: GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    padding: const EdgeInsets.only(top: 6, bottom: 12),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: columns,
+                      mainAxisExtent: 54,
+                      crossAxisSpacing: 8,
+                      mainAxisSpacing: 8,
+                    ),
+                    itemCount: episodes.length,
+                    itemBuilder: (_, index) {
+                      final episode = episodes[index];
+                      return _TvEpisodeTile(
+                        focusNode: _episodeNode(index),
+                        label: episode.name.trim().isEmpty
+                            ? '第 ${index + 1} 集'
+                            : episode.name.trim(),
+                        selected: index == _defaultEpisode,
+                        onTap: () => _play(index),
+                      );
+                    },
                   ),
-                  itemCount: episodes.length,
-                  itemBuilder: (_, index) {
-                    final episode = episodes[index];
-                    return _TvEpisodeTile(
-                      label: episode.name.trim().isEmpty
-                          ? '第 ${index + 1} 集'
-                          : episode.name.trim(),
-                      selected: index == _defaultEpisode,
-                      onTap: () => _play(index),
-                    );
-                  },
                 );
               },
             ),

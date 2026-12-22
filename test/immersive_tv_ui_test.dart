@@ -14,6 +14,10 @@ import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/models/user_data.dart';
 import 'package:kniephos/models/viewer_identity.dart';
 import 'package:kniephos/ui/detail_tv.dart';
+import 'package:kniephos/ui/detail_full.dart';
+import 'package:kniephos/ui/pages/detail_page.dart';
+import 'package:kniephos/models/tv_assist_contract.dart';
+import 'package:kniephos/services/tv_assist_host/tv_assist_navigation_intent.dart';
 import 'package:kniephos/ui/pages/player_page.dart';
 import 'package:kniephos/services/viewer/member_runtime.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
@@ -786,7 +790,7 @@ void main() {
   );
 
   testWidgets(
-    'TV 续看 → 详情 → 播放器 → 返回，保留进度与原焦点',
+    kMisaTv ? 'TV 续看 → 详情 → 播放器 → 返回，保留进度与原焦点' : '手机遥控从沉浸首页进入详情、选集续播，返回恢复焦点',
     (tester) async {
       await _surface(tester, const Size(1280, 720));
       final dir = Directory.systemTemp.createTempSync('cinema-tv-');
@@ -821,7 +825,10 @@ void main() {
       addTearDown(() => VideoPlayerPlatform.instance = previous);
       final app = await _app();
       // 禁用原生 FFmpeg 注册，确保安卓与桌面都使用本测试的 video_player 内核。
-      app.playerSettings = app.playerSettings.copyWith(useFfmpeg: false);
+      app.playerSettings = app.playerSettings.copyWith(
+        useFfmpeg: false,
+        immersiveMode: true,
+      );
       app.viewerRuntime = await ViewerMemberRuntime.bootstrap(app.store);
       app.debugSetConfig(const SiteConfig(sites: [_site]));
       app.activeSiteKey = _site.key;
@@ -840,7 +847,11 @@ void main() {
           updatedAt: 1,
         ),
       ];
-      installTvDetailOpener();
+      if (kMisaTv) {
+        installTvDetailOpener();
+      } else {
+        installFullDetailOpener();
+      }
       await tester.pumpWidget(_wrap(app, const ImmersiveShell()));
       await tester.pumpAndSettle();
       Future<void> tick() async {
@@ -849,14 +860,35 @@ void main() {
         }
       }
 
-      for (final key in [
-        LogicalKeyboardKey.arrowRight,
-        LogicalKeyboardKey.arrowRight,
-        LogicalKeyboardKey.enter,
-        LogicalKeyboardKey.enter,
-      ]) {
-        await tester.sendKeyEvent(key);
-        await tick();
+      if (kMisaTv) {
+        for (final key in [
+          LogicalKeyboardKey.arrowRight,
+          LogicalKeyboardKey.arrowRight,
+          LogicalKeyboardKey.enter,
+          LogicalKeyboardKey.enter,
+        ]) {
+          await tester.sendKeyEvent(key);
+          await tick();
+        }
+      } else {
+        for (final direction in <TvAssistDirection?>[
+          TvAssistDirection.right,
+          TvAssistDirection.right,
+          null,
+          TvAssistDirection.down,
+          TvAssistDirection.down,
+          null,
+        ]) {
+          final intent = direction == null
+              ? TvAssistNavigationIntent.confirm
+              : TvAssistNavigationIntent.direction(direction);
+          expect(
+            intent.dispatch(),
+            isTrue,
+            reason: '焦点 ${primaryFocus?.debugLabel} 未处理 $direction',
+          );
+          await tick();
+        }
       }
       final session = tester
           .widget<PlayerPage>(find.byType(PlayerPage))
@@ -870,8 +902,11 @@ void main() {
       await tick();
       await tester.binding.handlePopRoute();
       await tick();
-      expect(find.byType(TvDetailPage), findsOneWidget);
-      expect(primaryFocus?.debugLabel, 'tv-detail-play');
+      expect(find.byType(kMisaTv ? TvDetailPage : DetailPage), findsOneWidget);
+      expect(
+        primaryFocus?.debugLabel,
+        kMisaTv ? 'tv-detail-play' : 'immersive-detail-episode-1',
+      );
       await tester.binding.handlePopRoute();
       await tick();
       expect(primaryFocus?.debugLabel, 'immersive-home-details');
@@ -881,7 +916,6 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 20));
     },
-    skip: !kMisaTv,
     variant: const TargetPlatformVariant(<TargetPlatform>{
       TargetPlatform.windows,
       TargetPlatform.android,

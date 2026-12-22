@@ -1,0 +1,15 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="77dp" android:height="20dp"
+    android:viewportWidth="77" android:viewportHeight="20">
+    <!-- Misa -->
+    <path android:fillColor="#F5F7FA" android:fillType="evenOdd"
+        android:pathData="M1,18V2H5L9,10L13,2H17V18H13.5V8L10,15H8L4.5,8V18Z
+            M20,6H23.5V18H20Z M20,1H23.5V4H20Z
+            M35.5,7L34,9.4C31,7.6 29,8.2 29,9.2C29,10.9 36,9.7 36,14.4C36,18.7 30,19.6 25.5,16.7L27,14.2C29.5,16 32.5,16 32.5,14.7C32.5,13 25.8,14.1 25.8,9.5C25.8,5.6 31,4.5 35.5,7Z
+            M46.5,6H50V18H46.5V16.7C43,20.3 37.3,17.7 37.3,12C37.3,6.3 43,3.7 46.5,7.3Z
+            M40.8,12C40.8,16.5 46.6,16.5 46.6,12C46.6,7.5 40.8,7.5 40.8,12Z" />
+    <!-- TV -->
+    <path android:fillColor="#95D1A2"
+        android:pathData="M51,2H63V5.3H59V18H55.3V5.3H51Z
+            M63.5,2H67.3L70.5,13L73.7,2H77L72.2,18H68.6Z" />
+</vector>
