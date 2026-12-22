@@ -1,12 +1,14 @@
 import 'dart:async';
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:ui' show ImageByteFormat, PointerDeviceKind;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:video_player/video_player.dart' show VideoPlayer;
 import 'package:kniephos/app.dart';
+import 'package:kniephos/core/app_variant.dart';
 import 'package:kniephos/core/net/app_http.dart';
 import 'package:kniephos/models/site_config.dart';
 import 'package:kniephos/models/vod.dart';
@@ -236,8 +238,176 @@ void _expectNoPageException(WidgetTester tester) {
   expect(tester.takeException(), isNull);
 }
 
+// 黑底白色圆按钮的外沿应有过渡色。只测圆周附近，避开中间的图标。
+Future<int> _blendedEdgePixels(
+  RenderRepaintBoundary boundary,
+  Offset center,
+  double radius,
+  double scale,
+) async {
+  final image = await boundary.toImage(pixelRatio: scale);
+  try {
+    final pixels = (await image.toByteData(format: ImageByteFormat.rawRgba))!;
+    final origin = center * scale;
+    final r = radius * scale;
+    final bounds = Rect.fromCircle(center: origin, radius: r + 1);
+    var count = 0;
+    for (var y = bounds.top.floor(); y < bounds.bottom; y++) {
+      for (var x = bounds.left.floor(); x < bounds.right; x++) {
+        final distance = (Offset(x + 0.5, y + 0.5) - origin).distance;
+        if ((distance - r).abs() > 1) continue;
+        final red = pixels.getUint8(4 * (y * image.width + x));
+        if (red > 20 && red < 220) count++;
+      }
+    }
+    return count;
+  } finally {
+    image.dispose();
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  for (final immersive in [false, true]) {
+    testWidgets(
+      'Windows 播放操作只在底栏显示，沉浸模式=$immersive',
+      (tester) async {
+        const window = MethodChannel('window_manager');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(window, (_) async => false);
+        addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+        final http = AppHttp();
+        addTearDown(http.close);
+        final source = _LifecycleSource(
+          http,
+          (raw) async => PlayResult(url: 'https://example.invalid/$raw.mp4'),
+        );
+        final app = await _app(source, http);
+        app.playerSettings = app.playerSettings.copyWith(
+          immersiveMode: immersive,
+        );
+        final platform = _LifecycleVideoPlatform();
+        final previous = VideoPlayerPlatform.instance;
+        VideoPlayerPlatform.instance = platform;
+        addTearDown(() => VideoPlayerPlatform.instance = previous);
+        await tester.binding.setSurfaceSize(const Size(1440, 810));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(_wrap(app, _page()));
+        await _pump(tester);
+        final loading = find.byKey(const ValueKey('player-loading'));
+        final center = find.byKey(const ValueKey('player-center-controls'));
+        expect(loading, findsOneWidget);
+        expect(center, findsNothing);
+        platform.finishOpen(0);
+        await _pump(tester);
+        expect(loading, findsNothing);
+        expect(center, findsNothing);
+        expect(find.byIcon(Icons.replay_10_rounded), findsNothing);
+        expect(find.byIcon(Icons.forward_10_rounded), findsNothing);
+        expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+        final pause = find.widgetWithIcon(IconButton, Icons.pause_rounded);
+        expect(tester.getCenter(pause).dy, greaterThan(700));
+        expect(
+          tester.widget<IconButton>(pause).focusNode?.debugLabel,
+          'player-chrome-entry',
+        );
+        await tester.tap(pause);
+        await _pump(tester, 22);
+        expect(platform.playing, isEmpty);
+        expect(center, findsNothing);
+        await tester.tap(find.byTooltip('播放'));
+        await _pump(tester, 22);
+        expect(platform.playing, contains(0));
+        platform.buffering(0, true);
+        await _pump(tester, 22);
+        expect(loading, findsOneWidget);
+        expect(center, findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 3));
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+      skip: kMisaTv,
+    );
+  }
+
+  testWidgets('Android 和 TV 保留中央三键，加载时隐藏，圆形边缘平滑', (tester) async {
+    const window = MethodChannel('window_manager');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(window, (_) async => false);
+    addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+    final http = AppHttp();
+    addTearDown(http.close);
+    final source = _LifecycleSource(
+      http,
+      (raw) async => PlayResult(url: 'https://example.invalid/$raw.mp4'),
+    );
+    final app = await _app(source, http);
+    app.playerSettings = app.playerSettings.copyWith(useFfmpeg: false);
+    final platform = _LifecycleVideoPlatform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    const frame = ValueKey('test-player-frame');
+    final buttons = find.byKey(const ValueKey('player-center-controls'));
+    final loading = find.byKey(const ValueKey('player-loading'));
+    await tester.pumpWidget(
+      _wrap(app, RepaintBoundary(key: frame, child: _page())),
+    );
+    await _pump(tester);
+    expect(loading, findsOneWidget);
+    expect(buttons, findsNothing);
+    final center = tester.getCenter(loading);
+    platform.finishOpen(0);
+    await _pump(tester);
+    expect(loading, findsNothing);
+    expect(tester.getCenter(buttons), center);
+    final circles = find.descendant(
+      of: buttons,
+      matching: find.byType(ClipOval),
+    );
+    expect(circles, findsNWidgets(3));
+    for (final clip in tester.widgetList<ClipOval>(circles)) {
+      expect(clip.clipBehavior, Clip.antiAlias);
+    }
+    // 取中心按钮外沿，检查不同缩放下是否有抗锯齿过渡像素。
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(frame),
+    );
+    final radius = tester.getSize(circles.at(1)).width / 2;
+    for (final scale in [1.0, 1.25, 1.5]) {
+      final count = await tester.runAsync(
+        () => _blendedEdgePixels(boundary, center, radius, scale),
+      );
+      expect(count, greaterThan(radius * scale), reason: 'scale=$scale');
+    }
+    platform.buffering(0, true);
+    await _pump(tester);
+    expect(loading, findsNothing);
+    expect(buttons, findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 360));
+    expect(loading, findsOneWidget);
+    expect(buttons, findsNothing);
+    platform.buffering(0, false);
+    await _pump(tester);
+    expect(loading, findsNothing);
+    expect(buttons, findsOneWidget);
+    await tester.tapAt(center);
+    await _pump(tester, 22);
+    expect(platform.playing, isEmpty);
+    expect(
+      find.descendant(
+        of: buttons,
+        matching: find.byIcon(Icons.play_arrow_rounded),
+      ),
+      findsOneWidget,
+    );
+    await tester.tapAt(center);
+    await _pump(tester, 22);
+    expect(platform.playing, contains(0));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('更多菜单复制当前清晰度的签名直链，切到本机中继不再允许复制', (tester) async {
     const link = 'https://example.invalid/low.m3u8?sig=a%2Fb%3D&n=1&n=2';
@@ -619,6 +789,8 @@ void main() {
     await tester.pump(const Duration(seconds: 11));
     await _pump(tester);
     expect(find.textContaining('重新连接后仍未收到播放数据'), findsOneWidget);
+    expect(find.byKey(const ValueKey('player-center-controls')), findsNothing);
+    expect(find.byKey(const ValueKey('player-loading')), findsNothing);
     expect(platform.disposeCalls, [0, 1]);
     await tester.pump(const Duration(seconds: 20));
     expect(source.resolveRequests, ['A1', 'A1']);

@@ -14,6 +14,8 @@
             {V("noFrame"), V(sample.noFrame)},
             {V("repeatedPts"), V(sample.repeatedPts)},
             {V("superseded"), V(sample.superseded)},
+            {V("fastOverlaps"), V(sample.fastOverlaps)},
+            {V("recovered"), V(sample.recovered)},
             {V("copies"), V(sample.copies)},
             {V("reused"), V(sample.reused)},
             {V("renderUs"), V(sample.renderUs)},

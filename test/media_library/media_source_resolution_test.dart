@@ -40,6 +40,63 @@ void main() {
   );
 
   for (final kind in MediaServerKind.values) {
+    test('${kind.label} 登录后浏览沿用同一设备和完整认证头', () async {
+      String? device;
+      final paths = <String>[];
+      server.listen((req) async {
+        final path = req.uri.path;
+        paths.add(path);
+        final auth = req.headers.value('Authorization') ?? '';
+        expect(
+          auth,
+          startsWith(kind == MediaServerKind.emby ? 'Emby ' : 'MediaBrowser '),
+        );
+        final id = RegExp(r'DeviceId="([0-9a-f]{32})"')
+            .firstMatch(auth)
+            ?.group(1);
+        expect(id, isNotNull);
+        expect(req.uri.toString(), isNot(contains(token)));
+        if (path.endsWith('/AuthenticateByName')) {
+          await req.drain<void>();
+          device = id;
+          expect(auth, isNot(contains(token)));
+          req.response.write(
+            jsonEncode({
+              'AccessToken': token,
+              'User': {'Id': '123', 'Name': 'viewer'},
+            }),
+          );
+        } else if (device != id || !auth.contains('Token="$token"')) {
+          req.response.statusCode = 401;
+        } else {
+          req.response.write('{"Items":[{"Id":"movies","Name":"Movies"}]}');
+        }
+        await req.response.close();
+      });
+      final signed = await service.signIn(
+        draft(kind),
+        username: 'viewer',
+        password: 'password',
+      );
+      await service.save(signed);
+      service.load();
+      final opened = await service.openLibraries(service.servers.single);
+      expect(opened.libraries.single.id, 'movies');
+      await service.items(opened.server, parentId: 'movies');
+      expect(paths, [
+        '/library/Users/AuthenticateByName',
+        '/library/Users/123/Views',
+        '/library/Users/123/Items',
+      ]);
+      final headers = service.imageHeaders(opened.server);
+      expect(
+        headers[kind == MediaServerKind.emby
+            ? 'X-Emby-Token'
+            : 'Authorization'],
+        contains(token),
+      );
+    });
+
     test('${kind.label} 列表按需取源、会话、跨域 302 → 206，令牌不交给存储端', () async {
       final storage = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => storage.close(force: true));
@@ -206,6 +263,64 @@ void main() {
       expect(loaded.userId, '123');
       expect(loaded.apiKey, 'issued');
       expect(jsonEncode(loaded.toJson()), isNot(contains(pw)));
+    });
+  }
+
+  test('误填用户名，只允许用当前令牌确认自己的 ID 后重新读取', () async {
+    final paths = <String>[];
+    server.listen((req) async {
+      paths.add(req.uri.path);
+      switch (req.uri.path) {
+        case '/library/Users/viewer/Views':
+          req.response.statusCode = 401;
+        case '/library/Users/Me':
+          req.response.write('{"Name":"viewer","Id":"abc123"}');
+        case '/library/Users/abc123/Views':
+          req.response.write('{"Items":[{"Id":"films"}]}');
+        default:
+          req.response.statusCode = 404;
+      }
+      await req.response.close();
+    });
+    final opened = await service.openLibraries(
+      draft(MediaServerKind.emby).copyWith(userId: 'viewer'),
+    );
+    expect(opened.server.userId, 'abc123');
+    expect(opened.libraries.single.id, 'films');
+    expect(paths, [
+      '/library/Users/viewer/Views',
+      '/library/Users/Me',
+      '/library/Users/abc123/Views',
+    ]);
+  });
+
+  for (final status in [401, 403]) {
+    test('HTTP $status 不切换到别人的媒体库、不回退到全库', () async {
+      final paths = <String>[];
+      server.listen((req) async {
+        paths.add(req.uri.path);
+        if (req.uri.path.endsWith('/Me')) {
+          req.response.write('{"Name":"other","Id":"abc123"}');
+        } else {
+          req.response.statusCode = status;
+        }
+        await req.response.close();
+      });
+      await expectLater(
+        service.openLibraries(
+          draft(MediaServerKind.jellyfin).copyWith(userId: 'viewer'),
+        ),
+        throwsA(
+          isA<MediaServerException>()
+              .having((e) => e.statusCode, 'status', status)
+              .having((e) => e.message, 'message', contains('Jellyfin'))
+              .having((e) => e.message, 'hint', isNot(contains('网盘'))),
+        ),
+      );
+      expect(paths, [
+        '/library/Users/viewer/Views',
+        if (status == 401) '/library/Users/Me',
+      ]);
     });
   }
 

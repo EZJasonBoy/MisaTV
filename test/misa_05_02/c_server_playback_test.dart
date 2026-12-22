@@ -99,11 +99,12 @@ class _VideoPlatform extends VideoPlayerPlatform {
       );
 }
 
-Future<AppState> _app() async {
+Future<AppState> _app({int? viewsError}) async {
   final http = AppHttp(
     client: MockClient((request) async {
       switch (request.url.path) {
         case '/Users/user/Views':
+          if (viewsError != null) return net.Response('{}', viewsError);
           return net.Response(
             '{"Items":[{"Id":"collection","Name":"Movies"}]}',
             200,
@@ -253,6 +254,37 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 26));
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('读取媒体库 401 可以直接重新登录或修正 API Key，取消不清除原设置', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(900, 720);
+    addTearDown(tester.view.reset);
+    final app = await _app(viewsError: 401);
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: const MaterialApp(home: MediaLibraryPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('HTTP 401'), findsOneWidget);
+    expect(find.textContaining('网盘'), findsNothing);
+    await tester.tap(find.text('重新登录'));
+    await tester.pumpAndSettle();
+    expect(find.text('登录并保存'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('编辑 API Key'));
+    await tester.pumpAndSettle();
+    expect(find.text('用户 ID（可选）'), findsOneWidget);
+    await tester.ensureVisible(find.text('测试连接'));
+    await tester.tap(find.text('测试连接'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('连接失败：Jellyfin 认证失败（HTTP 401）'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(app.mediaServers.servers.single.apiKey, 'dummy-token');
+  });
 
   testWidgets('添加媒体服务器展示账号登录，拒绝明文远端地址并清除密码', (tester) async {
     tester.view.devicePixelRatio = 1;

@@ -83,11 +83,16 @@ void main() {
         );
     final first = read()!;
     expect(first.renderFps, isNull);
+    expect(first.toJson(), isNot(contains('recovered')));
+    raw['fastOverlaps'] = 4;
+    raw['recovered'] = 3;
     raw['decoder'] = 'https://example.invalid/private';
     raw['elapsedUs'] = 6000000;
     raw['renders'] = 144;
     final stats = read(first)!;
     expect(stats.renderFps, 24);
+    expect(stats.toJson()['fastOverlaps'], 4);
+    expect(stats.toJson()['recovered'], 3);
     expect(stats.decoder, 'unknown');
     expect(stats.toJson().toString(), isNot(contains('private')));
     expect(stats.toJson(), isNot(contains('secret')));

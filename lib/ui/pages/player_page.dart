@@ -766,7 +766,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// 控制栏哨兵：包住顶栏 / 中央按钮 / 底栏，用 `hasFocus` 判断焦点是否在栏内。
   final FocusNode _chromeFocus = FocusNode(debugLabel: 'player-chrome');
 
-  /// 遥控器按 OK 唤出控制栏后，焦点落在这里（中央播放键）。
+  /// 遥控器按 OK 唤出控制栏后，聚焦当前平台的播放键。
   final FocusNode _chromeEntry = FocusNode(debugLabel: 'player-chrome-entry');
 
   /// 进度条焦点：聚焦时左右键 ±10 秒，长按（按键重复）连续快进 / 快退。
@@ -5089,6 +5089,9 @@ class _PlayerPageState extends State<PlayerPage>
   bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
+  // Windows 沉浸模式也使用底栏播放键，避免重复遮挡画面。
+  bool get _useCenterControls => _isAndroid || kMisaTv;
+
   Future<void> _syncAndroidDeviceState() async {
     if (!_isAndroid) return;
     try {
@@ -5926,11 +5929,16 @@ class _PlayerPageState extends State<PlayerPage>
   void _syncChromeFocusHolding() =>
       _chromeAutoHide.setFocusHolding(_controls && _chromeFocus.hasFocus);
 
-  /// 把焦点交给控制栏里的第一个按钮（中央播放键）。
+  /// 把焦点交给控制栏里的播放键。
   void _focusChromeEntry() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_controls) return;
-      _chromeEntry.requestFocus();
+      // 缓冲时中央按键不在树中，遥控器仍可从进度条进入控制栏。
+      if (_chromeEntry.context != null) {
+        _chromeEntry.requestFocus();
+      } else if (_progressFocus.context != null) {
+        _progressFocus.requestFocus();
+      }
     });
   }
 
@@ -6714,6 +6722,10 @@ class _PlayerPageState extends State<PlayerPage>
   Widget build(BuildContext context) {
     final dragMini =
         !_gestureLocked && _mini && _app.playerSettings.miniWindowDragAnywhere;
+    // 加载提示独立于控制栏的淡入淡出，不能与中央按键或错误面板叠放。
+    final showError = _error.isNotEmpty && !_buffering;
+    final showLoading =
+        !showError && (_controller == null || _resolving || _bufferingHint);
     final page = Scaffold(
       backgroundColor: Colors.black,
       body: AnimatedBuilder(
@@ -6855,11 +6867,31 @@ class _PlayerPageState extends State<PlayerPage>
                     // 与弹幕区分开）。
                     if (_app.watchParty.active && !_live && !_mini)
                       PartyChatDanmaku(app: _app),
-                    if (_bufferingHint || _resolving)
-                      const Center(
-                        child: CircularProgressIndicator(color: Colors.white),
+                    if (showLoading)
+                      const IgnorePointer(
+                        child: Center(
+                          child: DecoratedBox(
+                            key: ValueKey('player-loading'),
+                            decoration: BoxDecoration(
+                              color: Colors.black54,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Padding(
+                              padding: EdgeInsets.all(14),
+                              child: SizedBox.square(
+                                dimension: 32,
+                                child: CircularProgressIndicator(
+                                  color: Colors.white,
+                                  strokeWidth: 3,
+                                  strokeCap: StrokeCap.round,
+                                  semanticsLabel: '正在加载视频',
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                    if (_error.isNotEmpty && !_buffering)
+                    if (showError)
                       Center(
                         child: Container(
                           margin: const EdgeInsets.all(28),
@@ -6952,23 +6984,21 @@ class _PlayerPageState extends State<PlayerPage>
                         child: Stack(
                           children: [
                             _topBar(context),
-                            if (!_mini)
+                            if (_useCenterControls &&
+                                !_mini &&
+                                !showLoading &&
+                                !showError)
                               Center(
                                 child: Row(
+                                  key: const ValueKey('player-center-controls'),
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     if (!_live)
                                       _roundButton(
-                                        icon: _isMobile
-                                            ? Icons.skip_previous_rounded
-                                            : Icons.replay_10_rounded,
-                                        onTap: _isMobile
-                                            ? (_index > 0
-                                                  ? () => _switchTo(_index - 1)
-                                                  : null)
-                                            : () => _seekBy(
-                                                const Duration(seconds: -10),
-                                              ),
+                                        icon: Icons.skip_previous_rounded,
+                                        onTap: _index > 0
+                                            ? () => _switchTo(_index - 1)
+                                            : null,
                                       ),
                                     if (!_live) const SizedBox(width: 22),
                                     _roundButton(
@@ -6982,16 +7012,10 @@ class _PlayerPageState extends State<PlayerPage>
                                     if (!_live) const SizedBox(width: 22),
                                     if (!_live)
                                       _roundButton(
-                                        icon: _isMobile
-                                            ? Icons.skip_next_rounded
-                                            : Icons.forward_10_rounded,
-                                        onTap: _isMobile
-                                            ? (_index + 1 < _episodes.length
-                                                  ? () => _switchTo(_index + 1)
-                                                  : null)
-                                            : () => _seekBy(
-                                                const Duration(seconds: 10),
-                                              ),
+                                        icon: Icons.skip_next_rounded,
+                                        onTap: _index + 1 < _episodes.length
+                                            ? () => _switchTo(_index + 1)
+                                            : null,
                                       ),
                                   ],
                                 ),
@@ -7404,6 +7428,7 @@ class _PlayerPageState extends State<PlayerPage>
           children: [
             IconButton(
               tooltip: _playing ? '暂停' : '播放',
+              focusNode: _chromeEntry,
               onPressed: _togglePlay,
               iconSize: 34,
               icon: Icon(
@@ -7761,7 +7786,7 @@ class _PlayerPageState extends State<PlayerPage>
     final compact =
         width < 1000 || MediaQuery.textScalerOf(context).scale(13) > 16;
     final playback = <Widget>[
-      if (!_isMobile && !_live)
+      if (!_useCenterControls && !_live)
         IconButton(
           tooltip: '上一集',
           onPressed: _index > 0 ? () => _switchTo(_index - 1) : null,
@@ -7770,16 +7795,17 @@ class _PlayerPageState extends State<PlayerPage>
             color: _index > 0 ? Colors.white : Colors.white24,
           ),
         ),
-      if (!_isMobile)
+      if (!_useCenterControls)
         IconButton(
           tooltip: _playing ? '暂停' : '播放',
+          focusNode: _chromeEntry,
           onPressed: _togglePlay,
           icon: Icon(
             _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
             color: Colors.white,
           ),
         ),
-      if (!_isMobile && !_live)
+      if (!_useCenterControls && !_live)
         IconButton(
           tooltip: '下一集',
           onPressed: _index + 1 < _episodes.length
@@ -7943,25 +7969,27 @@ class _PlayerPageState extends State<PlayerPage>
     final diameter = MediaQuery.sizeOf(context).height < 400
         ? (main ? 56.0 : 48.0)
         : size;
-    return Material(
-      color: main ? Colors.white.withValues(alpha: 0.94) : Colors.black45,
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        focusNode: focusNode,
-        focusColor: accent.withValues(alpha: 0.78),
-        hoverColor: main ? Colors.black12 : Colors.white24,
-        onTap: onTap,
-        child: SizedBox.square(
-          dimension: diameter,
-          child: Icon(
-            icon,
-            color: onTap == null
-                ? Colors.white38
-                : main
-                ? Colors.black
-                : Colors.white,
-            size: diameter * 0.52,
+    // 背景、悬停和焦点共用一道圆形抗锯齿边界，避免分别绘制圆边产生毛刺。
+    return ClipOval(
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        color: main ? Colors.white.withValues(alpha: 0.94) : Colors.black45,
+        child: InkWell(
+          focusNode: focusNode,
+          focusColor: accent.withValues(alpha: 0.78),
+          hoverColor: main ? Colors.black12 : Colors.white24,
+          onTap: onTap,
+          child: SizedBox.square(
+            dimension: diameter,
+            child: Icon(
+              icon,
+              color: onTap == null
+                  ? Colors.white38
+                  : main
+                  ? Colors.black
+                  : Colors.white,
+              size: diameter * 0.52,
+            ),
           ),
         ),
       ),

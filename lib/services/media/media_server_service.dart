@@ -17,8 +17,10 @@ import 'media_server_sync.dart';
 
 /// Emby / Jellyfin 操作失败（消息直接上屏）。
 class MediaServerException implements Exception {
-  MediaServerException(this.message);
+  MediaServerException(this.message, {this.statusCode});
   final String message;
+  final int? statusCode;
+  bool get isAuthError => statusCode == 401 || statusCode == 403;
   @override
   String toString() => message;
 }
@@ -94,7 +96,7 @@ class MediaServerRemoteProgress {
 
 /// Emby / Jellyfin 服务器管理 + 浏览 / 搜索 / 播放地址。
 ///
-/// 两者 API 同源：用 `X-Emby-Token` 认证，`/Items` 列条目，
+/// 两者 API 同源：按服务端类型发送 Authorization，`/Items` 列条目，
 /// 选中条目时才请求 PlaybackInfo，取原始文件（不经转码）。
 class MediaServerService {
   MediaServerService(this._store, this._http);
@@ -164,6 +166,14 @@ class MediaServerService {
     ).join();
   }
 
+  static String _token(MediaServer server) {
+    final token = server.apiKey.trim();
+    if (RegExp(r'["\\\x00-\x1F]').hasMatch(token)) {
+      throw MediaServerException('媒体服务器令牌格式错误，请重新登录');
+    }
+    return token;
+  }
+
   Future<String> _authorization(MediaServer server) async {
     const key = 'kniephos.mediaLibrary.deviceId';
     var device = _store.readRawMeta(key);
@@ -174,13 +184,35 @@ class MediaServerService {
     final scheme = server.kind == MediaServerKind.emby
         ? 'Emby'
         : 'MediaBrowser';
-    final token = server.apiKey.trim();
-    if (RegExp(r'["\\\x00-\x1F]').hasMatch(token)) {
-      throw MediaServerException('媒体服务器令牌格式错误，请重新登录');
-    }
+    final token = _token(server);
     return '$scheme Client="MisaTV", Device="MisaTV", DeviceId="$device", '
         'Version="$kAppVersion"'
         '${token.isEmpty ? '' : ', Token="$token"'}';
+  }
+
+  // 浏览、播放信息和进度写回使用与登录相同的设备身份。
+  // 保留旧服务识别的令牌头，不能只依赖它，部分 Jellyfin 已关闭旧认证。
+  Future<Map<String, String>> _apiHeaders(MediaServer server) async {
+    final token = server.apiKey.trim();
+    return {
+      'Accept': 'application/json',
+      if (token.isNotEmpty) ...{
+        'Authorization': await _authorization(server),
+        'X-Emby-Token': token,
+      },
+    };
+  }
+
+  static MediaServerException _httpFailure(MediaServer server, int status) {
+    final kind = server.kind.label;
+    final message = switch (status) {
+      401 when server.userName.isNotEmpty => '$kind 认证失败（HTTP 401），请重新登录。',
+      401 =>
+        '$kind 认证失败（HTTP 401）。请使用账号登录，或检查 API Key 和用户 ID。用户 ID 应填写服务器分配的标识。',
+      403 => '$kind 拒绝访问（HTTP 403）。请检查该账号的媒体库权限。',
+      _ => '服务器返回 HTTP $status',
+    };
+    return MediaServerException(message, statusCode: status);
   }
 
   /// 账号密码只提交到用户指定的 HTTPS 端点（或本机），不跟随重定向，
@@ -265,11 +297,47 @@ class MediaServerService {
     );
   }
 
+  /// 仅在服务器拒绝手填的用户标识后，用当前令牌核对是否误填了用户名。
+  /// 不枚举用户、不改用无用户限制的接口，也不使用 currentUser 的本地回退值。
+  Future<({MediaServer server, List<MediaLibrary> libraries})> openLibraries(
+    MediaServer server,
+  ) async {
+    try {
+      return (server: server, libraries: await libraries(server));
+    } on MediaServerException catch (e) {
+      final entered = server.userId.trim();
+      if (!const {400, 401, 404}.contains(e.statusCode) ||
+          entered.isEmpty ||
+          server.apiKey.trim().isEmpty ||
+          server.userName.isNotEmpty ||
+          RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(entered)) {
+        rethrow;
+      }
+      MediaServerUserInfo? me;
+      try {
+        me = MediaServerUserInfo.tryFromJson(await _get(server, '/Users/Me'));
+      } on MediaServerException {
+        // 服务器 API Key 可能没有对应的用户，保留原始错误。
+      }
+      if (me == null ||
+          me.name != entered ||
+          me.id == entered ||
+          !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(me.id)) {
+        rethrow;
+      }
+      final corrected = server.copyWith(userId: me.id);
+      return (server: corrected, libraries: await libraries(corrected));
+    }
+  }
+
   /// 媒体库列表。
   Future<List<MediaLibrary>> libraries(MediaServer server) async {
     final userId = server.userId.trim();
     if (userId.isNotEmpty) {
-      final data = await _get(server, '/Users/$userId/Views');
+      final data = await _get(
+        server,
+        '/Users/${Uri.encodeComponent(userId)}/Views',
+      );
       return _itemsOf(data).map(MediaLibrary.fromJson).toList();
     }
     try {
@@ -301,7 +369,9 @@ class MediaServerService {
     int limit = 200,
   }) async {
     final userId = server.userId.trim();
-    final path = userId.isEmpty ? '/Items' : '/Users/$userId/Items';
+    final path = userId.isEmpty
+        ? '/Items'
+        : '/Users/${Uri.encodeComponent(userId)}/Items';
     final query = <String, String>{
       'Recursive': 'true',
       'IncludeItemTypes': includeTypes,
@@ -321,7 +391,9 @@ class MediaServerService {
   /// 剧集的单集列表（按季 / 集号排序）。
   Future<List<MediaItem>> episodes(MediaServer server, String seriesId) async {
     final userId = server.userId.trim();
-    final path = userId.isEmpty ? '/Items' : '/Users/$userId/Items';
+    final path = userId.isEmpty
+        ? '/Items'
+        : '/Users/${Uri.encodeComponent(userId)}/Items';
     final data = await _get(
       server,
       path,
@@ -444,10 +516,7 @@ class MediaServerService {
     final base = _normalizeBase(server.baseUrl);
     if (base.isEmpty) throw MediaServerException('服务器地址为空');
     final uri = Uri.parse('$base$path');
-    final headers = <String, String>{
-      'Accept': 'application/json',
-      if (server.apiKey.isNotEmpty) 'X-Emby-Token': server.apiKey,
-    };
+    final headers = await _apiHeaders(server);
     try {
       final res = await _http.postJson(
         uri.toString(),
@@ -455,15 +524,17 @@ class MediaServerService {
         headers: headers,
         timeout: const Duration(seconds: 12),
       );
-      if (res.statusCode == 401 || res.statusCode == 403) {
-        throw MediaServerException('认证失败：请检查 API Key（HTTP ${res.statusCode}）');
-      }
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw MediaServerException('服务器返回 HTTP ${res.statusCode}');
+        throw _httpFailure(server, res.statusCode);
       }
       return res;
     } on MediaServerException {
       rethrow;
+    } on AppHttpException catch (e) {
+      if (e.statusCode case final int status) {
+        throw _httpFailure(server, status);
+      }
+      throw MediaServerException(e.message);
     } catch (e) {
       throw MediaServerException(describeAppError(e).message);
     }
@@ -535,10 +606,17 @@ class MediaServerService {
   }
 
   /// 媒体服务器图片只走请求头认证，不把 API Key 拼进地址（避免日志/上报泄露）。
-  Map<String, String> imageHeaders(MediaServer server) => {
-    'Accept': 'image/*',
-    if (server.apiKey.isNotEmpty) 'X-Emby-Token': server.apiKey,
-  };
+  Map<String, String> imageHeaders(MediaServer server) {
+    final token = _token(server);
+    return {
+      'Accept': 'image/*',
+      if (token.isNotEmpty)
+        if (server.kind == MediaServerKind.jellyfin)
+          'Authorization': 'MediaBrowser Token="$token"'
+        else
+          'X-Emby-Token': token,
+    };
+  }
 
   /// 条目海报地址；没有主图返回空串。凭据由 [imageHeaders] 提供。
   String imageUrl(MediaServer server, MediaItem item, {int width = 360}) {
@@ -716,27 +794,26 @@ class MediaServerService {
     final uri = Uri.parse(
       '$base$path',
     ).replace(queryParameters: query == null || query.isEmpty ? null : query);
-    final headers = <String, String>{
-      'Accept': 'application/json',
-      if (server.apiKey.isNotEmpty) 'X-Emby-Token': server.apiKey,
-    };
+    final headers = await _apiHeaders(server);
     try {
       final res = await _http.getText(
         uri.toString(),
         headers: headers,
         timeout: const Duration(seconds: 12),
       );
-      if (res.statusCode == 401 || res.statusCode == 403) {
-        throw MediaServerException('认证失败：请检查 API Key（HTTP ${res.statusCode}）');
-      }
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw MediaServerException('服务器返回 HTTP ${res.statusCode}');
+        throw _httpFailure(server, res.statusCode);
       }
       final decoded = _decodeJson(res.body);
       if (decoded == null) throw MediaServerException('服务器返回的不是合法 JSON');
       return decoded;
     } on MediaServerException {
       rethrow;
+    } on AppHttpException catch (e) {
+      if (e.statusCode case final int status) {
+        throw _httpFailure(server, status);
+      }
+      throw MediaServerException(e.message);
     } catch (e) {
       throw MediaServerException(describeAppError(e).message);
     }

@@ -1,4 +1,4 @@
-# Instrument only the two Windows translation units of the locked FVP.
+# Adapt only the two Windows translation units of the locked FVP.
 # The inputs and the shared pub cache are never edited. Fail on upstream
 # changes instead of silently building a partially instrumented renderer.
 get_target_property(fvp_root fvp_plugin SOURCE_DIR)
@@ -35,16 +35,19 @@ foreach(part fvp_plugin callbacks)
         const auto type = int(CallbackType::Event);]=])
     misa_replace("players.erase(it);" "players.erase(it); misa::forgetDecoder(handle);")
   else()
-    foreach(snippet texture_methods texture_snapshot)
+    foreach(snippet texture_methods texture_snapshot texture_handoff)
       set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${probe_dir}/${snippet}.inc")
       file(READ "${probe_dir}/${snippet}.inc" ${snippet})
     endforeach()
-    misa_replace("int64_t textureId;" "int64_t textureId;\n${texture_snapshot}")
+    misa_replace("int64_t textureId;" "int64_t textureId;\n${texture_snapshot}\n${texture_handoff}")
     misa_replace("TextureRegistrar* texRegistrar)" "TextureRegistrar* texRegistrar, bool reuse)")
     misa_replace("rt->GetDevice(&dev);" "probe.handle = handle; probe.reuse = reuse; rt->GetDevice(&dev);")
-    misa_replace("ctx->CopyResource(tex.Get(), rt.Get());" "probe.present([&] { ctx->CopyResource(tex.Get(), rt.Get());")
-    misa_replace("ctx->Flush();" "ctx->Flush(); });")
-    misa_replace("renderVideo();\n            texRegistrar->" "const auto begin = misa::RenderProbe::Clock::now();\n            probe.rendered(renderVideo(), begin);\n            texRegistrar->")
+    misa_replace("flt_surface_desc.get(), this]" "flt_surface_desc.get(), this, texRegistrar]")
+    misa_replace([=[scoped_lock lock(mtx);
+                ctx->CopyResource(tex.Get(), rt.Get());
+                ctx->Flush();]=]
+      "if (submitFrame()) texRegistrar->MarkTextureFrameAvailable(textureId);")
+    misa_replace("scoped_lock lock(mtx);\n            renderVideo();" "renderFrame();")
     misa_replace("if (method_call.method_name() == \"CreateRT\")" "${texture_methods}\n    if (method_call.method_name() == \"CreateRT\")")
     misa_replace("auto player = make_shared<TexturePlayer>(handle, tex, texture_registrar_);"
       [=[const auto* reuse = std::get_if<bool>(&args[flutter::EncodableValue("misaReuse")]);

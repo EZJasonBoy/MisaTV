@@ -347,16 +347,16 @@ void main() {
   });
 
   test('TV 按进程 ABI 匹配更新包，与发布顺序无关', () {
-    const arm32 = 'MisaTV-1.7.1-TV32-armeabi-v7a.apk';
-    const arm64 = 'MisaTV-1.7.1-TV-arm64.apk';
-    const full = 'MisaTV-1.7.1-android-arm64.apk';
+    const arm32 = 'MisaTV-$kAppVersion-TV32-armeabi-v7a.apk';
+    const arm64 = 'MisaTV-$kAppVersion-TV-arm64.apk';
+    const full = 'MisaTV-$kAppVersion-android-arm64.apk';
     for (final names in [
       [arm32, arm64, full],
       [full, arm64, arm32],
     ]) {
       for (final target in [true, false]) {
         final release = UpdateService.parseGithubRelease(
-          {'tag_name': 'v1.7.1', 'assets': names.map(asset).toList()},
+          {'tag_name': 'v$kAppVersion', 'assets': names.map(asset).toList()},
           platform: TargetPlatform.android,
           isTv: true,
           androidArm32: target,

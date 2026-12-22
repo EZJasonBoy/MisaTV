@@ -38,7 +38,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
   List<MediaLibrary> _libraries = const [];
   List<MediaItem> _items = const [];
   bool _loading = false;
-  String _error = '';
+  Object? _error;
   String _search = '';
 
   final TextEditingController _searchController = TextEditingController();
@@ -108,7 +108,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
       _items = const [];
       _search = '';
       _searchController.clear();
-      _error = '';
+      _error = null;
       _binding = null;
     });
   }
@@ -151,20 +151,30 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
       _search = '';
       _searchController.clear();
       _loading = true;
-      _error = '';
+      _error = null;
     });
     _refreshBinding(app, server);
     try {
-      final libraries = await app.mediaServers.libraries(server);
-      if (!mounted || _serverId != server.id) return;
+      final opened = await app.mediaServers.openLibraries(server);
+      if (!mounted ||
+          _serverId != server.id ||
+          !identical(app.mediaServers.byId(server.id), server)) {
+        return;
+      }
+      if (!identical(opened.server, server)) {
+        // 只保存已由当前凭据和媒体库读取共同确认的 ID。
+        server = await app.saveMediaServer(opened.server);
+        if (!mounted || _serverId != server.id) return;
+      }
+      final libraries = opened.libraries;
       setState(() => _libraries = libraries);
       final first = libraries.isNotEmpty ? libraries.first.id : '';
       await _loadItems(app, server, parentId: first);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || _serverId != server.id) return;
       setState(() {
         _loading = false;
-        _error = _describe(e);
+        _error = e;
       });
     }
   }
@@ -178,7 +188,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     setState(() {
       if (search.isEmpty) _libraryId = parentId;
       _loading = true;
-      _error = '';
+      _error = null;
     });
     try {
       final items = await app.mediaServers.items(
@@ -192,10 +202,10 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || _serverId != server.id) return;
       setState(() {
         _loading = false;
-        _error = _describe(e);
+        _error = e;
       });
     }
   }
@@ -207,7 +217,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
   ) async {
     setState(() {
       _loading = true;
-      _error = '';
+      _error = null;
     });
     try {
       final episodes = await app.mediaServers.episodes(server, series.id);
@@ -703,9 +713,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
         return EmptyState(
           icon: Icons.dns_outlined,
           title: '还没有媒体服务器',
-          message:
-              '支持 Emby 与 Jellyfin：填写服务器地址与 API Key 后即可浏览、'
-              '搜索并原画直通播放。',
+          message: '支持 Emby 与 Jellyfin。使用账号登录或填写 API Key，即可浏览、搜索和播放。',
           action: FilledButton.icon(
             onPressed: () => _editServer(app),
             icon: const Icon(Icons.add_rounded),
@@ -737,7 +745,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                 ),
                 trailing: PopupMenuButton<String>(
                   onSelected: (value) {
-                    if (value == 'edit') _editServer(app, item);
+                    if (value == 'edit') _editServer(app, existing: item);
                     if (value == 'delete') _deleteServer(app, item);
                   },
                   itemBuilder: (context) => const [
@@ -755,15 +763,36 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (_error.isNotEmpty) {
+    final error = _error;
+    if (error != null) {
+      final auth = error is MediaServerException && error.isAuthError;
       return EmptyState(
         icon: Icons.cloud_off_rounded,
         title: '读取失败',
-        message: _error,
-        action: FilledButton.tonalIcon(
-          onPressed: () => _openServer(app, server),
-          icon: const Icon(Icons.refresh_rounded),
-          label: const Text('重试'),
+        message: _describe(error),
+        action: Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (auth) ...[
+              FilledButton.icon(
+                onPressed: () =>
+                    _editServer(app, existing: server, login: true),
+                icon: const Icon(Icons.login_rounded),
+                label: const Text('重新登录'),
+              ),
+              OutlinedButton(
+                onPressed: () => _editServer(app, existing: server),
+                child: const Text('编辑 API Key'),
+              ),
+            ],
+            FilledButton.tonalIcon(
+              onPressed: () => _openServer(app, server),
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('重试'),
+            ),
+          ],
         ),
       );
     }
@@ -1264,14 +1293,18 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     });
   }
 
-  Future<void> _editServer(AppState app, [MediaServer? existing]) async {
+  Future<void> _editServer(
+    AppState app, {
+    MediaServer? existing,
+    bool login = false,
+  }) async {
     final name = TextEditingController(text: existing?.name ?? '');
     final url = TextEditingController(text: existing?.baseUrl ?? '');
     final key = TextEditingController(text: existing?.apiKey ?? '');
     final user = TextEditingController(text: existing?.userId ?? '');
     final username = TextEditingController(text: existing?.userName ?? '');
     final password = TextEditingController();
-    var useAccount = false;
+    var useAccount = login;
     var kind = existing?.kind ?? MediaServerKind.jellyfin;
     String testResult = '';
     var testing = false;
@@ -1378,7 +1411,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                         enableSuggestions: false,
                         decoration: const InputDecoration(
                           labelText: 'API Key',
-                          hintText: '在服务器控制台创建的 API 密钥',
+                          hintText: '请填写服务器控制台创建的密钥，勿填密码',
                         ),
                       ),
                       const SizedBox(height: 10),
@@ -1387,7 +1420,8 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                         enabled: !testing,
                         decoration: const InputDecoration(
                           labelText: '用户 ID（可选）',
-                          hintText: '填了才会按用户维度显示媒体库与已看进度',
+                          helperText: '请填写服务器分配的 ID。只有用户名和密码时请选择账号登录。',
+                          helperMaxLines: 2,
                         ),
                       ),
                     ],
@@ -1404,14 +1438,14 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
                                       testResult = '正在连接…';
                                     });
                                     try {
-                                      final info = await app.mediaServers.test(
-                                        draft(),
-                                      );
+                                      // 系统信息可读不代表能访问所填用户的媒体库。
+                                      final opened = await app.mediaServers
+                                          .openLibraries(draft());
                                       if (!ctx.mounted) return;
                                       setState(() {
+                                        user.text = opened.server.userId;
                                         testResult =
-                                            '连接成功：${info.name.isEmpty ? kind.label : info.name}'
-                                            '${info.version.isEmpty ? '' : ' · ${info.version}'}';
+                                            '连接成功，可访问 ${opened.libraries.length} 个媒体库';
                                       });
                                     } catch (e) {
                                       if (!ctx.mounted) return;

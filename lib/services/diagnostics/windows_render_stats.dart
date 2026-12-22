@@ -43,6 +43,11 @@ class WindowsRenderStats {
       if (v is! int || v < 0) return null;
       numbers[key] = v;
     }
+    // 旧版 Windows 插件没有这两个计数。短间隔重叠也可能被补交。
+    for (final key in const ['fastOverlaps', 'recovered']) {
+      final v = raw[key];
+      if (v is int && v >= 0) numbers[key] = v;
+    }
     const allowed = {
       'MFT',
       'D3D11',

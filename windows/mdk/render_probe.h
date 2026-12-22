@@ -50,36 +50,62 @@ struct RenderProbe {
   bool reuse = false;
   bool copied = false;
   bool dirty = false;
+  bool saved = false, draining = false;
+  Time latestAt{}, savedAt{};
+  // One outstanding pair at most. Never build a queue when minimized or
+  // permanently slower than the source. Prefer fresh frames after a stall.
+  static constexpr auto maxAge = std::chrono::milliseconds(50);
+  int64_t recovered = 0, fastOverlaps = 0;
   int64_t renders = 0, noFrame = 0, repeatedPts = 0, superseded = 0;
   int64_t copies = 0, reused = 0, renderUs = 0, submitUs = 0;
   double previous = -1;
   const Time start = Clock::now();
 
-  void rendered(double pts, Time begin) {
+  bool canSave(Time now) const {
+    return copied && dirty && !draining && previous >= 0 &&
+           now - latestAt < maxAge;
+  }
+
+  void rendered(double pts, Time begin, bool preserved = false) {
     renderUs += us(begin);
+    if (saved) ++superseded;
+    // MDK returns seconds. Seeks, invalid frames and same-PTS redraws
+    // (including subtitle changes) must replace the pending image.
+    saved = preserved && canSave(begin) && pts > previous &&
+            pts - previous <= 0.1;
+    if (dirty) {
+      if (begin - latestAt < std::chrono::milliseconds(16)) ++fastOverlaps;
+      if (!saved) ++superseded;
+      draining = true;
+    }
+    savedAt = latestAt;
+    latestAt = begin;
     if (pts < 0) {
       ++noFrame;
     } else {
       ++renders;
       if (previous == pts) ++repeatedPts;
-      previous = pts;
     }
-    if (dirty) ++superseded;
+    previous = pts;
     dirty = true;
   }
 
   template <typename Submit>
-  void present(Submit submit) {
+  bool present(Submit submit, Time begin = Clock::now()) {
     if (reuse && copied && !dirty) {
       ++reused;
-      return;
+      return false;
     }
-    const auto begin = Clock::now();
-    submit();
+    const bool older = saved && begin - savedAt < maxAge;
+    if (saved && !older) ++superseded;
+    submit(older);
     submitUs += us(begin);
     ++copies;
+    if (older) ++recovered;
     copied = true;
-    dirty = false;
+    saved = false;
+    dirty = draining = older;
+    return older;  // Flutter needs another notification for the latest frame.
   }
 };
 }  // namespace misa
