@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -793,6 +794,19 @@ void main() {
       final file = File('${dir.path}/demo.mp4')..writeAsBytesSync([0, 1, 2]);
       const window = MethodChannel('window_manager');
       final messenger = tester.binding.defaultBinaryMessenger;
+      // Flutter 测试没有 Android 宿主，模拟主线程确认旧视图已释放。
+      final android = defaultTargetPlatform == TargetPlatform.android;
+      var surfaceDetached = false;
+      if (android) {
+        const device = MethodChannel('com.kniephos.kniephos/sleep_inhibitor');
+        messenger.setMockMethodCallHandler(device, (call) async {
+          if (call.method == 'awaitVideoSurfaceDisposal') {
+            surfaceDetached = true;
+          }
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(device, null));
+      }
       messenger.setMockMethodCallHandler(
         window,
         (call) async => switch (call.method) {
@@ -862,6 +876,7 @@ void main() {
       await tick();
       expect(primaryFocus?.debugLabel, 'immersive-home-details');
       await tick();
+      if (android) expect(surfaceDetached, isTrue);
       expect(platform.events.single.isClosed, isTrue);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 20));

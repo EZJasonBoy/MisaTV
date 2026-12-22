@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/platform/window_service.dart';
@@ -60,34 +62,67 @@ class AppTitleBar extends StatelessWidget {
                 ),
               ),
             ),
-            _CaptionButton(
-              icon: Icons.remove_rounded,
-              tooltip: '最小化',
-              onTap: minimizeAppWindow,
-            ),
-            ValueListenableBuilder<bool>(
-              valueListenable: windowMaximized,
-              builder: (context, maximized, _) {
-                return _CaptionButton(
-                  icon: maximized
-                      ? Icons.filter_none_rounded
-                      : Icons.crop_square_rounded,
-                  tooltip: maximized ? '还原' : '最大化',
-                  onTap: toggleMaximizeAppWindow,
-                );
-              },
-            ),
-            _CaptionButton(
-              icon: Icons.close_rounded,
-              tooltip: '关闭',
-              close: true,
-              onTap: closeAppWindow,
-            ),
+            const _WindowCaptionButtons(),
           ],
         ),
       ),
     );
   }
+}
+
+/// 推入二级页面时主标题栏会隐藏，页面顶栏同时负责拖动与窗口控制。
+PreferredSizeWidget windowPageAppBar({
+  required String title,
+  Widget? leading,
+  List<Widget> actions = const [],
+}) {
+  final desktop =
+      hasCustomWindowChrome && defaultTargetPlatform == TargetPlatform.windows;
+  final bar = AppBar(
+    leading: leading,
+    title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+    titleSpacing: desktop ? 8 : null,
+    actions: [...actions, if (desktop) const _WindowCaptionButtons()],
+  );
+  if (!desktop) return bar;
+  return PreferredSize(
+    preferredSize: bar.preferredSize,
+    child: windowDragArea(bar),
+  );
+}
+
+class _WindowCaptionButtons extends StatelessWidget {
+  const _WindowCaptionButtons();
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      _CaptionButton(
+        icon: Icons.remove_rounded,
+        tooltip: '最小化',
+        onTap: minimizeAppWindow,
+      ),
+      ValueListenableBuilder<bool>(
+        valueListenable: windowMaximized,
+        builder: (context, maximized, _) {
+          return _CaptionButton(
+            icon: maximized
+                ? Icons.filter_none_rounded
+                : Icons.crop_square_rounded,
+            tooltip: maximized ? '还原' : '最大化',
+            onTap: toggleMaximizeAppWindow,
+          );
+        },
+      ),
+      _CaptionButton(
+        icon: Icons.close_rounded,
+        tooltip: '关闭',
+        close: true,
+        onTap: closeAppWindow,
+      ),
+    ],
+  );
 }
 
 class _CaptionButton extends StatefulWidget {

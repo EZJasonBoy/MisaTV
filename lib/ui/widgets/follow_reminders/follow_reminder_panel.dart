@@ -42,6 +42,7 @@ class FollowReminderPanel extends StatelessWidget {
     required this.onDeliverNow,
     required this.onOpenItem,
     this.deliveryMessage = '',
+    this.showTitle = true,
   });
 
   final String scope;
@@ -59,6 +60,7 @@ class FollowReminderPanel extends StatelessWidget {
   final VoidCallback onDeliverNow;
   final ValueChanged<FollowReminderItem> onOpenItem;
   final String deliveryMessage;
+  final bool showTitle;
 
   bool _subscribed(String workId) =>
       subscriptions.any((sub) => sub.workId == workId);
@@ -82,8 +84,10 @@ class FollowReminderPanel extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       child: ListView(
         children: <Widget>[
-          Text('更新提醒', style: style(18, weight: FontWeight.w700)),
-          const SizedBox(height: 6),
+          if (showTitle) ...[
+            Text('更新提醒', style: style(18, weight: FontWeight.w700)),
+            const SizedBox(height: 6),
+          ],
           Text(
             '本地提醒默认关闭；开启后只对已订阅作品的“可信新增剧集”提醒。',
             style: style(12).copyWith(color: muted),

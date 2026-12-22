@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 import '../../app.dart';
@@ -25,6 +27,12 @@ import '../widgets/mouse_drag_scroll.dart';
 import '../widgets/poster_card.dart';
 import '../widgets/poster_image.dart';
 import '../widgets/source_picker.dart';
+
+// TV 版使用独立的 ImmersiveHomePage。
+bool get _compactHome =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.android);
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -798,7 +806,7 @@ class _HomePageState extends State<HomePage> {
                           child: Padding(
                             padding: EdgeInsets.only(
                               top: 6,
-                              bottom: isNarrow ? 8 : 20,
+                              bottom: isNarrow || _compactHome ? 8 : 20,
                             ),
                             child: _ScreeningShelf(
                               picks: picks,
@@ -814,7 +822,13 @@ class _HomePageState extends State<HomePage> {
                       SliverToBoxAdapter(
                         child: Padding(
                           key: _categoryBarKey,
-                          padding: EdgeInsets.fromLTRB(inset, 0, inset, 12),
+                          // 抵消首项的左内边距，使「推荐」与海报网格对齐。
+                          padding: EdgeInsets.fromLTRB(
+                            inset - _CategoryTab.labelPadding.left,
+                            0,
+                            inset,
+                            12,
+                          ),
                           child: _CategoryBar(
                             classes: _data?.classes ?? const [],
                             selected: _folders.isEmpty
@@ -1168,7 +1182,9 @@ class _HomePageState extends State<HomePage> {
         isDriveConfigSource(site)) {
       return const [];
     }
-    if (app.history.isEmpty && _items.length < 8) return const [];
+    if (app.history.isEmpty && (_compactHome || _items.length < 8)) {
+      return const [];
+    }
     final visible = {
       for (final item in _items)
         if (item.sourceKey == site.key &&
@@ -1196,6 +1212,8 @@ class _HomePageState extends State<HomePage> {
         if (picks.length == 3) break;
       }
     }
+    // 紧凑续播条只展示真实进度，不用推荐海报补位。
+    if (_compactHome) return picks;
     // 没有历史时只在纯影片推荐列表展示首部，不把目录或操作项当作影片。
     if (picks.isEmpty &&
         visible.length >= 8 &&
@@ -1346,6 +1364,133 @@ class _ScreeningShelf extends StatelessWidget {
     color: color,
     backgroundColor: color.withValues(alpha: .22),
   );
+
+  Widget _resumeCard(
+    BuildContext context,
+    _Pick pick, {
+    required bool showLabel,
+  }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final accent = AppTheme.accentForeground(colors);
+    final item = pick.item;
+    return Material(
+      color: colors.surfaceContainer,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              key: ValueKey('shelf-${item.id}'),
+              onTap: () => onOpen(pick, true),
+              onLongPress: () => onOpen(pick, false),
+              child: Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: Row(
+                  children: [
+                    if (item.cleanPic.isNotEmpty)
+                      SizedBox(
+                        width: 42,
+                        height: 63,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: _art(pick, width: 128),
+                        ),
+                      ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium,
+                          ),
+                          Text(
+                            pick.info,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          _progress(pick, accent),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Tooltip(
+                      message: '继续观看',
+                      excludeFromSemantics: showLabel,
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.play_circle_fill_rounded,
+                            size: 32,
+                            color: accent,
+                          ),
+                          if (showLabel) ...[
+                            const SizedBox(width: 5),
+                            Text(
+                              '继续观看',
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                color: accent,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '查看详情',
+            onPressed: () => onOpen(pick, false),
+            icon: const Icon(Icons.info_outline_rounded, size: 20),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _resumeStrip(double width, double scale) {
+    const gap = 12.0;
+    // 能放下时平铺，窄屏露出下一条的边缘，提示可以横向滑动。
+    final share = (width - gap * (picks.length - 1)) / picks.length;
+    final cardWidth = math.min(
+      440.0,
+      picks.length == 1 || share >= 300 ? share : width * .91,
+    );
+    return SizedBox(
+      key: const Key('home-resume-strip'),
+      height: math.max(80.0, 52 * scale + 20),
+      child: ScrollConfiguration(
+        behavior: const MouseDragScrollBehavior(),
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: EdgeInsets.symmetric(horizontal: inset),
+          itemCount: picks.length,
+          separatorBuilder: (_, _) => const SizedBox(width: gap),
+          itemBuilder: (context, i) => SizedBox(
+            width: cardWidth,
+            child: _resumeCard(
+              context,
+              picks[i],
+              showLabel: cardWidth >= 360 && scale <= 1.3,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _lead(BuildContext context, _Pick pick, {required bool compact}) {
     final theme = Theme.of(context);
@@ -1583,6 +1728,7 @@ class _ScreeningShelf extends StatelessWidget {
     builder: (context, box) {
       final width = box.maxWidth - 2 * inset;
       final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+      if (_compactHome) return _resumeStrip(width, scale);
       if (width < 680 || (width < 890 && picks.length > 1) || scale > 1.45) {
         final cardWidth = picks.length > 1
             ? math.min(410.0, width * .88)
@@ -2119,6 +2265,10 @@ class _PageBar extends StatelessWidget {
 }
 
 class _CategoryTab extends StatelessWidget {
+  static EdgeInsets get labelPadding => _compactHome
+      ? const EdgeInsets.symmetric(horizontal: 12)
+      : const EdgeInsets.only(right: 24);
+
   const _CategoryTab({
     required this.label,
     required this.selected,
@@ -2137,8 +2287,9 @@ class _CategoryTab extends StatelessWidget {
       button: true,
       child: InkWell(
         onTap: onTap,
+        borderRadius: _compactHome ? BorderRadius.circular(10) : null,
         child: Padding(
-          padding: const EdgeInsets.only(right: 24),
+          padding: labelPadding,
           child: Center(
             child: Text(
               label,

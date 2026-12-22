@@ -13,6 +13,7 @@ import '../../state/app_state.dart';
 import '../open_player.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/hover_marquee_text.dart';
+import '../widgets/library_entry.dart';
 import '../widgets/poster_image.dart';
 import '../widgets/secondary_long_press.dart';
 import 'player_page.dart';
@@ -88,6 +89,18 @@ class _HistoryPageState extends State<HistoryPage> {
         final compact =
             maxWidth < 680 || MediaQuery.textScalerOf(context).scale(14) > 18;
         final colors = theme.colorScheme;
+        Widget tile(BuildContext context, int index, {bool list = false}) {
+          final item = filtered[index];
+          return _HistoryTile(
+            key: ValueKey((app.activeMemberKey, item.key)),
+            list: list,
+            item: item,
+            onTap: () => _resume(context, item),
+            onSecondaryLongPress: () => app.requestSearch(item.name),
+            onDelete: () => app.removeHistory(item.key),
+          );
+        }
+
         return CustomScrollView(
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           slivers: [
@@ -255,51 +268,49 @@ class _HistoryPageState extends State<HistoryPage> {
             else
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(gutter, 0, gutter, 12),
-                sliver: SliverLayoutBuilder(
-                  builder: (context, layout) {
-                    final count = ((layout.crossAxisExtent + 20) / 292)
-                        .floor()
-                        .clamp(1, 6);
-                    final scaler = MediaQuery.textScalerOf(context);
-                    final list = count == 1 || scaler.scale(14) > 20;
-                    Widget tile(BuildContext context, int index) {
-                      final item = filtered[index];
-                      return _HistoryTile(
-                        key: ValueKey((app.activeMemberKey, item.key)),
-                        list: list,
-                        item: item,
-                        onTap: () => _resume(context, item),
-                        onSecondaryLongPress: () =>
-                            app.requestSearch(item.name),
-                        onDelete: () => app.removeHistory(item.key),
-                      );
-                    }
-
-                    if (list) {
-                      return SliverList.separated(
+                sliver: useCompactLibrary
+                    ? LibraryEntryGrid(
                         itemCount: filtered.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 18),
                         itemBuilder: tile,
-                      );
-                    }
-                    return SliverGrid.builder(
-                      itemCount: filtered.length,
-                      itemBuilder: tile,
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: count,
-                        mainAxisExtent:
-                            (layout.crossAxisExtent - (count - 1) * 20) /
-                                count *
-                                9 /
-                                16 +
-                            24 +
-                            (scaler.scale(16) + scaler.scale(13) * 2) * 1.5,
-                        crossAxisSpacing: 20,
-                        mainAxisSpacing: 20,
+                      )
+                    : SliverLayoutBuilder(
+                        builder: (context, layout) {
+                          final count = ((layout.crossAxisExtent + 20) / 292)
+                              .floor()
+                              .clamp(1, 6);
+                          final scaler = MediaQuery.textScalerOf(context);
+                          final list = count == 1 || scaler.scale(14) > 20;
+                          if (list) {
+                            return SliverList.separated(
+                              itemCount: filtered.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 18),
+                              itemBuilder: (context, index) =>
+                                  tile(context, index, list: true),
+                            );
+                          }
+                          return SliverGrid.builder(
+                            itemCount: filtered.length,
+                            itemBuilder: tile,
+                            gridDelegate:
+                                SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: count,
+                                  mainAxisExtent:
+                                      (layout.crossAxisExtent -
+                                              (count - 1) * 20) /
+                                          count *
+                                          9 /
+                                          16 +
+                                      24 +
+                                      (scaler.scale(16) +
+                                              scaler.scale(13) * 2) *
+                                          1.5,
+                                  crossAxisSpacing: 20,
+                                  mainAxisSpacing: 20,
+                                ),
+                          );
+                        },
                       ),
-                    );
-                  },
-                ),
               ),
             const SliverToBoxAdapter(child: SizedBox(height: 30)),
           ],
@@ -742,6 +753,45 @@ class _HistoryTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final episode = item.episodeName.isEmpty ? item.remarks : item.episodeName;
+    final subtitle = [
+      episode,
+      item.sourceName,
+    ].where((s) => s.isNotEmpty).join(' · ');
+    final status = item.progress > 0.01
+        ? '已看 ${(item.progress * 100).round()}% · ${_timeAgo(item.updatedAt)}'
+        : _timeAgo(item.updatedAt);
+    final remove = IconButton(
+      tooltip: '移除此记录',
+      onPressed: onDelete,
+      icon: const Icon(Icons.close_rounded, size: 18),
+    );
+    final poster = PosterImage(
+      name: item.name,
+      year: '',
+      sources: [(item.pic, const {})],
+      cacheWidth: useCompactLibrary
+          ? 200
+          : list
+          ? 320
+          : 640,
+      placeholder: ColoredBox(
+        color: colors.surfaceContainerHighest,
+        child: const Center(child: Icon(Icons.movie_outlined)),
+      ),
+    );
+    if (useCompactLibrary) {
+      return LibraryEntryCard(
+        title: item.name,
+        poster: poster,
+        subtitle: subtitle,
+        status: status,
+        progress: item.progress,
+        action: remove,
+        onTap: onTap,
+        onSecondaryLongPress: onSecondaryLongPress,
+      );
+    }
     final cover = AspectRatio(
       aspectRatio: 16 / 9,
       child: ClipRRect(
@@ -749,13 +799,7 @@ class _HistoryTile extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            PosterImage(
-              name: item.name,
-              year: '',
-              sources: [(item.pic, const {})],
-              cacheWidth: list ? 320 : 640,
-              placeholder: ColoredBox(color: colors.surfaceContainerHighest),
-            ),
+            poster,
             Align(
               alignment: Alignment.bottomLeft,
               child: Padding(
@@ -793,7 +837,6 @@ class _HistoryTile extends StatelessWidget {
     final meta = theme.textTheme.bodySmall?.copyWith(
       color: colors.onSurfaceVariant,
     );
-    final episode = item.episodeName.isEmpty ? item.remarks : item.episodeName;
     final caption = Row(
       children: [
         Expanded(
@@ -805,18 +848,13 @@ class _HistoryTile extends StatelessWidget {
               const SizedBox(height: 4),
               if (episode.isNotEmpty || item.sourceName.isNotEmpty)
                 Text(
-                  [
-                    episode,
-                    item.sourceName,
-                  ].where((s) => s.isNotEmpty).join(' · '),
+                  subtitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: meta,
                 ),
               Text(
-                item.progress > 0.01
-                    ? '已看 ${(item.progress * 100).round()}% · ${_timeAgo(item.updatedAt)}'
-                    : _timeAgo(item.updatedAt),
+                status,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: meta,
@@ -824,11 +862,7 @@ class _HistoryTile extends StatelessWidget {
             ],
           ),
         ),
-        IconButton(
-          tooltip: '移除此记录',
-          onPressed: onDelete,
-          icon: const Icon(Icons.close_rounded, size: 18),
-        ),
+        remove,
       ],
     );
     return SecondaryLongPressDetector(

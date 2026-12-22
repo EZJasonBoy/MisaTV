@@ -6,6 +6,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../services/viewing_stats/viewing_stats.dart';
+import '../app_title_bar.dart';
 
 String formatViewingDuration(int ms) {
   final seconds = ms ~/ 1000;
@@ -28,6 +29,7 @@ class ViewingStatsPage extends StatefulWidget {
     required this.utcOffsetMinutes,
     this.tv = false,
     this.initialYear,
+    this.onRefresh,
   });
 
   final List<ViewingEvent> events;
@@ -40,6 +42,7 @@ class ViewingStatsPage extends StatefulWidget {
   final int utcOffsetMinutes;
   final bool tv;
   final int? initialYear;
+  final VoidCallback? onRefresh;
 
   @override
   State<ViewingStatsPage> createState() => _ViewingStatsPageState();
@@ -121,7 +124,17 @@ class _ViewingStatsPageState extends State<ViewingStatsPage> {
 
     return Scaffold(
       key: const Key('viewing-stats-page'),
-      appBar: AppBar(title: const Text('年度观看报告')),
+      appBar: windowPageAppBar(
+        title: '年度观看报告',
+        actions: [
+          if (widget.onRefresh != null)
+            TextButton(
+              key: const Key('viewing-stats-refresh'),
+              onPressed: widget.onRefresh,
+              child: const Text('刷新'),
+            ),
+        ],
+      ),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(

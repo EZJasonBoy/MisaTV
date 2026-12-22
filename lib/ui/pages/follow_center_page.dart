@@ -33,6 +33,7 @@ import '../../services/local_store.dart';
 import '../../services/player/player_assistant_prefs.dart';
 import '../../state/app_state.dart';
 import '../open_player.dart';
+import '../widgets/app_title_bar.dart';
 import '../pages/player_page.dart';
 import 'detail_page.dart';
 
@@ -996,6 +997,7 @@ class _FollowCenterPageState extends State<FollowCenterPage>
         ),
     ];
     return FollowReminderPanel(
+      showTitle: false,
       scope: scope,
       settings: engine.state.settingsFor(scope),
       subscriptions: subscriptions,
@@ -1028,16 +1030,16 @@ class _FollowCenterPageState extends State<FollowCenterPage>
     }
     final epoch = _epoch;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(_showReminders ? '更新提醒' : '追剧中心'),
+      appBar: windowPageAppBar(
+        title: _showReminders ? '更新提醒' : '追剧中心',
+        leading: _showReminders
+            ? BackButton(
+                key: const ValueKey<String>('follow-reminders-back'),
+                onPressed: () => setState(() => _showReminders = false),
+              )
+            : null,
         actions: <Widget>[
-          if (_showReminders)
-            TextButton(
-              key: const ValueKey<String>('follow-reminders-back'),
-              onPressed: () => setState(() => _showReminders = false),
-              child: const Text('返回片单'),
-            )
-          else
+          if (!_showReminders)
             TextButton(
               key: const ValueKey<String>('follow-reminders-entry'),
               onPressed: () => setState(() => _showReminders = true),
@@ -1050,7 +1052,15 @@ class _FollowCenterPageState extends State<FollowCenterPage>
           children: <Widget>[
             if (_corrupt) _corruptBanner(),
             if (_showReminders)
-              Expanded(child: _buildReminderPanel(app, scope, epoch))
+              Expanded(
+                child: PopScope(
+                  canPop: false,
+                  onPopInvokedWithResult: (didPop, _) {
+                    if (!didPop) setState(() => _showReminders = false);
+                  },
+                  child: _buildReminderPanel(app, scope, epoch),
+                ),
+              )
             else ...<Widget>[
               _launchNoticeBanner(),
               if (_loadingCatalogs)
@@ -1059,6 +1069,7 @@ class _FollowCenterPageState extends State<FollowCenterPage>
                 ),
               Expanded(
                 child: FollowCenter(
+                  showTitle: false,
                   key: ValueKey<String>('follow-center-$scope'),
                   scope: scope,
                   works: _works,

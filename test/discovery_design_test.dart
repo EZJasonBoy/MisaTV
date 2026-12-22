@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
@@ -60,14 +61,16 @@ class _Source extends SourceService {
       );
 
   int detailCalls = 0;
+  List<VodItem> homeItems = const [
+    _film,
+    VodItem(id: 'folder', sourceKey: 'demo', name: '剧场', tag: 'folder'),
+    VodItem(id: '3', sourceKey: 'demo', name: '木棉'),
+  ];
+
   @override
-  Future<CmsResult> home(SourceBean site) async => const CmsResult(
-    classes: [SortClass(id: 'movie', name: '电影')],
-    items: [
-      _film,
-      VodItem(id: 'folder', sourceKey: 'demo', name: '剧场', tag: 'folder'),
-      VodItem(id: '3', sourceKey: 'demo', name: '木棉'),
-    ],
+  Future<CmsResult> home(SourceBean site) async => CmsResult(
+    classes: const [SortClass(id: 'movie', name: '电影')],
+    items: homeItems,
   );
 
   @override
@@ -131,6 +134,44 @@ Future<void> _find(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    '分类文字在高亮与点击区域内居中，首项和海报左对齐',
+    (tester) async {
+      final app = await _app();
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      tester.view.physicalSize = Size(
+        defaultTargetPlatform == TargetPlatform.windows ? 1280 : 360,
+        800,
+      );
+      await tester.pumpWidget(_wrap(app, const HomePage()));
+      await tester.pumpAndSettle();
+      void checkAlignment() {
+        for (final label in ['推荐', '电影']) {
+          final tab = find.widgetWithText(InkWell, label);
+          expect(tester.getCenter(tab), tester.getCenter(find.text(label)));
+        }
+        expect(
+          tester.getTopLeft(find.text('推荐')).dx,
+          tester.getTopLeft(find.byType(PosterCard).first).dx,
+        );
+      }
+
+      checkAlignment();
+      // 文字左边的留白也应归属「电影」，不能触发前一项。
+      await tester.tapAt(
+        tester.getRect(find.text('电影')).centerLeft - const Offset(6, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(PosterCard), findsOneWidget);
+      checkAlignment();
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.android,
+    }),
+  );
+
   testWidgets('点播窄屏三列，目录系统返回，Ctrl+F 站内搜索与 Esc 收起', (tester) async {
     final app = await _app();
     tester.view.devicePixelRatio = 1;
@@ -199,6 +240,85 @@ void main() {
     expect(detail.item.id, _film.id);
     expect(source.detailCalls, 1);
   });
+
+  testWidgets(
+    '普通首页续播条保持单行，长标题、大字号和多条进度可操作',
+    (tester) async {
+      final app = await _app();
+      final source = app.sourceService as _Source;
+      source.homeItems = [
+        for (var i = 1; i <= 8; i++)
+          VodItem(
+            id: '$i',
+            sourceKey: 'demo',
+            name: '很长的片名用于检查截断第$i部',
+            pic: 'https://demo.invalid/$i.jpg',
+          ),
+      ];
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      tester.view.physicalSize = const Size(1440, 900);
+      await tester.pumpWidget(_wrap(app, const HomePage()));
+      await tester.pumpAndSettle();
+      // 推荐列表有足够多的海报也不应把第一张放大。
+      expect(find.byKey(const ValueKey('shelf-1')), findsNothing);
+      app.history = [
+        for (final item in source.homeItems.take(3))
+          HistoryItem(
+            key: 'demo|${item.id}',
+            sourceKey: 'demo',
+            vodId: item.id,
+            name: item.name,
+            updatedAt: 1,
+            durationMs: 100000,
+            positionMs: 42000,
+            episodeIndex: 1,
+            episodeName: '第二集',
+          ),
+      ];
+      await app.setPlayerSettings(app.playerSettings.copyWith(incognito: true));
+      await app.setPlayerSettings(
+        app.playerSettings.copyWith(incognito: false),
+      );
+      await tester.pumpAndSettle();
+      final strip = find.byKey(const Key('home-resume-strip'));
+      expect(tester.getSize(strip).height, lessThanOrEqualTo(88));
+      expect(find.text('第二集 · 已看 42%'), findsNWidgets(3));
+      expect(
+        tester.getTopLeft(find.byType(PosterCard).first).dy,
+        lessThan(300),
+      );
+      expect(tester.takeException(), isNull);
+      tester.view.physicalSize = const Size(320, 740);
+      await tester.pumpWidget(_wrap(app, const HomePage(), scale: 1.6));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(strip).height, lessThan(115));
+      expect(tester.takeException(), isNull);
+      await tester.drag(strip, const Offset(-600, 0));
+      await tester.pumpAndSettle();
+      expect(source.detailCalls, 0);
+      await tester.tap(
+        find.descendant(of: strip, matching: find.byTooltip('查看详情')).last,
+      );
+      await tester.pumpAndSettle();
+      final detail = tester.widget<DetailPage>(find.byType(DetailPage));
+      expect(detail.item.id, '3');
+      expect(detail.autoPlay, isFalse);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.android,
+    }),
+  );
+
+  testWidgets('macOS 首页保留原续播布局', (tester) async {
+    final app = await _app();
+    app.history = [_history];
+    await tester.pumpWidget(_wrap(app, const HomePage()));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('home-resume-strip')), findsNothing);
+    expect(find.text('第二集 · 已看 42%'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets('成人切换至儿童的首帧不保留旧目录或进度，切回恢复', (tester) async {
     final app = await _app();

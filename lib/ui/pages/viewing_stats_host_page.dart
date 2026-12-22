@@ -68,31 +68,18 @@ class _ViewingStatsHostPageState extends State<ViewingStatsHostPage> {
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('年度观看报告'),
-        actions: [
-          TextButton(
-            key: const Key('viewing-stats-refresh'),
-            onPressed: () => _load(app),
-            child: const Text('刷新'),
-          ),
-        ],
+    return ViewingStatsPage(
+      onRefresh: () => _load(app),
+      key: ValueKey<String>(
+        'viewing-stats-${app.followScope}-${_events.length}',
       ),
-      body: SafeArea(
-        child: ViewingStatsPage(
-          key: ValueKey<String>(
-            'viewing-stats-${app.followScope}-${_events.length}',
-          ),
-          events: _events,
-          memberId: app.activeViewerId.value,
-          workTitle: (workId) => _workTitle(app, workId),
-          allowsWork: (workId) => _allowsWork(app, workId),
-          nowMs: DateTime.now().millisecondsSinceEpoch,
-          utcOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
-          tv: kMisaTv,
-        ),
-      ),
+      events: _events,
+      memberId: app.activeViewerId.value,
+      workTitle: (workId) => _workTitle(app, workId),
+      allowsWork: (workId) => _allowsWork(app, workId),
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+      utcOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
+      tv: kMisaTv,
     );
   }
 }

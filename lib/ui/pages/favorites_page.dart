@@ -3,11 +3,14 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app.dart';
+import '../../core/theme/app_theme.dart';
 import '../../models/user_data.dart';
 import '../../models/vod.dart';
 import '../../state/app_state.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/library_entry.dart';
 import '../widgets/poster_card.dart';
+import '../widgets/poster_image.dart';
 import 'detail_page.dart';
 
 /// 收藏：想看的片单，支持检查更新与编辑标题 / 备注。
@@ -92,7 +95,9 @@ class _FavoritesPageState extends State<FavoritesPage> {
                                     : '收藏 ${visibleFavorites.length} 部',
                                 style: theme.textTheme.bodySmall?.copyWith(
                                   color: updateCount > 0
-                                      ? theme.colorScheme.primary
+                                      ? AppTheme.accentForeground(
+                                          theme.colorScheme,
+                                        )
                                       : theme.colorScheme.onSurface.withValues(
                                           alpha: 0.5,
                                         ),
@@ -148,55 +153,100 @@ class _FavoritesPageState extends State<FavoritesPage> {
         ),
       ];
     }
+    Widget tile(BuildContext context, int index) {
+      final item = items[index];
+      final key = ValueKey((app.activeMemberKey, item.key));
+      final vod = VodItem(
+        id: item.vodId,
+        name: item.displayTitle,
+        pic: item.pic,
+        remarks: item.hasUpdate && item.updateNote.isNotEmpty
+            ? item.updateNote
+            : (item.note.isNotEmpty ? item.note : item.remarks),
+        year: item.year,
+        type: item.type,
+        sourceKey: item.sourceKey,
+        sourceName: item.sourceName,
+      );
+      void open() {
+        // 先导航再清「有更新」标记：一次落盘不值得挡住进详情页。
+        unawaited(app.markFavoriteSeen(item.key));
+        if (app.isDoubanSourceKey(item.sourceKey)) {
+          app.requestSearch(item.name);
+          return;
+        }
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => DetailPage(
+              item: VodItem(
+                id: item.vodId,
+                name: item.name,
+                pic: item.pic,
+                remarks: item.remarks,
+                sourceKey: item.sourceKey,
+              ),
+            ),
+          ),
+        );
+      }
+
+      void actions() => _favActions(context, item);
+      void search() => app.requestSearch(item.name);
+      if (useCompactLibrary) {
+        return LibraryEntryCard(
+          key: key,
+          title: vod.name,
+          poster: PosterImage(
+            name: item.name,
+            year: vod.year,
+            sources: [(vod.cleanPic, vod.picHeaders)],
+            cacheWidth: 200,
+            placeholder: ColoredBox(
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              child: const Center(child: Icon(Icons.movie_outlined)),
+            ),
+          ),
+          subtitle: [
+            vod.year,
+            vod.type,
+            vod.sourceName,
+          ].where((s) => s.isNotEmpty).join(' · '),
+          status: [
+            if (item.hasUpdate) '有更新',
+            if (vod.remarks.isNotEmpty) vod.remarks,
+          ].join(' · '),
+          hasUpdate: item.hasUpdate,
+          action: IconButton(
+            tooltip: '管理收藏',
+            icon: const Icon(Icons.more_horiz_rounded, size: 20),
+            onPressed: actions,
+          ),
+          onTap: open,
+          onLongPress: actions,
+          onSecondaryLongPress: search,
+        );
+      }
+      return PosterCard(
+        key: key,
+        captionHeight: layout.captionHeight,
+        item: vod,
+        badge: item.hasUpdate ? '有更新' : '',
+        onSecondaryLongPress: search,
+        onTap: open,
+        onLongPress: actions,
+      );
+    }
+
     return [
       SliverPadding(
         padding: EdgeInsets.fromLTRB(layout.padding, 0, layout.padding, 12),
-        sliver: SliverGrid(
-          gridDelegate: layout.delegate,
-          delegate: SliverChildBuilderDelegate((context, index) {
-            final item = items[index];
-            return PosterCard(
-              key: ValueKey((app.activeMemberKey, item.key)),
-              captionHeight: layout.captionHeight,
-              item: VodItem(
-                id: item.vodId,
-                name: item.displayTitle,
-                pic: item.pic,
-                remarks: item.hasUpdate && item.updateNote.isNotEmpty
-                    ? item.updateNote
-                    : (item.note.isNotEmpty ? item.note : item.remarks),
-                year: item.year,
-                type: item.type,
-                sourceKey: item.sourceKey,
-                sourceName: item.sourceName,
+        sliver: useCompactLibrary
+            ? LibraryEntryGrid(itemCount: items.length, itemBuilder: tile)
+            : SliverGrid.builder(
+                gridDelegate: layout.delegate,
+                itemCount: items.length,
+                itemBuilder: tile,
               ),
-              badge: item.hasUpdate ? '有更新' : '',
-              onSecondaryLongPress: () => app.requestSearch(item.name),
-              onTap: () {
-                // 先导航再清「有更新」标记：一次落盘不值得挡住进详情页。
-                unawaited(app.markFavoriteSeen(item.key));
-                if (app.isDoubanSourceKey(item.sourceKey)) {
-                  app.requestSearch(item.name);
-                  return;
-                }
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => DetailPage(
-                      item: VodItem(
-                        id: item.vodId,
-                        name: item.name,
-                        pic: item.pic,
-                        remarks: item.remarks,
-                        sourceKey: item.sourceKey,
-                      ),
-                    ),
-                  ),
-                );
-              },
-              onLongPress: () => _favActions(context, item),
-            );
-          }, childCount: items.length),
-        ),
       ),
     ];
   }
