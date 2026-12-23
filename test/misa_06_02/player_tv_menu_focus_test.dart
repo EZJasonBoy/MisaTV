@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
 import 'package:kniephos/core/app_variant.dart';
@@ -40,6 +41,7 @@ class _Source extends SourceService {
 
 class _Platform extends VideoPlayerPlatform {
   final List<StreamController<VideoEvent>> events = [];
+  Duration position = const Duration(seconds: 30);
 
   @override
   Future<void> init() async {}
@@ -78,8 +80,7 @@ class _Platform extends VideoPlayerPlatform {
   Future<void> seekTo(int playerId, Duration position) async {}
 
   @override
-  Future<Duration> getPosition(int playerId) async =>
-      const Duration(seconds: 30);
+  Future<Duration> getPosition(int playerId) async => position;
 
   @override
   Widget buildViewWithOptions(VideoViewOptions options) => const SizedBox();
@@ -160,6 +161,9 @@ void main() {
       });
       final file = File('${dir.path}/video.mp4')..writeAsBytesSync([0, 1, 2]);
       final app = await _app();
+      await app.setPlayerSettings(
+        app.playerSettings.copyWith(useFfmpeg: false),
+      );
       final platform = _Platform();
       final previous = VideoPlayerPlatform.instance;
       VideoPlayerPlatform.instance = platform;
@@ -200,6 +204,44 @@ void main() {
       platform.playing(true);
       await _pump(tester);
       expect(kMisaTv, isTrue);
+      final buttons = find.byKey(const ValueKey('player-center-controls'));
+      final center = tester.widget(buttons);
+      final time = find.byKey(const ValueKey('player-position-label'));
+      final before = tester.widget<Text>(time).data;
+      platform.position = const Duration(seconds: 34);
+      await _pump(tester);
+      expect(tester.widget<Text>(time).data, isNot(before));
+      expect(tester.widget(buttons), same(center), reason: '进度变更不重建播放控制层');
+
+      Future<void> press(LogicalKeyboardKey key) async {
+        await tester.sendKeyEvent(key);
+        await _pump(tester, 3);
+      }
+
+      await press(LogicalKeyboardKey.arrowDown);
+      expect(primaryFocus?.debugLabel, 'player-progress');
+      await press(LogicalKeyboardKey.arrowDown);
+      expect(primaryFocus?.debugLabel, 'chrome-action-danmaku');
+      await press(LogicalKeyboardKey.arrowLeft);
+      expect(primaryFocus?.debugLabel, 'chrome-action-speed');
+      await press(
+        defaultTargetPlatform == TargetPlatform.android
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter,
+      );
+      expect(find.byKey(const Key('speed-summary')), findsOneWidget);
+      await press(LogicalKeyboardKey.escape);
+      await _pump(tester, 6);
+      expect(primaryFocus?.debugLabel, 'chrome-action-speed');
+      await press(LogicalKeyboardKey.arrowRight);
+      await press(LogicalKeyboardKey.arrowRight);
+      expect(primaryFocus?.debugLabel, 'chrome-action-subtitles');
+      await press(LogicalKeyboardKey.arrowUp);
+      expect(primaryFocus?.debugLabel, 'player-progress');
+      await press(LogicalKeyboardKey.escape);
+      expect(primaryFocus?.debugLabel, 'player-root');
+      await press(LogicalKeyboardKey.arrowUp);
+      expect(primaryFocus?.debugLabel, 'player-progress');
 
       // C 键聚合菜单；进入选集后返回，再进入工具后返回。
       Future<void> openMenu() async {
@@ -209,7 +251,7 @@ void main() {
       }
 
       await openMenu();
-      await tester.tap(find.text('选集'));
+      await tester.tap(find.text('选集').last);
       await _pump(tester, 6);
       expect(find.text('第2集'), findsWidgets);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -232,6 +274,9 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
     },
     skip: !kMisaTv,
-    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    variant: TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.android,
+    }),
   );
 }

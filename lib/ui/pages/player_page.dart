@@ -41,6 +41,7 @@ import 'player/player_sheet.dart';
 import 'player/subtitle_menu.dart';
 import '../immersive/immersive_tokens.dart';
 import '../immersive/tv_keys.dart';
+import '../immersive/tv_vertical_focus.dart';
 import '../../core/logging/app_log.dart';
 import '../../core/logging/log_redact.dart';
 import '../../core/platform/sleep_inhibitor.dart';
@@ -1168,7 +1169,18 @@ class _PlayerPageState extends State<PlayerPage>
     }
     if (!_app.playerSettings.useFfmpeg) return;
     try {
-      registerWith();
+      final height = _app.playerSettings.tvRenderHeight;
+      if (kMisaTv && (height == 720 || height == 1080)) {
+        registerWith(
+          options: <String, dynamic>{
+            'maxWidth': height == 720 ? 1280 : 1920,
+            'maxHeight': height,
+            'fitMaxSize': true,
+          },
+        );
+      } else {
+        registerWith();
+      }
       _fvpRegistered = true;
     } catch (_) {
       // 注册失败则退回系统 ExoPlayer，不影响其余播放逻辑
@@ -1819,7 +1831,7 @@ class _PlayerPageState extends State<PlayerPage>
     final positionChanged = _position != value.position;
     final progressOnly =
         !kIsWeb &&
-        defaultTargetPlatform == TargetPlatform.windows &&
+        (kMisaTv || defaultTargetPlatform == TargetPlatform.windows) &&
         value.isInitialized &&
         !_resolving &&
         !value.hasError &&
@@ -5877,7 +5889,13 @@ class _PlayerPageState extends State<PlayerPage>
   /// 旧实现只有根焦点一层，方向键被无条件吞掉，遥控器进不了控制栏。
   /// 映射本身抽在 `player/player_key_map.dart`，便于单测。
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final vertical =
+        kMisaTv &&
+        (event.logicalKey == LogicalKeyboardKey.arrowUp ||
+            event.logicalKey == LogicalKeyboardKey.arrowDown);
+    if (event is! KeyDownEvent && !(vertical && event is KeyRepeatEvent)) {
+      return KeyEventResult.ignored;
+    }
     // 文本输入 / 搜索 / 书签改名时不响应播放器快捷键（优先级：弹层 >
     // 控制栏 > 画面，输入框获得焦点时直接放行）。
     if (_textInputHasFocus()) return KeyEventResult.ignored;
@@ -5886,7 +5904,20 @@ class _PlayerPageState extends State<PlayerPage>
         : (_controls && _chromeFocus.hasFocus
               ? PlayerKeyLayer.chrome
               : PlayerKeyLayer.root);
-    final mapped = layer == PlayerKeyLayer.root
+    if (vertical && layer == PlayerKeyLayer.chrome) {
+      final down = event.logicalKey == LogicalKeyboardKey.arrowDown;
+      final tool = _chromeActionFocus[ChromeActionId.danmaku];
+      if (down &&
+          _progressFocus.hasFocus &&
+          tool?.context != null &&
+          tool!.canRequestFocus) {
+        tool.requestFocus();
+      } else {
+        moveTvRow(_chromeFocus, down: down);
+      }
+      return KeyEventResult.handled;
+    }
+    final mapped = layer == PlayerKeyLayer.root && !vertical
         ? _shortcutActionFor(event.logicalKey)
         : null;
     final action = mapped != null
@@ -5895,8 +5926,20 @@ class _PlayerPageState extends State<PlayerPage>
             event.logicalKey,
             tvSemantics: _tvSemantics,
             layer: layer,
+            tvRemote: kMisaTv,
           );
     switch (action) {
+      case PlayerKeyAction.focusTimeline:
+        _showControls();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_controls || _panelOpen > 0) return;
+          if (_progressFocus.context != null) {
+            _progressFocus.requestFocus();
+          } else {
+            _chromeEntry.requestFocus();
+          }
+        });
+        return KeyEventResult.handled;
       case PlayerKeyAction.none:
         return KeyEventResult.ignored;
       case PlayerKeyAction.closePanel:
@@ -5939,6 +5982,10 @@ class _PlayerPageState extends State<PlayerPage>
         _toggleFullscreen();
         return KeyEventResult.handled;
       case PlayerKeyAction.back:
+        if (kMisaTv && _controls && _chromeFocus.hasFocus) {
+          _toggleControls();
+          return KeyEventResult.handled;
+        }
         if (_fullscreen) {
           _toggleFullscreen();
         } else {
@@ -6000,6 +6047,9 @@ class _PlayerPageState extends State<PlayerPage>
       return KeyEventResult.ignored;
     }
     switch (tvIntentOf(event.logicalKey, tvSemantics: true)) {
+      case TvIntent.ok when kMisaTv:
+        if (event is KeyDownEvent) _togglePlay();
+        return KeyEventResult.handled;
       case TvIntent.left:
         _seekBy(const Duration(seconds: -10));
         return KeyEventResult.handled;
@@ -7024,6 +7074,7 @@ class _PlayerPageState extends State<PlayerPage>
                       child: Focus(
                         focusNode: _chromeFocus,
                         canRequestFocus: false,
+                        descendantsAreFocusable: !kMisaTv || _controls,
                         skipTraversal: true,
                         child: Stack(
                           children: [
@@ -7150,17 +7201,30 @@ class _PlayerPageState extends State<PlayerPage>
       ),
     );
     if (!_isAndroid) return page;
-    return PopScope<Object?>(
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) return;
-        // 包括系统手势返回。趁 Surface 还在，停止送帧，并作废正在初始化的旧请求。
-        _exiting = true;
-        _openSeq++;
-        final controller = _controller;
-        if (controller != null && controller.value.isInitialized) {
-          unawaited(controller.pause().catchError((_) {}));
-        }
-      },
+    Widget androidBack(BuildContext context, Widget? child) =>
+        PopScope<Object?>(
+          canPop: !kMisaTv || !_chromeFocus.hasFocus,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) {
+              if (kMisaTv && _controls && _chromeFocus.hasFocus) {
+                _toggleControls();
+              }
+              return;
+            }
+            // 包括系统手势返回。趁 Surface 还在，停止送帧，并作废正在初始化的旧请求。
+            _exiting = true;
+            _openSeq++;
+            final controller = _controller;
+            if (controller != null && controller.value.isInitialized) {
+              unawaited(controller.pause().catchError((_) {}));
+            }
+          },
+          child: child!,
+        );
+    if (!kMisaTv) return androidBack(context, page);
+    return ListenableBuilder(
+      listenable: _chromeFocus,
+      builder: androidBack,
       child: page,
     );
   }
@@ -7891,7 +7955,7 @@ class _PlayerPageState extends State<PlayerPage>
               ),
       ),
       IconButton(
-        tooltip: '音量 ${(_volume * 100).round()}%（↑/↓ 调节）',
+        tooltip: '音量 ${(_volume * 100).round()}%${kMisaTv ? '' : '（↑/↓ 调节）'}',
         onPressed: _showVolume,
         icon: Icon(_volumeIcon, color: Colors.white),
       ),
@@ -8071,7 +8135,8 @@ class _PlayerPageState extends State<PlayerPage>
     if (width >= 760) add(ChromeActionId.lines);
     add(ChromeActionId.quality);
     add(ChromeActionId.speed);
-    if (width >= 760) add(ChromeActionId.danmaku);
+    if (kMisaTv || width >= 760) add(ChromeActionId.danmaku);
+    if (kMisaTv) add(ChromeActionId.subtitles);
     if (width >= 1120) {
       for (final id in _chromePrefs.visibleOrder) {
         // 刷新和音量在左侧，诊断和播放设置只在「更多」中显示。

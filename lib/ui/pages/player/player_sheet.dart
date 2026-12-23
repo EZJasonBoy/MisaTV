@@ -8,6 +8,7 @@ import '../../../app.dart';
 import '../../../core/app_variant.dart';
 import '../../immersive/immersive_tokens.dart';
 import '../../immersive/tv_keys.dart';
+import '../../immersive/tv_vertical_focus.dart';
 
 /// 面板是否按遥控器语义运行（TV 版或沉浸模式）。
 ///
@@ -441,6 +442,16 @@ class _PlayerSheetFrameState extends State<_PlayerSheetFrame> {
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (kMisaTv &&
+        event is! KeyUpEvent &&
+        (event.logicalKey == LogicalKeyboardKey.arrowUp ||
+            event.logicalKey == LogicalKeyboardKey.arrowDown) &&
+        moveTvRow(
+          node,
+          down: event.logicalKey == LogicalKeyboardKey.arrowDown,
+        )) {
+      return KeyEventResult.handled;
+    }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     // 返回键逐层关闭：面板自己吃掉，不让它冒泡到播放器的退出逻辑。
     if (tvIntentOf(event.logicalKey, tvSemantics: true) == TvIntent.back) {

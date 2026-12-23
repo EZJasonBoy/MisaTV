@@ -203,7 +203,7 @@ class MainActivity : FlutterActivity() {
         return dst.absolutePath
     }
 
-    private fun installApk(path: String): String {
+    private fun installApk(path: String, afterPermission: Boolean): String {
         val source = File(path)
         if (!source.exists() || !source.isFile) {
             throw IllegalArgumentException("更新包不存在：$path")
@@ -215,6 +215,7 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !packageManager.canRequestPackageInstalls()
         ) {
+            if (afterPermission) return "permission_required"
             val settings = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:$packageName"),
@@ -222,7 +223,11 @@ class MainActivity : FlutterActivity() {
             try {
                 startActivity(settings)
             } catch (_: Throwable) {
-                startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                try {
+                    startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                } catch (_: Exception) {
+                    throw IllegalStateException("请在电视系统设置中允许 MisaTV 安装未知应用，再返回重试")
+                }
             }
             return "permission_required"
         }
@@ -234,6 +239,27 @@ class MainActivity : FlutterActivity() {
             source,
         )
 
+        if (packageName.endsWith(".tv")) {
+            // 部分电视只响应专用安装 Intent，另一些只接受带 APK 类型的 VIEW。
+            @Suppress("DEPRECATION")
+            val install = Intent(Intent.ACTION_INSTALL_PACKAGE, uri)
+            val view = Intent(Intent.ACTION_VIEW).setDataAndType(
+                uri, "application/vnd.android.package-archive"
+            )
+            for (candidate in listOf(install, view)) {
+                candidate.clipData = ClipData.newRawUri("MisaTV", uri)
+                candidate.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                try {
+                    startActivity(candidate)
+                    return "opened"
+                } catch (_: android.content.ActivityNotFoundException) {
+                    continue
+                } catch (_: SecurityException) {
+                    continue
+                }
+            }
+            throw IllegalStateException("电视未提供可用的安装器或禁止应用安装，请检查系统设置或使用 U 盘更新")
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -643,7 +669,7 @@ class MainActivity : FlutterActivity() {
                 }
                 val path = call.argument<String>("path") ?: ""
                 try {
-                    result.success(installApk(path))
+                    result.success(installApk(path, call.argument<Boolean>("afterPermission") == true))
                 } catch (t: Throwable) {
                     result.error("INSTALL_FAILED", t.message ?: t.toString(), null)
                 }

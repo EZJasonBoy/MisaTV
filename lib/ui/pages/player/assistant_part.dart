@@ -934,6 +934,7 @@ extension _AssistantPart on _PlayerPageState {
     }
     // TV / 沉浸语义下选集与线路由遥控器菜单面板承载（避免与菜单重复入口）。
     if (_tvSemantics &&
+        !kMisaTv &&
         (id == ChromeActionId.episodes || id == ChromeActionId.lines)) {
       return const SizedBox.shrink();
     }

@@ -80,6 +80,7 @@ class LivePlayerPage extends StatefulWidget {
 class _LivePlayerPageState extends State<LivePlayerPage>
     with SingleTickerProviderStateMixin {
   VideoPlayerController? _controller;
+  Size? _lastVideoSize;
   late final AnimationController _fsAnim;
   late LiveLine _line = widget.initialLine;
   late LiveChannel _channel = widget.channel;
@@ -373,16 +374,23 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         AppScope.of(context).store.rememberLine(widget.bean, _channel, _line),
       );
     }
-    setState(() {
-      _playing = value.isPlaying;
-      _buffering = value.isBuffering;
-      if (value.hasError) {
-        _error = value.errorDescription ?? '直播播放失败';
-        _buffering = false;
-        // 失败时把控制栏显示出来，否则用户找不到返回按钮。
-        _controls = true;
-      }
-    });
+    // TV 直播不显示逐帧进度，避免每次回调都重建 SurfaceView 外层布局。
+    if (!kMisaTv ||
+        value.hasError ||
+        _playing != value.isPlaying ||
+        _buffering != value.isBuffering ||
+        _lastVideoSize != value.size) {
+      setState(() {
+        _lastVideoSize = value.size;
+        _playing = value.isPlaying;
+        _buffering = value.isBuffering;
+        if (value.hasError) {
+          _error = value.errorDescription ?? '直播播放失败';
+          _buffering = false;
+          _controls = true;
+        }
+      });
+    }
     _syncSleepInhibitor();
     if (value.hasError) {
       final diag = _liveDiag;

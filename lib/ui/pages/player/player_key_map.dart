@@ -7,13 +7,15 @@ import '../../immersive/tv_keys.dart';
 /// 遥控器进播放器后可能停在三种位置，语义完全不同：
 ///   · [panel]：有面板打开 —— 只认返回键（关掉最上层面板），其余交给面板；
 ///   · [chrome]：焦点在控制栏里 —— 方向键交回焦点遍历，菜单键开聚合面板；
-///   · [root]：焦点在画面上 —— 完整快捷键（左右 seek、上下音量、OK 播放/暂停）。
+///   · [root]：焦点在画面上 —— 左右快进快退，TV 上下进入进度条。
 enum PlayerKeyLayer { panel, chrome, root }
 
 /// 播放器按键最终落到哪个动作上。
 enum PlayerKeyAction {
   /// 不归播放器管：交回框架默认处理（焦点遍历 / 面板内的控件）。
   none,
+
+  focusTimeline,
 
   /// 关闭最上层面板。
   closePanel,
@@ -51,6 +53,7 @@ PlayerKeyAction playerKeyActionOf(
   LogicalKeyboardKey key, {
   required bool tvSemantics,
   required PlayerKeyLayer layer,
+  bool tvRemote = false,
 }) {
   final intent = tvIntentOf(key, tvSemantics: tvSemantics);
 
@@ -64,6 +67,7 @@ PlayerKeyAction playerKeyActionOf(
   // 控制栏层：方向键必须交回焦点遍历 —— 旧实现无条件吞掉方向键，
   // 遥控器永远只能在画面上 seek / 调音量，进不了控制栏。
   if (layer == PlayerKeyLayer.chrome) {
+    if (tvRemote && intent == TvIntent.ok) return PlayerKeyAction.none;
     switch (intent) {
       case TvIntent.up:
       case TvIntent.down:
@@ -108,9 +112,13 @@ PlayerKeyAction playerKeyActionOf(
 
   switch (intent) {
     case TvIntent.up:
-      return PlayerKeyAction.volumeUp;
+      return tvRemote
+          ? PlayerKeyAction.focusTimeline
+          : PlayerKeyAction.volumeUp;
     case TvIntent.down:
-      return PlayerKeyAction.volumeDown;
+      return tvRemote
+          ? PlayerKeyAction.focusTimeline
+          : PlayerKeyAction.volumeDown;
     case TvIntent.left:
       return PlayerKeyAction.seekBackward;
     case TvIntent.right:

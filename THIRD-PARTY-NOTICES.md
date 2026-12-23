@@ -7,6 +7,7 @@ MisaTV 本体代码以 GPL-3.0 发布（见 [LICENSE](LICENSE)）。仓库里还
 
 | 内容 | 位置 | 来源与许可 |
 | --- | --- | --- |
+| TV 拼音字表 | `lib/ui/immersive/tv_pinyin_data.dart` | [pinyin-data 0.16.2](https://github.com/mozillazg/pinyin-data)，MIT，版权与许可全文保留在字表文件中 |
 | MiSans 字体（随包 3 个字重；仓库保留 5 个） | `assets/fonts/` | 小米 MiSans，遵循 MiSans 字体许可协议（免费商用，见 <https://hyperos.mi.com/font/>） |
 | cheerio（浏览器构建） | `assets/js_lib/cheerio.min.js` | cheerio，MIT，<https://github.com/cheeriojs/cheerio> |
 | crypto-js | `assets/js_lib/crypto-js.js` | crypto-js，MIT，<https://github.com/brix/crypto-js> |

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_version.dart';
+import '../../core/app_variant.dart';
 import '../../core/errors/app_error.dart';
 import '../../core/logging/app_log.dart';
 import '../../services/update/update_download.dart';
@@ -25,7 +26,45 @@ class UpdateDialog extends StatefulWidget {
   State<UpdateDialog> createState() => _UpdateDialogState();
 }
 
-class _UpdateDialogState extends State<UpdateDialog> {
+class _UpdateDialogState extends State<UpdateDialog>
+    with WidgetsBindingObserver {
+  final _installFocus = FocusNode(debugLabel: 'tv-install-update');
+  bool _waitingForPermission = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (kMisaTv) WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    if (kMisaTv) WidgetsBinding.instance.removeObserver(this);
+    _installFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _waitingForPermission &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      _waitingForPermission = false;
+      _openDownloaded(afterPermission: true);
+    }
+  }
+
+  void _focusInstall() {
+    if (!kMisaTv) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          ModalRoute.of(context)?.isCurrent == true &&
+          _savedPath != null) {
+        _installFocus.requestFocus();
+      }
+    });
+  }
+
   bool _downloading = false;
   bool _opening = false;
   bool _cancelRequested = false;
@@ -83,6 +122,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
         _downloading = false;
         _savedPath = path;
       });
+      _focusInstall();
     } on UpdateDownloadCancelled {
       if (!mounted) return;
       setState(() {
@@ -99,7 +139,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
     }
   }
 
-  Future<void> _openDownloaded() async {
+  Future<void> _openDownloaded({bool afterPermission = false}) async {
     final path = _savedPath;
     if (path == null || _opening) return;
     setState(() {
@@ -107,12 +147,20 @@ class _UpdateDialogState extends State<UpdateDialog> {
       _error = null;
     });
     try {
-      await UpdateDownloader.openDownloaded(path);
+      await UpdateDownloader.openDownloaded(
+        path,
+        afterPermission: afterPermission,
+      );
     } catch (e) {
+      _waitingForPermission =
+          kMisaTv && !afterPermission && e is UpdateInstallPermissionRequired;
       AppLog.w('update', '打开更新包失败：$e');
       if (mounted) setState(() => _error = '$e');
     } finally {
-      if (mounted) setState(() => _opening = false);
+      if (mounted) {
+        setState(() => _opening = false);
+        _focusInstall();
+      }
     }
   }
 
@@ -163,6 +211,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
     final notes = _release.notes.isEmpty ? '本次发布没有填写更新说明。' : _release.notes;
     final savedPath = _savedPath;
     return AlertDialog(
+      scrollable: kMisaTv,
       title: Row(
         children: [
           Icon(
@@ -203,8 +252,10 @@ class _UpdateDialogState extends State<UpdateDialog> {
               Padding(
                 padding: const EdgeInsets.only(top: 12),
                 child: Text(
-                  '${savedPath == null ? '下载失败' : '打开更新包失败'}：${describeAppError(_error).message}\n'
-                  '可重试，或用「网盘下载」手动获取。',
+                  kMisaTv && savedPath != null
+                      ? _error!
+                      : '${savedPath == null ? '下载失败' : '打开更新包失败'}：${describeAppError(_error).message}\n'
+                            '可重试，或用「网盘下载」手动获取。',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.error,
                     height: 1.5,
@@ -224,7 +275,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: SelectableText(
-                        '已下载到 $savedPath',
+                        kMisaTv
+                            ? '下载完成，请选择「安装更新」，并在系统安装器中确认。'
+                            : '已下载到 $savedPath',
                         style: theme.textTheme.bodySmall?.copyWith(height: 1.5),
                       ),
                     ),
@@ -254,6 +307,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
           ),
         if (savedPath != null)
           FilledButton.icon(
+            focusNode: kMisaTv ? _installFocus : null,
             onPressed: _opening ? null : _openDownloaded,
             icon: Icon(
               isAndroid
@@ -269,6 +323,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
           const FilledButton(onPressed: null, child: Text('下载中…'))
         else
           FilledButton.icon(
+            autofocus: kMisaTv,
             onPressed: _startDownload,
             icon: const Icon(Icons.download_rounded, size: 18),
             label: Text(

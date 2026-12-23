@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../core/platform/window_service.dart';
+import '../../models/vod.dart';
 import 'immersive_features_page.dart';
 import 'immersive_home_page.dart';
 import 'immersive_library_page.dart';
@@ -18,6 +19,7 @@ import 'immersive_search_page.dart';
 import 'immersive_settings_page.dart';
 import 'immersive_widgets.dart';
 import 'immersive_tokens.dart';
+import 'tv_vertical_focus.dart';
 
 /// 沉浸观影模式的外壳：顶部细导航 + 全屏页面。
 class ImmersiveShell extends StatefulWidget {
@@ -59,6 +61,7 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
   /// 已经访问过的 Tab：没打开过的页面不构建，
   /// 避免启动时同时拉首页、直播频道 + EPG、设置页整棵树。
   final Set<int> _builtTabs = {0};
+  List<VodItem> _recommendations = const [];
   late final List<FocusNode> _tabNodes = List<FocusNode>.generate(
     _items.length,
     (i) => FocusNode(debugLabel: 'immersive-tab-$i'),
@@ -311,6 +314,13 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
 
   // 先在内容区向左移动。只有到达左边界才回到当前栏目。
   KeyEventResult _contentKey(FocusNode node, KeyEvent event) {
+    if (kMisaTv &&
+        event is! KeyUpEvent &&
+        (event.logicalKey == LogicalKeyboardKey.arrowUp ||
+            event.logicalKey == LogicalKeyboardKey.arrowDown)) {
+      moveTvRow(node, down: event.logicalKey == LogicalKeyboardKey.arrowDown);
+      return KeyEventResult.handled;
+    }
     if (event is KeyUpEvent ||
         event.logicalKey != LogicalKeyboardKey.arrowLeft) {
       return KeyEventResult.ignored;
@@ -342,13 +352,20 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
     if (!_builtTabs.contains(index)) return const SizedBox.shrink();
     return switch (index) {
       0 => ImmersiveHomePage(
+        onRecommendations: kMisaTv ? (items) => _recommendations = items : null,
         railExpanded: _directionalRail && _chromeVisible,
         playFocus: _homeEntry,
         railFocus: _directionalRail && ImmersiveMetrics.of(context).useRail
             ? _tabNodes.first
             : null,
       ),
-      1 => const ImmersiveSearchPage(),
+      1 =>
+        kMisaTv
+            ? ImmersiveSearchPage(
+                key: ValueKey(AppScope.of(context).activeMemberKey),
+                recommendations: () => _recommendations,
+              )
+            : const ImmersiveSearchPage(),
       2 => const ImmersiveLivePage(),
       3 => const ImmersiveLibraryPage(),
       4 => const ImmersiveFeaturesPage(),

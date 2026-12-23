@@ -1,6 +1,9 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../core/app_variant.dart';
 import '../../services/tv_assist_host/tv_assist_navigation_intent.dart';
+import 'tv_vertical_focus.dart';
 
 /// 根 Navigator 新开的详情页、弹窗不在首页的 Actions 树中。
 /// 手机按键仅沿当前页面的焦点链传递，复用实体遥控器的处理逻辑。
@@ -20,7 +23,20 @@ class ImmersiveRemoteScope extends StatelessWidget {
   Widget build(BuildContext context) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
-    onKeyEvent: onKeyEvent,
+    onKeyEvent: (root, event) {
+      final result = onKeyEvent?.call(root, event) ?? KeyEventResult.ignored;
+      if (!kMisaTv || result != KeyEventResult.ignored || event is KeyUpEvent) {
+        return result;
+      }
+      final key = event.logicalKey;
+      if (key != LogicalKeyboardKey.arrowDown &&
+          key != LogicalKeyboardKey.arrowUp) {
+        return result;
+      }
+      return moveTvRow(root, down: key == LogicalKeyboardKey.arrowDown)
+          ? KeyEventResult.handled
+          : result;
+    },
     child: Builder(
       builder: (context) {
         final root = Focus.of(context, createDependency: false);

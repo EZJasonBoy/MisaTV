@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../app.dart';
+import '../../core/app_variant.dart';
 import '../../models/vod.dart';
 import '../../services/jar_spider/spider_failure.dart';
 import '../../state/app_state.dart';
@@ -13,10 +14,12 @@ import 'immersive_metrics.dart';
 import 'immersive_tokens.dart';
 import 'immersive_widgets.dart';
 import 'tv_keys.dart';
+import 'tv_pinyin_keyboard.dart';
 
 /// 沉浸观影搜索页：大搜索框 + 横图结果墙。
 class ImmersiveSearchPage extends StatefulWidget {
-  const ImmersiveSearchPage({super.key});
+  const ImmersiveSearchPage({super.key, this.recommendations});
+  final List<VodItem> Function()? recommendations;
 
   @override
   State<ImmersiveSearchPage> createState() => _ImmersiveSearchPageState();
@@ -43,6 +46,31 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
 
   /// [_submit] 回填输入框时抑制监听，防止自己触发一次多余搜索。
   bool _syncingText = false;
+  Future<void> _openKeyboard() async {
+    _debounce?.cancel();
+    final app = AppScope.of(context);
+    final member = app.activeMemberKey;
+    final titles = <String>{
+      ...app.searchHistory,
+      for (final item in app.history.where(app.familyAllowsHistory)) item.name,
+      for (final item in app.favorites.where(app.familyAllowsFavorite))
+        item.name,
+      for (final item in [...?widget.recommendations?.call(), ..._items])
+        if (!item.isFolder && app.familyAllowsVod(item, surface: 'search'))
+          item.name,
+    };
+    final value = await showDialog<String>(
+      context: context,
+      builder: (context) => TvPinyinKeyboard(
+        titles: titles,
+        initial: _controller.text == _keyword ? '' : _controller.text,
+      ),
+    );
+    if (mounted && value != null && member == app.activeMemberKey) {
+      await _submit(value);
+    }
+  }
+
   List<VodItem> _items = const [];
   SearchProgress? _progress;
   int _handledSeq = 0;
@@ -237,6 +265,14 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
             ],
             Row(
               children: [
+                if (kMisaTv) ...[
+                  FilledButton.tonalIcon(
+                    onPressed: _openKeyboard,
+                    icon: const Icon(Icons.keyboard_rounded),
+                    label: const Text('拼音 / 首字母'),
+                  ),
+                  const SizedBox(width: 12),
+                ],
                 Expanded(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 820),
@@ -433,7 +469,7 @@ class _ImmersiveSearchPageState extends State<ImmersiveSearchPage> {
           icon: Icons.search_rounded,
           title: '输入片名，搜索所有可用源',
           action: FilledButton.tonalIcon(
-            onPressed: () => _focus.requestFocus(),
+            onPressed: kMisaTv ? _openKeyboard : () => _focus.requestFocus(),
             icon: const Icon(Icons.keyboard_rounded),
             label: const Text('开始输入'),
           ),

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../core/app_variant.dart';
 import '../../core/logging/app_log.dart';
 import '../../core/net/github_proxy.dart';
 import 'update_service.dart';
@@ -108,7 +109,10 @@ class UpdateDownloader {
   static String get openDownloadedLabel =>
       defaultTargetPlatform == TargetPlatform.android ? '安装更新' : '打开文件夹';
 
-  static Future<void> openDownloaded(String path) async {
+  static Future<void> openDownloaded(
+    String path, {
+    bool afterPermission = false,
+  }) async {
     if (defaultTargetPlatform != TargetPlatform.android) {
       await revealDownload(path);
       return;
@@ -119,9 +123,13 @@ class UpdateDownloader {
     try {
       final status = await _installChannel.invokeMethod<String>('installApk', {
         'path': path,
+        if (afterPermission) 'afterPermission': true,
       });
       if (status == 'permission_required') {
         throw const UpdateInstallPermissionRequired();
+      }
+      if (kMisaTv && status != 'opened') {
+        throw StateError('电视没有启动安装器，请检查安装权限后重试');
       }
     } on PlatformException catch (e) {
       throw StateError(e.message ?? '无法打开安卓安装器');
@@ -143,6 +151,13 @@ class UpdateDownloader {
   }
 
   static Future<Directory> _downloadDir() async {
+    if (kMisaTv && defaultTargetPlatform == TargetPlatform.android) {
+      // 有些电视的下载目录只读，或位于 FileProvider 无法共享的外接盘。
+      final dir = Directory(
+        p.join((await getTemporaryDirectory()).path, 'updates'),
+      );
+      return dir.create(recursive: true);
+    }
     try {
       final dir = await getDownloadsDirectory();
       if (dir != null) return dir;

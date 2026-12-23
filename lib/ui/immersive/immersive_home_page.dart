@@ -31,10 +31,12 @@ class ImmersiveHomePage extends StatefulWidget {
     this.railExpanded = false,
     this.playFocus,
     this.railFocus,
+    this.onRecommendations,
   });
 
   final FocusNode? playFocus;
   final FocusNode? railFocus;
+  final ValueChanged<List<VodItem>>? onRecommendations;
 
   final bool railExpanded;
 
@@ -115,6 +117,11 @@ class _ImmersiveHomePageState extends State<ImmersiveHomePage> {
 
   /// 货架内容变化后：同步有效 key，释放已消失卡片的节点。
   void _syncFocusKeys() {
+    widget.onRecommendations?.call([
+      for (final shelf in _shelves)
+        for (final entry in shelf.items)
+          if (!entry.resume && entry.item != null) entry.item!,
+    ]);
     final keys = <String>[
       for (var s = 0; s < _shelves.length; s++)
         for (var i = 0; i < _shelves[s].items.length; i++) _shelfKey(s, i),

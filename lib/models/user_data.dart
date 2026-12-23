@@ -448,6 +448,7 @@ class PlayerSettings {
     this.bossKey = kUnsetBossKey,
     this.autoLandscape = true,
     this.useFfmpeg = true,
+    this.tvRenderHeight = 0,
     this.windowsRender = const WindowsRender(),
     this.miniWindowDragAnywhere = false,
     this.checkUpdatesOnStartup = true,
@@ -462,6 +463,9 @@ class PlayerSettings {
   /// 封装与编码（与 FongMi/TV 同款解码能力），关掉则回落到系统 ExoPlayer。
   /// 桌面端始终使用 fvp，该开关仅影响安卓。
   final bool useFfmpeg;
+
+  /// TV 版 SurfaceView 的渲染上限，0 保留视频原始尺寸。
+  final int tvRenderHeight;
   final WindowsRender windowsRender;
 
   /// 播放失败时自动换线路；当前源线路耗尽后搜索其他源的相同片名。
@@ -589,6 +593,7 @@ class PlayerSettings {
     String? bossKey,
     bool? autoLandscape,
     bool? useFfmpeg,
+    int? tvRenderHeight,
     WindowsRender? windowsRender,
     bool? driveGuestLinks,
     bool? audioNormalize,
@@ -596,6 +601,7 @@ class PlayerSettings {
     speed: speed ?? this.speed,
     autoLandscape: autoLandscape ?? this.autoLandscape,
     useFfmpeg: useFfmpeg ?? this.useFfmpeg,
+    tvRenderHeight: tvRenderHeight ?? this.tvRenderHeight,
     windowsRender: windowsRender ?? this.windowsRender,
     autoPlayNext: autoPlayNext ?? this.autoPlayNext,
     autoSwitchLine: autoSwitchLine ?? this.autoSwitchLine,
@@ -695,6 +701,7 @@ class PlayerSettings {
     'speed': speed,
     'autoLandscape': autoLandscape,
     'useFfmpeg': useFfmpeg,
+    if (tvRenderHeight != 0) 'tvRenderHeight': tvRenderHeight,
     'windowsRender': windowsRender.toJson(),
     'autoPlayNext': autoPlayNext,
     'autoSwitchLine': autoSwitchLine,
@@ -745,6 +752,11 @@ class PlayerSettings {
       speed: (j['speed'] as num?)?.toDouble() ?? 1.0,
       autoLandscape: (j['autoLandscape'] as bool?) ?? true,
       useFfmpeg: (j['useFfmpeg'] as bool?) ?? true,
+      tvRenderHeight: switch (j['tvRenderHeight']) {
+        720 => 720,
+        1080 => 1080,
+        _ => 0,
+      },
       windowsRender: WindowsRender.fromJson(j['windowsRender']),
       autoPlayNext: (j['autoPlayNext'] as bool?) ?? true,
       autoSwitchLine: (j['autoSwitchLine'] as bool?) ?? false,

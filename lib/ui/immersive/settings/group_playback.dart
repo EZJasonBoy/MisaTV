@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/platform/window_service.dart';
+import '../../../core/app_variant.dart';
 import '../../../models/user_data.dart';
 import '../../../services/player/audio_loudness_processor.dart';
 import '../../../services/relay/local_relay.dart';
@@ -191,10 +192,27 @@ TvGroup playbackGroup(AppState app) => TvGroup(
       TvSwitchItem(
         icon: Icons.memory_rounded,
         title: 'FFmpeg 解码内核',
-        hint: '安卓端用 FFmpeg/libmdk 解码，兼容更多编码与封装；关闭回落系统 ExoPlayer',
+        hint: kMisaTv
+            ? '兼容更多格式。播放卡顿时可关闭并重启应用，改用系统 ExoPlayer'
+            : '安卓端用 FFmpeg/libmdk 解码，兼容更多编码与封装；关闭回落系统 ExoPlayer',
         read: () => app.playerSettings.useFfmpeg,
         write: (v) =>
             app.setPlayerSettings(app.playerSettings.copyWith(useFfmpeg: v)),
+      ),
+    if (kMisaTv && app.playerSettings.useFfmpeg)
+      TvChoiceItem<int>(
+        icon: Icons.tv_rounded,
+        title: '点播渲染分辨率上限',
+        hint: '重启应用后生效。老电视卡顿可试 720p，降低画面合成负担，片源和解码分辨率不变',
+        read: () => app.playerSettings.tvRenderHeight,
+        write: (v) => app.setPlayerSettings(
+          app.playerSettings.copyWith(tvRenderHeight: v),
+        ),
+        options: const [
+          (label: '原始尺寸', value: 0),
+          (label: '1080p', value: 1080),
+          (label: '720p', value: 720),
+        ],
       ),
   ],
 );
