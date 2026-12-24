@@ -428,7 +428,7 @@ class PlayerSettings {
     this.bufferMinSec = 1.0,
     this.bufferMaxSec = 15.0,
     this.bufferTuned = false,
-    this.streamCache = false,
+    this.streamCache = true,
     this.streamCacheMb = 1024,
     this.fit = 'contain',
     this.jsWorkerPool = false,
@@ -669,6 +669,24 @@ class PlayerSettings {
   /// 边播边缓存容量上限（MB），超出按最久未用淘汰。
   final int streamCacheMb;
 
+  /// 下载管理页允许细调容量，两个播放设置入口也要显示当前的自定义值。
+  List<({String label, int value})> get streamCacheOptions {
+    final sizes = {
+      128,
+      256,
+      512,
+      1024,
+      2048,
+      4096,
+      8192,
+      streamCacheMb,
+    }.toList()..sort();
+    return [
+      for (final mb in sizes)
+        (label: mb % 1024 == 0 ? '${mb ~/ 1024} GB' : '$mb MB', value: mb),
+    ];
+  }
+
   /// JS 蜘蛛并行（实验，默认关）：开启后最多 3 只 QuickJS 执行器，
   /// 多 JS 源搜索/浏览不用再排同一个 isolate 的队。
   final bool jsWorkerPool;
@@ -791,7 +809,7 @@ class PlayerSettings {
           .clamp(1.0, 120.0)
           .toDouble(),
       bufferTuned: tuned,
-      streamCache: (j['streamCache'] as bool?) ?? false,
+      streamCache: (j['streamCache'] as bool?) ?? true,
       streamCacheMb: ((j['streamCacheMb'] as num?)?.toInt() ?? 1024)
           .clamp(128, 16384)
           .toInt(),

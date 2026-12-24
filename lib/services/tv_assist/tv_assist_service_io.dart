@@ -1498,6 +1498,18 @@ class TvAssistService {
       });
       return _withDuplicate(original);
     }
+    final danmaku = request.action == TvAssistAction.danmaku;
+    if (danmaku && session.danmakuBusy) {
+      metrics.actionsBusy++;
+      metrics.actionsRejected++;
+      return TvAssistResponse.rejected(
+        requestId: request.requestId,
+        reason: TvAssistRejectReason.busy,
+        retryable: true,
+        message: '正在获取弹幕，请稍后重试',
+        state: _phoneStateForSession(session),
+      );
+    }
     if (_queued >= limits.maxQueueDepth) {
       metrics.actionsBusy++;
       metrics.actionsRejected++;
@@ -1525,10 +1537,15 @@ class TvAssistService {
       generation: generation,
     );
     _trimDedupe();
-    _queued++;
     final previous = _queueTail;
     final gate = Completer<void>();
-    _queueTail = gate.future;
+    // 弹幕源可能响应很慢。每个连接只允许一个在途请求，不阻塞后续遥控按键。
+    if (danmaku) {
+      session.danmakuBusy = true;
+    } else {
+      _queued++;
+      _queueTail = gate.future;
+    }
     unawaited(
       previous.then((_) async {
         try {
@@ -1551,7 +1568,11 @@ class TvAssistService {
             );
           }
         } finally {
-          _queued--;
+          if (danmaku) {
+            session.danmakuBusy = false;
+          } else {
+            _queued--;
+          }
           if (!gate.isCompleted) gate.complete();
         }
       }),
@@ -1747,14 +1768,28 @@ class TvAssistService {
     session.lastActivityAt = now;
     _sessionActionTimes.add(now);
     TvAssistActionOutcome outcome;
+    final danmaku = request.action == TvAssistAction.danmaku;
+    var active = true;
+    bool valid() {
+      if (!active) return false;
+      _tick();
+      return identical(_session, session) &&
+          generation == _generation &&
+          _sessionContextValid(session) &&
+          (allows?.call(request.action) ?? true);
+    }
+
     try {
       outcome = await handler(
         TvAssistActionCommand(
           requestId: request.requestId,
           action: request.action,
           params: Map<String, dynamic>.unmodifiable(request.params),
+          danmakuSession: danmaku
+              ? (scope: (session.scope, generation), valid: valid)
+              : null,
         ),
-      ).timeout(limits.maxActionTimeout);
+      ).timeout(danmaku ? limits.maxDanmakuTimeout : limits.maxActionTimeout);
     } on TimeoutException {
       metrics.actionsRejected++;
       _event({
@@ -1790,6 +1825,8 @@ class TvAssistService {
         message: '电视处理失败',
         state: _phoneStateForSession(session),
       );
+    } finally {
+      active = false;
     }
     // 异步结果返回前复核：会话/成员/权限/上下文在等待期间变化时不得按成功返回。
     final contextChanged = generation != _generation;
@@ -1867,6 +1904,12 @@ class TvAssistService {
         requestId: request.requestId,
         result: 'executed',
         message: outcome.message,
+        payload: {
+          if (danmaku && outcome.danmakuChoices != null) ...{
+            'batch': outcome.danmakuChoices!.batch,
+            'labels': outcome.danmakuChoices!.labels,
+          },
+        },
         state: _phoneStateForSession(session),
       );
     }
@@ -2281,6 +2324,10 @@ class TvAssistService {
     bool onlyKeys(Set<String> allowed) =>
         params.keys.every((k) => allowed.contains(k));
     switch (request.action) {
+      case TvAssistAction.danmaku:
+        return request.validateParams() == TvAssistRejectReason.none
+            ? null
+            : invalid('弹幕搜索或选择参数无效');
       case TvAssistAction.search:
         if (!onlyKeys(const {'query'})) return invalid('搜索动作包含未约定的参数');
         final raw = params['query'];
@@ -3659,6 +3706,8 @@ class _Session {
   });
 
   final String sessionId;
+  final Object scope = Object();
+  bool danmakuBusy = false;
   final String memberId;
   final String phoneLabel;
 

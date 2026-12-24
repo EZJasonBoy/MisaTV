@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_localizations/flutter_localizations.dart'
     show GlobalWidgetsLocalizations;
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -131,6 +132,9 @@ Future<void> runStandalonePlayerWindow(String payloadPath) async {
   state.externalPlaylist = externalPlaylist;
   await LocalRelay.instance.start(
     fileRoot: support,
+    cacheDir: () => p.join(support, 'cache', 'stream'),
+    cacheEnabled: () => state.playerSettings.streamCache,
+    cacheLimitMb: () => state.playerSettings.streamCacheMb,
     driveTokens: () => state.driveTokens,
     rules: () => state.config?.rules ?? const [],
     purifyEnabled: () => state.playerSettings.m3u8Purify,
@@ -140,6 +144,8 @@ Future<void> runStandalonePlayerWindow(String payloadPath) async {
     guestDriveEnabled: () => state.playerSettings.driveGuestLinks,
     externalEpisodeResolver: externalPlaylist.resolveEpisode,
   );
+  LocalRelay.instance.cacheOwnerProvider = () =>
+      payload.vod?.viewerId ?? state.activeViewerId.value;
   ProxyRules.relayBase = () => LocalRelay.instance.baseUrl;
   NodeCatVodService.shared.relayBaseUrl = () => LocalRelay.instance.baseUrl;
 

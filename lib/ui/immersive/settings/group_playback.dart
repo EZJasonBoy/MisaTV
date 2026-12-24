@@ -251,7 +251,7 @@ TvGroup bufferGroup(AppState app) => TvGroup(
     TvSwitchItem(
       icon: Icons.sd_storage_outlined,
       title: '边播边缓存',
-      hint: '把已下行的分片存到本地：重看、拖回看过的位置直接读盘，不再回源',
+      hint: '按播放进度分块缓存，回看时优先读盘。大视频也无需一次存下整片。',
       read: () => app.playerSettings.streamCache,
       write: (v) =>
           app.setPlayerSettings(app.playerSettings.copyWith(streamCache: v)),
@@ -259,18 +259,11 @@ TvGroup bufferGroup(AppState app) => TvGroup(
     TvChoiceItem<int>(
       icon: Icons.storage_rounded,
       title: '缓存容量上限',
-      hint: '超出后按最久未使用淘汰',
+      hint: '与下一集预加载共用，满后自动清理最久未用的缓存',
       read: () => app.playerSettings.streamCacheMb,
       write: (v) =>
           app.setPlayerSettings(app.playerSettings.copyWith(streamCacheMb: v)),
-      options: const [
-        (label: '256 MB', value: 256),
-        (label: '512 MB', value: 512),
-        (label: '1 GB', value: 1024),
-        (label: '2 GB', value: 2048),
-        (label: '4 GB', value: 4096),
-        (label: '8 GB', value: 8192),
-      ],
+      options: app.playerSettings.streamCacheOptions,
     ),
     TvActionItem(
       icon: Icons.delete_sweep_outlined,

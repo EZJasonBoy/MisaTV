@@ -2,6 +2,18 @@
 // 生成搜索候选词 / 解析「集」输入框 / 候选显示压缩。
 import '../matching/episode_normalizer.dart';
 import 'danmaku_endpoints.dart';
+import 'danmaku_models.dart';
+
+String danmakuEpisodeLabel(DanmakuCandidate candidate) {
+  final title = candidate.episodeTitle.trim();
+  final number = epNumberOf(candidate);
+  if (number == null) {
+    return title.isEmpty ? '条目 #${candidate.episodeId}' : title;
+  }
+  final label = '第$number集';
+  if (title.isEmpty || title == '$number' || title == label) return label;
+  return parseEpisodeInput(title).ep == '$number' ? title : '$label · $title';
+}
 
 final RegExp _fullWidthRe = RegExp(r'[\uFF01-\uFF5E]');
 final RegExp _nonLetterNumber = RegExp(r'[^\p{L}\p{N}]+', unicode: true);

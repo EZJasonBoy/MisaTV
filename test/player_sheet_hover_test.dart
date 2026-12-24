@@ -26,6 +26,7 @@ Widget _host({
             leading: const Icon(Icons.aspect_ratio_rounded),
             title: '画面比例',
             subtitle: '适应',
+            trailing: const Icon(Icons.chevron_right_rounded),
             enabled: firstEnabled,
             onTap: () {},
           ),
@@ -39,9 +40,9 @@ Widget _host({
             PlayerSheetSwitchTile(
               value: false,
               onChanged: onSwitch ?? (_) {},
-              secondary: const Icon(Icons.visibility_off_outlined),
-              title: const Text('无痕播放'),
-              subtitle: const Text('本次播放不写入观看历史'),
+              leading: const Icon(Icons.visibility_off_outlined),
+              title: '无痕播放',
+              subtitle: '本次播放不写入观看历史',
             ),
         ],
       ),
@@ -70,6 +71,38 @@ Future<void> _mouseTo(
 }
 
 void main() {
+  testWidgets('播放设置的普通行和开关共用四列，悬停后不偏移，键盘和点击均只切换一次', (tester) async {
+    final changes = <bool>[];
+    await tester.pumpWidget(_host(withSwitch: true, onSwitch: changes.add));
+    void checkColumns() {
+      expect(
+        tester.getCenter(find.byIcon(Icons.visibility_off_outlined)).dx,
+        tester.getCenter(find.byIcon(Icons.aspect_ratio_rounded)).dx,
+      );
+      final left = tester.getTopLeft(find.text('画面比例')).dx;
+      for (final text in ['音轨', '适应', '无痕播放', '本次播放不写入观看历史']) {
+        expect(tester.getTopLeft(find.text(text)).dx, left);
+      }
+      expect(
+        tester.getCenter(find.byType(Switch)).dx,
+        tester.getCenter(find.byIcon(Icons.chevron_right_rounded)).dx,
+      );
+      expect(
+        tester.getSize(find.byType(PlayerSheetSwitchTile)).height,
+        tester.getSize(find.byType(PlayerSheetTile).first).height,
+      );
+    }
+
+    checkColumns();
+    await _mouseIn(tester, find.text('无痕播放'));
+    checkColumns();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.tap(find.text('无痕播放'));
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(changes, [true, true, true]);
+  });
+
   testWidgets('鼠标移入条目即接管焦点', (tester) async {
     final first = FocusNode();
     final second = FocusNode();

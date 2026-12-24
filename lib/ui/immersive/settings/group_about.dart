@@ -27,7 +27,7 @@ TvGroup aboutGroup(AppState app) => TvGroup(
     TvActionItem(
       icon: Icons.article_outlined,
       title: '本版更新',
-      hint: '新版首页与详情页，手机遥控按返回可回到当前分区',
+      hint: '拼音首字母搜索、遥控器焦点改进、手机协助匹配弹幕和媒体库续播',
       run: (context) async {
         await launchUrl(Uri.parse(kVersionNotesUrl));
       },

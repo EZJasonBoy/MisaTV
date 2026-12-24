@@ -116,6 +116,7 @@ class NextEpisodePreload {
       final header = <int>[];
       final body = BytesBuilder(copy: false);
       String? range;
+      var allowDisk = true;
       var type = 'application/octet-stream';
       var expected = 0;
       await for (final block in socket) {
@@ -139,6 +140,10 @@ class NextEpisodePreload {
                 final name = line.split(':').first.toLowerCase();
                 final value = line.substring(line.indexOf(':') + 1).trim();
                 if (name == 'content-range') range = value;
+                if (name == 'cache-control' &&
+                    value.toLowerCase().contains('no-store')) {
+                  allowDisk = false;
+                }
                 if (name == 'content-type') {
                   type = value.split(';').first.trim().toLowerCase();
                   if (!type.startsWith('video/') &&
@@ -169,6 +174,7 @@ class NextEpisodePreload {
             bytes: body.takeBytes(),
             type: type,
             total: _range(range, limit)!.total,
+            allowDisk: allowDisk,
           );
         }
       }
@@ -230,6 +236,10 @@ class NextEpisodePreload {
       bytes: body.takeBytes(),
       type: type,
       total: info.total,
+      allowDisk: !res.headers[HttpHeaders.cacheControlHeader]
+          .toString()
+          .toLowerCase()
+          .contains('no-store'),
     );
   }
 
@@ -790,7 +800,7 @@ class PrefetchController {
   final NextEpisodePreload _preload = NextEpisodePreload();
   final Set<String> _attemptedKeys = <String>{};
   final Set<String> _attemptedUrls = <String>{};
-  final _ready = <(String, String, String), PlaybackStart>{};
+  final _ready = <(String, String, String, String), PlaybackStart>{};
   PlaybackStart? _active;
 
   int get servedBytes => _active?.servedBytes ?? 0;
@@ -809,9 +819,14 @@ class PrefetchController {
     required String sourceUrl,
   }) {
     releaseActive();
-    final key = (workId, episodeToken, rawUrl);
-    final ready = _ready.remove(key);
     final relay = LocalRelay.instance;
+    final key = (
+      workId,
+      episodeToken,
+      rawUrl,
+      relay.cacheOwnerProvider?.call() ?? '',
+    );
+    final ready = _ready.remove(key);
     if (ready == null ||
         ready.expired ||
         !_settings.enabled ||
@@ -819,14 +834,19 @@ class PrefetchController {
       return sourceUrl;
     }
     final route = relay.playUrl(sourceUrl);
+    final cachedDirect =
+        ready.playlist == null &&
+        relay.caching &&
+        ready.url == rawUrl &&
+        sourceUrl == relay.playUrl(rawUrl);
     if (!relay.isRelayUrl(route) ||
         (ready.playlist != null
             ? ready.url != route
-            : ready.url != sourceUrl)) {
+            : ready.url != sourceUrl && !cachedDirect)) {
       return sourceUrl;
     }
     _active = ready;
-    return ready.attach(route);
+    return ready.attach(route, fallback: cachedDirect ? route : null);
   }
 
   bool _canceled = false;
@@ -996,17 +1016,29 @@ class PrefetchController {
       if (_settings.trafficLimitMb > 0)
         _settings.trafficLimitMb * 1024 * 1024 - env.trafficUsedBytes!,
     ].reduce(math.min);
+    final relay = LocalRelay.instance;
+    final owner = relay.cacheOwnerProvider?.call() ?? '';
+    final generation = _preload._generation;
     final result = await _preload.prefetch(
       target.url,
       currentChunk: target.currentChunk,
       byteLimit: limit,
     );
-    if (!_canceled && result.buffer != null) {
+    final cache = relay.streamCache;
+    final buffer = result.buffer;
+    bool stillCurrent() =>
+        !_canceled &&
+        generation == _preload._generation &&
+        owner == (relay.cacheOwnerProvider?.call() ?? '');
+    if (buffer != null && cache != null && stillCurrent()) {
+      await buffer.cachePrefix(cache, owner, key);
+    }
+    if (buffer != null && stillCurrent()) {
       _ready.removeWhere((_, value) => value.expired);
       while (_ready.length >= _settings.maxEpisodes && _ready.isNotEmpty) {
         _ready.remove(_ready.keys.first);
       }
-      _ready[(target.workId, target.episodeToken, target.url)] = result.buffer!;
+      _ready[(target.workId, target.episodeToken, target.url, owner)] = buffer;
     }
     final requests = _preload.requestCount - requestsBefore;
     final bytes = _preload.bytesFetched - bytesBefore;

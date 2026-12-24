@@ -487,6 +487,91 @@ C@http://c.test:8080/x?y=1
   });
 
   group('DanmakuService', () {
+    test('自动匹配排除已知的错季和错集，保留无编号的正片', () {
+      const wrongSeason = DanmakuCandidate(
+        episodeId: 1,
+        title: '剧名 第1季',
+        episodeNumber: '3',
+      );
+      const wrongEpisode = DanmakuCandidate(
+        episodeId: 2,
+        title: '剧名 第2季',
+        episodeTitle: '第1话',
+      );
+      const movie = DanmakuCandidate(
+        episodeId: 3,
+        title: '剧名',
+        episodeTitle: '正片',
+      );
+      const exact = DanmakuCandidate(
+        episodeId: 4,
+        title: '剧名 第2季',
+        episodeNumber: '03',
+      );
+      expect(
+        DanmakuService.autoCandidates(
+          [wrongSeason, wrongEpisode, movie, exact],
+          '剧名',
+          season: 2,
+          ep: '3',
+        ),
+        [exact, movie],
+      );
+      expect(
+        DanmakuService.autoCandidates([wrongEpisode], '剧名', ep: '3'),
+        isEmpty,
+      );
+    });
+
+    test('手动搜索只查启用源，保留同名不同版，选择后只请求指定作品和剧集', () async {
+      final calls = <Uri>[];
+      final settings = DanmakuSettings.defaults().copyWith(
+        endpoints: const [
+          DanmakuEndpoint(name: '甲', url: 'https://ok.test'),
+          DanmakuEndpoint(name: '乙', url: 'https://off.test', enabled: false),
+        ],
+      );
+      final service = DanmakuService(
+        settingsJson: () => {'danmaku': settings.toJsonString()},
+        client: MockClient((req) async {
+          calls.add(req.url);
+          final data = switch (req.url.path) {
+            '/api/v2/search/anime' => {
+              'animes': [
+                for (var i = 1; i <= 6; i++)
+                  {'animeId': i, 'bangumiId': 100 + i, 'animeTitle': '影'},
+              ],
+            },
+            '/api/v2/bangumi/106' => {
+              'bangumi': {
+                'episodes': [
+                  {'episodeId': 22, 'episodeNumber': '2'},
+                  {'episodeId': 11, 'episodeNumber': '1'},
+                ],
+              },
+            },
+            '/api/v2/comment/22' => {
+              'comments': [
+                if (calls.length > 3) {'p': '1,1,16777215', 'm': '选中的弹幕'},
+              ],
+            },
+            _ => throw StateError('请求了其他条目'),
+          };
+          return http.Response(jsonEncode(data), 200, headers: _jsonHeaders);
+        }),
+      );
+      addTearDown(service.close);
+      final titles = await service.searchTitles(' 影 ');
+      expect(titles, hasLength(6));
+      expect(calls.single.queryParameters['keyword'], '影');
+      final episodes = await service.episodesFor(titles.last);
+      expect(episodes.map((e) => e.episodeId), [11, 22]);
+      expect(await service.fetch(episodes.last), isEmpty);
+      expect((await service.fetch(episodes.last)).single.text, '选中的弹幕');
+      expect(calls.map((u) => u.host).toSet(), {'ok.test'});
+      expect(calls, hasLength(4));
+    });
+
     test('搜索：search/anime → bangumi 展开并按集号排序；失败源隔离 + 冷却', () async {
       final calls = <Uri>[];
       final client = MockClient((req) async {

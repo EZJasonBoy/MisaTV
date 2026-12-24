@@ -1609,7 +1609,7 @@ class SettingsPageState extends State<SettingsPage> {
                           ),
                           title: const Text('边播边缓存'),
                           subtitle: const Text(
-                            '把已下行的分片存到本地：重看、拖回看过的位置直接读盘，不再回源',
+                            '按播放进度分块缓存，回看时优先读盘。大视频也无需一次存下整片。',
                           ),
                           contentPadding: EdgeInsets.zero,
                         ),
@@ -1618,7 +1618,7 @@ class SettingsPageState extends State<SettingsPage> {
                           title: '缓存容量上限',
                           subtitle:
                               '${app.playerSettings.streamCacheMb} MB'
-                              '（超出后按最久未使用淘汰）',
+                              '（与下一集预加载共用，满后自动清理最久未用的缓存）',
                           onTap: () => _pickStreamCacheSize(context, app),
                         ),
                         _ActionRow(
@@ -2246,7 +2246,7 @@ class SettingsPageState extends State<SettingsPage> {
                         _ActionRow(
                           icon: Icons.article_outlined,
                           title: '本版更新',
-                          subtitle: '新版首页与详情页、清晰度切换、复制播放直链和网盘选集',
+                          subtitle: '手动搜索弹幕、媒体库续播、共享缓存上限和播放器按钮显隐',
                           onTap: () => launchUrl(Uri.parse(kVersionNotesUrl)),
                         ),
                         SwitchListTile.adaptive(
@@ -2554,7 +2554,11 @@ class _HoldRateSelector extends StatelessWidget {
     contentPadding: EdgeInsets.zero,
     leading: const Icon(Icons.fast_forward_rounded),
     title: const Text('长按快进倍率'),
-    subtitle: const Text('按住画面临时加速，松开恢复原倍速'),
+    subtitle: Text(
+      defaultTargetPlatform == TargetPlatform.windows
+          ? '鼠标左键按住点播画面临时加速，松开恢复原倍速。仅在所选倍率高于当前倍速时生效。'
+          : '按住点播画面临时加速，松开恢复原倍速。仅在所选倍率高于当前倍速时生效。',
+    ),
     trailing: DropdownButton<double>(
       value: app.playerSettings.holdToSpeedRate,
       underline: const SizedBox.shrink(),

@@ -4128,7 +4128,7 @@ class AppState extends ChangeNotifier {
   ///
   /// - 有 header（UA / Referer / Cookie）或 HLS 清单 → 经 `/play` 注入与改写；
   /// - 网盘直链即使没有 header，也经 `/play` 注入本机登录 Cookie；
-  /// - mp4 直链且无 header 时保持直连，避免多一跳；
+  /// - 普通视频直链仅在播放启用磁盘缓存或代理时走中继；
   /// - 中继未启动（Web 版）时原样返回。
   PlayResult preparePlay(PlayResult play, {bool forceRelay = false}) {
     if (!play.playable || play.externalLink.isNotEmpty) return play;
@@ -4183,8 +4183,17 @@ class AppState extends ChangeNotifier {
     final host = Uri.tryParse(url)?.host.toLowerCase();
     final localProxy =
         host == '127.0.0.1' || host == 'localhost' || host == '::1';
+    final cacheVideo =
+        playerSettings.streamCache &&
+        relay.caching &&
+        RegExp(
+          r'\.(mp4|mkv|m4v|webm|mov|avi|flv)$',
+          caseSensitive: false,
+        ).hasMatch(Uri.tryParse(url)?.path ?? '');
     final needsRelay =
-        (forceRelay && ProxyRuntime.instance.enabled && !localProxy) ||
+        (forceRelay &&
+            (ProxyRuntime.instance.enabled || cacheVideo) &&
+            !localProxy) ||
         needsRelayForPlay(play, provider, purify: playerSettings.m3u8Purify);
     if (!needsRelay) return play;
     final wrapped = relay.playUrl(
@@ -5911,6 +5920,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setPlayerSettings(PlayerSettings settings) async {
+    final shrinkCache = settings.streamCacheMb < playerSettings.streamCacheMb;
     final jsPoolChanged = settings.jsWorkerPool != playerSettings.jsWorkerPool;
     final keepHostsChanged =
         settings.keepSpiderHosts != playerSettings.keepSpiderHosts;
@@ -5918,6 +5928,9 @@ class AppState extends ChangeNotifier {
         settings.magnetDownloadDir != playerSettings.magnetDownloadDir;
     playerSettings = settings;
     await store.savePlayerSettings(settings);
+    if (shrinkCache) {
+      unawaited(LocalRelay.instance.trimStreamCache(rescan: true));
+    }
     if (jsPoolChanged) {
       sourceService.js.setWorkerCount(settings.jsWorkerPool ? 3 : 1);
     }

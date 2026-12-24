@@ -114,12 +114,12 @@ class DownloadPolicyControls extends StatelessWidget {
         ),
         _LimitRow(
           sliderKey: const ValueKey('download-cache-quota'),
-          title: '流式缓存配额',
+          title: '播放与预加载共用上限',
           valueLabel: '${settings.cacheQuotaMb} MB',
-          value: settings.cacheQuotaMb.clamp(64, 8192).toDouble(),
-          min: 64,
+          value: settings.cacheQuotaMb.clamp(128, 8192).toDouble(),
+          min: 128,
           max: 8192,
-          divisions: 127,
+          divisions: 126,
           enabled: true,
           onChanged: (value) =>
               onChanged(settings.copyWith(cacheQuotaMb: value.round())),

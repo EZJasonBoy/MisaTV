@@ -38,6 +38,8 @@ class LocalRelay {
 
   /// Web 没有磁盘缓存；宿主页面传入 null 即可。
   dynamic get streamCache => null;
+  bool get caching => false;
+  Future<void> trimStreamCache({bool rescan = false}) async {}
 
   /// 与桌面版保持同一 API；Web 不启用边播缓存。
   String Function()? cacheOwnerProvider;

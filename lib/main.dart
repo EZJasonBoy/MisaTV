@@ -370,7 +370,10 @@ Future<void> _bootstrap(
   await registerMainPlayerWindowBridge(
     onSync: state.handleChildWindowSync,
     onSearch: (keyword) async => state.requestSearch(keyword),
-    onClosed: state.handleChildWindowSync,
+    onClosed: () async {
+      unawaited(LocalRelay.instance.trimStreamCache(rescan: true));
+      await state.handleChildWindowSync();
+    },
     onViewerSync: state.handleChildWindowSync,
   );
 

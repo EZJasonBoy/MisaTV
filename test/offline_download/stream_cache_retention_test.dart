@@ -251,8 +251,12 @@ void main() {
     final newKey = StreamDiskCache.keyOf('https://a.example.com/new.ts');
     await put(cache, retainedKey, List<int>.filled(big, 1));
     await cache.retainKey(retainedKey);
-    await put(cache, normalKey, List<int>.filled(big, 2));
-    // 超限但只有保留项可淘汰 → 保留项不动。
+    expect(
+      await cache.open(normalKey, contentType: 'video/mp2t', length: big),
+      isNull,
+    );
+    // 保留项占满剩余空间时拒绝超额写入，能装下的分片仍可缓存。
+    await put(cache, normalKey, List<int>.filled(400 * 1024, 2));
     expect(await cache.lookup(retainedKey), isNotNull);
     expect(await cache.lookup(normalKey), isNotNull);
     await put(cache, newKey, List<int>.filled(200 * 1024, 3));

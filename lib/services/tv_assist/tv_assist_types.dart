@@ -120,6 +120,7 @@ class TvAssistLimits {
     this.maxDirectionRepeats = 15,
     this.minDirectionRepeatInterval = const Duration(milliseconds: 45),
     this.maxActionTimeout = const Duration(seconds: 8),
+    this.maxDanmakuTimeout = const Duration(seconds: 22),
     this.maxBodyBytes = 16 * 1024,
     this.maxActionBodyBytes = 544 * 1024,
     this.maxDedupeEntries = 200,
@@ -138,6 +139,7 @@ class TvAssistLimits {
   final int maxDirectionRepeats;
   final Duration minDirectionRepeatInterval;
   final Duration maxActionTimeout;
+  final Duration maxDanmakuTimeout;
   final int maxBodyBytes;
 
   /// 动作请求体上限：需容纳 256KB 字幕正文及其 JSON 转义开销。

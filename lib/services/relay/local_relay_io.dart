@@ -242,6 +242,7 @@ class LocalRelay {
     HttpClientResponse upstream,
     String target, {
     required StreamCacheWriter? writer,
+    required StreamBlockWriter? blocks,
     required Future<HttpClientResponse?> Function(int) resume,
   }) async {
     final expected = upstream.contentLength;
@@ -299,6 +300,7 @@ class LocalRelay {
           if (cancelled) return;
           written += chunk.length;
           writer?.add(chunk);
+          blocks?.add(chunk);
           PlaySpeedMeter.instance.add(chunk.length);
           body.add(chunk);
         },
@@ -316,6 +318,7 @@ class LocalRelay {
       await res.close();
       if (!cancelled && !failed) {
         await writer?.commit();
+        await blocks?.finish();
         return;
       }
     } catch (_) {
@@ -496,7 +499,7 @@ class LocalRelay {
           );
     // 启动后后台扫一遍缓存目录（设置页统计 / LRU 淘汰都靠它）。
     // 以前这一步压在首个分片请求上，历史缓存多时会把起播拖住。
-    if (cacheEnabled?.call() == true) _streamCache?.warmUp();
+    _streamCache?.warmUp();
     _externalEpisodeResolver = externalEpisodeResolver;
     _imgCacheDir = fileRoot.trim().isEmpty
         ? null
@@ -539,6 +542,12 @@ class LocalRelay {
   /// 公共缓存实例：下载页、设置页、淘汰与保留必须共用同一份内存状态。
   StreamDiskCache? get streamCache => _streamCache;
 
+  bool get caching => _streamCache?.enabled() ?? false;
+
+  Future<void> trimStreamCache({bool rescan = false}) async {
+    await _streamCache?.trim(rescan: rescan);
+  }
+
   /// 清空边播缓存目录。
   Future<void> clearStreamCache() async {
     await _streamCache?.clear();
@@ -553,7 +562,9 @@ class LocalRelay {
     _playTargets.clear();
     _playTargetTokens.clear();
     _playCookieJar.clear();
+    final cache = _streamCache;
     _streamCache = null;
+    await cache?.trim();
     PlaybackStart.clear();
     _imgCacheDir = null;
     _imgCacheBytes = null;
@@ -900,27 +911,25 @@ class LocalRelay {
       }
     }
     final range = request.headers.value(HttpHeaders.rangeHeader);
-    // 边播边缓存：命中直接读盘，连上游都不碰 —— 拖回看过的位置不再回源。
-    final cacheKey = StreamDiskCache.keyOf(target);
-    if (range == null &&
+    final cache = _streamCache;
+    final owner = cacheOwnerProvider?.call() ?? '';
+    final mayCache =
+        cache != null &&
+        cache.enabled() &&
+        !guardPrivate &&
         request.method == 'GET' &&
+        request.headers.value(HttpHeaders.ifRangeHeader) == null &&
+        query['nocache'] != '1' &&
         query['hls'] != '1' &&
-        !target.toLowerCase().contains('.m3u8')) {
-      final cached = await _streamCache?.lookup(cacheKey);
-      if (cached != null) {
-        res.statusCode = 200;
-        res.headers.set(HttpHeaders.contentTypeHeader, cached.contentType);
-        res.headers.contentLength = cached.length;
-        // 命中本地边播缓存：字节同样是从中继发出去的，一起计量。
-        await res.addStream(
-          cached.file.openRead().map((chunk) {
-            PlaySpeedMeter.instance.add(chunk.length);
-            return chunk;
-          }),
-        );
-        await res.close();
-        return;
-      }
+        !target.toLowerCase().contains('.m3u8');
+    // 同一地址可能随成员、鉴权头或游客身份返回不同内容。只持久化摘要。
+    final cacheKey = mayCache
+        ? StreamDiskCache.keyOf(
+            jsonEncode([owner, target, guest, provider, headers]),
+          )
+        : '';
+    if (mayCache && await _serveCachedVideo(cache, cacheKey, range, res)) {
+      return;
     }
 
     // ★ 网盘 CDN 的「跨度限速」：开放区间（`bytes=0-`）与超大跨度会让同一节点
@@ -1114,36 +1123,80 @@ class LocalRelay {
       return;
     }
     // 未命中缓存：一边转发给播放器，一边把分片写进本地。
-    // 只缓存「整段 GET 的媒体响应」；Range、gzip、错误页一律透传。
     final cacheable =
-        _streamCache != null &&
-        range == null &&
-        request.method == 'GET' &&
-        upstream.statusCode == 200 &&
+        mayCache &&
+        upstream.contentLength > 0 &&
+        !_responseHeader(
+          upstream,
+          HttpHeaders.cacheControlHeader,
+        ).toLowerCase().contains('no-store') &&
         _responseHeader(upstream, HttpHeaders.contentEncodingHeader).isEmpty &&
         _cacheableContentType(contentType);
-    final wholeVideo =
-        cacheable &&
-        _responseHeader(upstream, HttpHeaders.contentRangeHeader).isEmpty &&
-        upstream.contentLength > 0 &&
-        _wholeVideoContentType(contentType);
-    final writer = cacheable
-        ? await _streamCache!.open(
+    final contentRange = _responseHeader(
+      upstream,
+      HttpHeaders.contentRangeHeader,
+    );
+    final full =
+        cacheable && upstream.statusCode == 200 && contentRange.isEmpty;
+    final wholeVideo = full && _wholeVideoContentType(contentType);
+    final writer =
+        full && upstream.contentLength <= StreamDiskCache.maxEntryBytes
+        ? await cache.open(
             cacheKey,
             contentType: contentType,
             length: upstream.contentLength,
             persistable: wholeVideo,
             wholeResource: wholeVideo,
             notPersistableReason: wholeVideo ? '' : '分片或非完整视频响应',
-            owner: wholeVideo ? (cacheOwnerProvider?.call() ?? '') : '',
+            owner: wholeVideo ? owner : '',
           )
         : null;
 
+    StreamBlockWriter? blocks;
+    if (cacheable &&
+        (wholeVideo ||
+            contentType.toLowerCase().startsWith('video/') ||
+            contentType.toLowerCase().contains('octet-stream'))) {
+      // 按上游确认的真实区间落盘，不按播放器请求猜测偏移。整片 GET 也边读边分块。
+      if (full && upstream.contentLength > StreamDiskCache.maxEntryBytes) {
+        blocks = StreamBlockWriter(
+          cache,
+          cacheKey,
+          0,
+          upstream.contentLength,
+          contentType,
+          owner,
+        );
+      } else if (upstream.statusCode == 206 && clamped != null) {
+        final m = _byteRange.firstMatch(contentRange);
+        final start = int.tryParse(m?[1] ?? '') ?? -1;
+        final end = int.tryParse(m?[2] ?? '') ?? -1;
+        final total = int.tryParse(m?[3] ?? '') ?? 0;
+        final requested = _parseByteRange(clamped, total);
+        if (start >= 0 &&
+            end < total &&
+            end - start + 1 == upstream.contentLength &&
+            requested != null &&
+            start == requested.$1 &&
+            end <= requested.$2 &&
+            !clamped.contains(',')) {
+          blocks = StreamBlockWriter(
+            cache,
+            cacheKey,
+            start,
+            total,
+            contentType,
+            owner,
+          );
+        }
+      }
+    }
     await _forwardPlayBody(
       res,
       upstream,
       target,
       writer: writer,
+      blocks: blocks,
       resume: (written) => _resumePlayBody(
         original: upstream,
         written: written,
@@ -1154,6 +1207,64 @@ class LocalRelay {
         guardPrivate: guardPrivate,
       ),
     );
+  }
+
+  Future<bool> _serveCachedVideo(
+    StreamDiskCache cache,
+    String key,
+    String? range,
+    HttpResponse res,
+  ) async {
+    var entry = await cache.lookup(key);
+    var offset = 0;
+    var total = entry?.length ?? 0;
+    if (entry == null && range != null) {
+      final match = RegExp(
+        r'^bytes=(\d+)-(\d*)$',
+        caseSensitive: false,
+      ).firstMatch(range);
+      if (match == null) return false;
+      final start = int.tryParse(match[1]!);
+      final end = int.tryParse(match[2]!);
+      if (start == null ||
+          (match[2]!.isNotEmpty && (end == null || end < start))) {
+        return false;
+      }
+      final block = await cache.lookupBlock(key, start, end);
+      if (block == null) return false;
+      entry = block.entry;
+      offset = block.offset;
+      total = block.total;
+    }
+    if (entry == null || total <= 0) return false;
+    final hit = entry;
+    var first = 0;
+    var last = total - 1;
+    if (range != null) {
+      final parsed = _parseByteRange(range, total);
+      if (parsed == null || range.contains(',')) return false;
+      first = parsed.$1;
+      last = min(parsed.$2, offset + hit.length - 1);
+      res.statusCode = HttpStatus.partialContent;
+      res.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes $first-$last/$total',
+      );
+      PlaySeekProbe.instance.noteRange(start: first, total: total);
+    }
+    res.headers.set(HttpHeaders.contentTypeHeader, hit.contentType);
+    res.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    res.headers.contentLength = last - first + 1;
+    await cache.readEntry(hit, () async {
+      await res.addStream(
+        hit.file.openRead(first - offset, last - offset + 1).map((chunk) {
+          PlaySpeedMeter.instance.add(chunk.length);
+          return chunk;
+        }),
+      );
+      await res.close();
+    });
+    return true;
   }
 
   /// 记录一次上游 Range 结果到 [PlaySeekProbe]，供播放页判定「是否只顺读」。
@@ -2987,6 +3098,8 @@ class LocalRelay {
     String? guestOrigin,
   ) {
     final out = <String>[];
+    final live =
+        !text.contains('#EXT-X-ENDLIST') && !text.contains('#EXT-X-STREAM-INF');
     final uriAttr = RegExp(r'URI="([^"]*)"');
     for (final raw in text.replaceAll('\r\n', '\n').split('\n')) {
       final line = raw.trimRight();
@@ -3001,7 +3114,12 @@ class LocalRelay {
             if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(abs)) {
               return m.group(0)!;
             }
-            return 'URI="${_manifestChild(abs, headers, provider, guestOrigin)}"';
+            final route = _manifestChild(abs, headers, provider, guestOrigin);
+            final skip =
+                live ||
+                line.startsWith('#EXT-X-KEY') ||
+                line.startsWith('#EXT-X-SESSION-KEY');
+            return 'URI="$route${skip && route != abs ? '&nocache=1' : ''}"';
           }),
         );
         continue;
@@ -3010,7 +3128,8 @@ class LocalRelay {
       if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(abs)) {
         out.add(line);
       } else {
-        out.add(_manifestChild(abs, headers, provider, guestOrigin));
+        final route = _manifestChild(abs, headers, provider, guestOrigin);
+        out.add(live && route != abs ? '$route&nocache=1' : route);
       }
     }
     return out.join('\n');

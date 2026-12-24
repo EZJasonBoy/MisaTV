@@ -256,12 +256,15 @@ class _PlayerSheetTileState extends State<PlayerSheetTile> {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             child: Row(
               children: [
-                IconTheme.merge(
-                  data: IconThemeData(
-                    size: tv ? 26 : 22,
-                    color: _focused && widget.enabled ? accent : color,
+                SizedBox(
+                  width: tv ? 26 : 22,
+                  child: IconTheme.merge(
+                    data: IconThemeData(
+                      size: tv ? 26 : 22,
+                      color: _focused && widget.enabled ? accent : color,
+                    ),
+                    child: widget.leading,
                   ),
-                  child: widget.leading,
                 ),
                 const SizedBox(width: 16),
                 Expanded(
@@ -302,7 +305,11 @@ class _PlayerSheetTileState extends State<PlayerSheetTile> {
                 ),
                 if (widget.trailing != null) ...[
                   const SizedBox(width: 8),
-                  widget.trailing!,
+                  // 箭头与开关共用一列。书签等多按钮操作仍按内容宽度展开。
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 60),
+                    child: Center(widthFactor: 1, child: widget.trailing!),
+                  ),
                 ],
               ],
             ),
@@ -313,59 +320,40 @@ class _PlayerSheetTileState extends State<PlayerSheetTile> {
   }
 }
 
-/// 面板里的开关行：鼠标移入即接管焦点。
-///
-/// 与 [PlayerSheetTile] 同一套悬停规则 —— `SwitchListTile` 自己也不会因为悬停而
-/// 聚焦，不包一层的话，桌面端鼠标指到开关上时焦点环还停在上一个条目。
-class PlayerSheetSwitchTile extends StatefulWidget {
+/// 单一开关与普通菜单项共享图标、文本、点击范围和焦点。
+class PlayerSheetSwitchTile extends StatelessWidget {
   const PlayerSheetSwitchTile({
     super.key,
     required this.value,
     required this.onChanged,
+    required this.leading,
     required this.title,
     this.subtitle,
-    this.secondary,
-    this.contentPadding = EdgeInsets.zero,
   });
 
   final bool value;
   final ValueChanged<bool> onChanged;
-  final Widget title;
-  final Widget? subtitle;
-  final Widget? secondary;
-  final EdgeInsetsGeometry? contentPadding;
+  final Widget leading;
+  final String title;
+  final String? subtitle;
 
   @override
-  State<PlayerSheetSwitchTile> createState() => _PlayerSheetSwitchTileState();
-}
-
-class _PlayerSheetSwitchTileState extends State<PlayerSheetSwitchTile> {
-  final FocusNode _node = FocusNode(debugLabel: 'player-sheet-switch');
-
-  @override
-  void dispose() {
-    _node.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      onEnter: (_) {
-        if (!mounted || _node.hasFocus) return;
-        _node.requestFocus();
-      },
-      child: SwitchListTile.adaptive(
-        focusNode: _node,
-        contentPadding: widget.contentPadding,
-        value: widget.value,
-        onChanged: widget.onChanged,
-        secondary: widget.secondary,
-        title: widget.title,
-        subtitle: widget.subtitle,
+  Widget build(BuildContext context) => MergeSemantics(
+    child: PlayerSheetTile(
+      leading: leading,
+      title: title,
+      subtitle: subtitle,
+      onTap: () => onChanged(!value),
+      // 整行只有一个遥控焦点，同时保留开关本身的拖动手势。
+      trailing: ExcludeFocus(
+        child: Switch.adaptive(
+          value: value,
+          onChanged: onChanged,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
       ),
-    );
-  }
+    ),
+  );
 }
 
 /// 面板外框：标题 + 内容 + 返回键关闭 + 首项聚焦。

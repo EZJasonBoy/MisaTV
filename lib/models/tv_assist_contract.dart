@@ -70,6 +70,7 @@ enum TvAssistPhase {
 enum TvAssistAction {
   submitImport('submitImport'),
   search('search'),
+  danmaku('danmaku'),
   direction('direction'),
   confirm('confirm'),
   back('back'),
@@ -354,6 +355,30 @@ class TvAssistRequest {
   /// 动作参数校验；返回 null 表示合法，否则为拒绝原因。
   TvAssistRejectReason validateParams() {
     switch (action) {
+      case TvAssistAction.danmaku:
+        final step = params['step'];
+        if (step == 'search') {
+          final query = params['query'];
+          if (params.length != 2 ||
+              query is! String ||
+              query.trim().isEmpty ||
+              query.length > kTvAssistMaxSearchLength ||
+              RegExp(r'[\x00-\x1f\x7f]').hasMatch(query)) {
+            return TvAssistRejectReason.invalidParams;
+          }
+        } else {
+          final batch = params['batch'];
+          final index = params['index'];
+          if ((step != 'episodes' && step != 'apply') ||
+              params.length != 3 ||
+              batch is! int ||
+              batch <= 0 ||
+              index is! int ||
+              index < 0) {
+            return TvAssistRejectReason.invalidParams;
+          }
+        }
+        break;
       case TvAssistAction.search:
         final query = (params['query'] ?? '').toString().trim();
         if (query.isEmpty || query.length > kTvAssistMaxSearchLength) {
@@ -708,6 +733,7 @@ class TvAssistActionCommand {
     required this.requestId,
     required this.action,
     this.params = const <String, dynamic>{},
+    this.danmakuSession,
   });
 
   final String requestId;
@@ -715,6 +741,9 @@ class TvAssistActionCommand {
   final Map<String, dynamic> params;
 
   String? get query => (params['query'] ?? '').toString().trim();
+
+  /// 仅在电视进程内绑定连接与权限，不能由手机指定。
+  final ({Object scope, bool Function() valid})? danmakuSession;
 
   TvAssistDirection? get direction =>
       TvAssistDirection.tryFromWire(params['direction']);
@@ -727,6 +756,7 @@ class TvAssistActionOutcome {
     this.retryable = false,
     this.message = '',
     this.reason = TvAssistRejectReason.none,
+    this.danmakuChoices,
   });
 
   factory TvAssistActionOutcome.done({String message = ''}) =>
@@ -744,6 +774,9 @@ class TvAssistActionOutcome {
   );
 
   final bool executed;
+
+  /// 只返回选项文字与批次号，接口地址、内部 ID 和弹幕正文留在电视上。
+  final ({int batch, List<String> labels})? danmakuChoices;
   final bool retryable;
   final String message;
   final TvAssistRejectReason reason;

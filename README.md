@@ -12,7 +12,7 @@
 [![下载次数](https://img.shields.io/github/downloads/yagami-hue/MisaTV/total?style=flat-square&color=147d70&label=Downloads)](https://github.com/yagami-hue/MisaTV/releases)
 [![更新通知](https://img.shields.io/badge/Telegram-更新通知-2787c4?style=flat-square&logo=telegram)](https://t.me/MisaTV1)
 
-[**下载安装**](#下载安装)　·　[**快速上手**](#快速上手)　·　[**1.7.2 新功能**](#172-新功能)　·　[**常见问题**](#常见问题)　·　[**反馈问题**](https://github.com/yagami-hue/MisaTV/issues)
+[**下载安装**](#下载安装)　·　[**快速上手**](#快速上手)　·　[**1.7.3 新功能**](#173-新功能)　·　[**常见问题**](#常见问题)　·　[**反馈问题**](https://github.com/yagami-hue/MisaTV/issues)
 
 <img src="docs/screenshots/immersive-spotlight.png" width="96%" alt="MisaTV 沉浸观影首页，聚光卡片与海报列表">
 
@@ -20,7 +20,7 @@
 
 ## 下载安装
 
-下表提供 **v1.7.2** 的直接下载。其他版本和更新记录见 [全部发行版](https://github.com/yagami-hue/MisaTV/releases)。
+下表提供 **v1.7.3** 的直接下载。其他版本和更新记录见 [全部发行版](https://github.com/yagami-hue/MisaTV/releases)。
 
 | 设备 | 安装包 | 怎么用 |
 | :-- | :-- | :-- |
@@ -30,11 +30,11 @@
 | Android TV、电视盒子 · arm64 | [**电视版 APK**][tv] | 遥控器操作，直接进入沉浸模式。可与全功能版并存 |
 | Android TV、电视盒子 · 32 位 ARM | [**TV32 兼容版 APK**][tv32] | Android 7.0 及以上，适用于运行 32 位系统的 ARM 电视和盒子 |
 
-[windows]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.2/MisaTV-1.7.2-windows-x64.zip
-[macos]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.2/MisaTV-1.7.2-macos-arm64.zip
-[android]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.2/MisaTV-1.7.2-android-arm64.apk
-[tv]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.2/MisaTV-1.7.2-TV-arm64.apk
-[tv32]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.2/MisaTV-1.7.2-TV32-armeabi-v7a.apk
+[windows]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.3/MisaTV-1.7.3-windows-x64.zip
+[macos]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.3/MisaTV-1.7.3-macos-arm64.zip
+[android]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.3/MisaTV-1.7.3-android-arm64.apk
+[tv]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.3/MisaTV-1.7.3-TV-arm64.apk
+[tv32]: https://github.com/yagami-hue/MisaTV/releases/download/v1.7.3/MisaTV-1.7.3-TV32-armeabi-v7a.apk
 
 > [!TIP]
 > **从旧版升级**　先在设置中导出备份。Windows 用户请退出程序，保留原目录里的 `userdata`，再解压覆盖程序文件。Android 请沿用之前的包类型，全功能版和电视版各自保存数据。
@@ -47,31 +47,29 @@ MisaTV 不内置影视源、直播源或解析接口。首次启动阅读使用�
 2. **自有影片**　在媒体库添加本地目录或配置 Emby、Jellyfin、WebDAV。手头只有一条视频直链时，也可以用「功能 → 推送播放」。
 3. **在电视上输入**　让手机和电视连到同一个可信局域网。在电视的「设置 → 订阅配置 → 手机协助」开启会话，用手机浏览器扫码配对。提交订阅、字幕或播放地址后，在电视上核对并确认。
 
-## 1.7.2 新功能
+## 1.7.3 新功能
 
-### 搜索更多站点
+### 弹幕可以手动选剧集
 
-手动搜索会继续处理排队中的站点。之前连续几次没搜到内容的站点也会再试。已经找到想看的影片时，可以停止搜索并保留当前结果。
+自动匹配会核对季数和集数。遇到同名作品或片名识别有误，可在播放器「更多 → 播放设置 → 弹幕设置」里点「搜索弹幕」，修改片名、选择来源和剧集。手机端也能直接操作。电视端可在配对后的「手机协助 → 弹幕匹配」中选择。
 
-### 本地视频按文件夹连播
+### 电视上用拼音找片
 
-从「追片」顶部直接打开本地媒体库。同一文件夹的视频按文件名自然排序，可以切集、连播，也能把个别视频移出播放列表。进入「稳定索引与纠错」可以清空索引和纠错记录，保留授权目录和原片。
+TV 和 TV32 都支持用拼音和首字母搜索。调整了上下键在列表和播放器控制栏里的焦点移动，改进播放流畅度和应用内更新的安装流程。
 
-### 同目录字幕
+### 媒体库续播和推送播放
 
-在本地媒体库、WebDAV 和支持列目录的小雅 / AList 站点，给 `S01E01.mp4` 配上 `S01E01.srt` 或 `S01E01.zh-CN.ass`，内置播放器就能查找同目录字幕。也支持来源直接提供的字幕和 Emby、Jellyfin 返回的外挂文字字幕。
+从历史记录打开 Emby、Jellyfin 影片时，按服务器条目重新获取播放地址并恢复本机进度。推送播放支持带签名或请求头的视频直链。网盘分享只有一个可播放文件时可以直接播放，多个文件仍可选集。
 
-### Emby 和 Jellyfin 连接
+### 边播边缓存与下一集预加载
 
-「测试连接」会实际读取媒体库。遇到认证错误，可以直接重新登录或修改 API Key。用用户名和密码时请选择「账号登录」，软件会自动获取用户 ID。
+首次使用默认开启边播边缓存，保留已保存的开关选择。可在播放设置或下载管理中调整缓存上限。Windows 内置播放器预加载下一集时也会共用这份空间。大文件按播放进度分块缓存，空间不足时优先清理最久未使用的缓存。
 
-### 桌面和电视操作
+### 播放器操作
 
-Windows 播放器改进了视频帧的显示时序，减少两帧接连到达时的画面顿挫。播放按钮保留在底栏，加载提示不再被中央按钮遮挡。年度报告、追剧中心等页面恢复标题栏拖动和窗口控制。
+在「更多 → 界面与快捷键」中调整控制栏按钮的显隐和组内顺序。手动开启的工具在窄窗也会显示。播放设置的开关和普通菜单项已对齐。Windows 播放时减少了配置读写对界面的影响，Android 修正了标题位置和横屏退出时的页面切换。
 
-沉浸详情页可以用遥控器选线路、选集和播放。TV 版导出的设置备份可在「下载 / MisaTV」中找到。
-
-[查看 1.7.2 完整更新记录](https://github.com/yagami-hue/MisaTV/releases/tag/v1.7.2) · [与 1.7.1 对比](https://github.com/yagami-hue/MisaTV/compare/v1.7.1...v1.7.2)
+[查看 1.7.3 完整更新记录](https://github.com/yagami-hue/MisaTV/releases/tag/v1.7.3) · [与 1.7.2 对比](https://github.com/yagami-hue/MisaTV/compare/v1.7.2...v1.7.3)
 
 ### 常用功能
 
@@ -80,7 +78,7 @@ Windows 播放器改进了视频帧的显示时序，减少两帧接连到达时
 | 调整长按快进 | 在设置或播放器的「更多 → 播放设置」中选择 1.25× 至 3×，也可关闭。默认 1.5×，松手恢复原速 |
 | 家人分开追剧 | 切换本地成员或儿童档案，各自保存历史和收藏。用分组、追剧日历、更新提醒和逐集标记管理进度，还能查看年度报告 |
 | 找回一个镜头 | 添加视频书签、按剧记住倍速、调整字幕时间或保存当前画面。支持的内核可显示时间轴预览、选择内嵌字幕或开启音量标准化 |
-| 提前缓存下一集 | Windows 内置播放器开启自动连播和预取后，播放到 70% 时在内存中预存下一集的单码率 HLS 清单和首片，或支持分段读取的视频直链、同一网盘代理已给出的下一集开头。每集最多预存 4 MB 媒体，无需开启边播边缓存。无痕播放不预取 |
+| 提前缓存下一集 | Windows 内置播放器开启自动连播和预取后，播放到 70% 时预存下一集的单码率 HLS 清单和首片，或支持分段读取的视频直链、同一网盘代理已给出的下一集开头。每集最多预存 4 MB 媒体，关闭磁盘缓存时仅在内存中预加载。无痕播放不预取 |
 | 管理自己的片库 | 增量扫描目录，识别电影和季集，读取 NFO、海报与字幕。Jellyfin 可按条目同步播放进度，服务端提供章节和 Trickplay 时可用来定位片段 |
 | 少用遥控器打字 | 用手机搜索、选片和遥控，也能发送直播源、EPG 节目单和字幕。电视确认后生效，可随时结束会话 |
 | 少找一次源 | 跨订阅收藏站点，直播按频道记住上次线路。支持直接导入苹果 CMS JSON 接口、选择性同步 WebDAV 订阅链接 |
@@ -129,7 +127,7 @@ Windows 播放器改进了视频帧的显示时序，减少两帧接连到达时
 - 片源提供多档画质时，可在播放器底栏直接切换清晰度，保留进度和暂停状态。默认按画质偏好匹配，选择「自动」时优先使用片源推荐的档位。隐藏底栏清晰度按钮后，可从「更多」切换。
 - 「更多」提供播放设置、诊断和复制视频链接。复制的是当前线路和清晰度的播放直链，部分链接有时效或需要额外的请求头。
 - Windows 可在「设置 → 播放与外观 → 外观」将导航栏放在底部、左侧或右侧。遇到点播卡顿，可查看播放诊断或在运行日志中搜索 `[play-perf]`。
-- 弹幕匹配与显示、外挂字幕与字幕搜索，支持自定义接口。
+- 弹幕自动匹配与手动选集、外挂字幕与字幕搜索，支持自定义接口。
 - 桌面小窗、独立播放器窗口、可选外部播放器（PotPlayer、VLC、mpv、MPC-HC 或自定义程序）。
 - 本地播放中继，按播放地址处理 UA、Referer、Cookie、HLS 分片与密钥，可选启发式去广告。
 - 浅色、深色、跟随系统、主题色、沉浸观影模式、响应式布局、桌面托盘与老板键。
@@ -139,7 +137,7 @@ Windows 播放器改进了视频帧的显示时序，减少两帧接连到达时
 - TXT / M3U / JSON 直播订阅，支持部分 type=3 直播蜘蛛、分组与多线路、EPG 节目单、部分频道回看、自定义直播 UA 及列表导出。
 - Android 的 TVBus 频道可按源配置获取 Go 引擎，兼容性取决于直播源。
 - 夸克、UC、百度网盘支持扫码授权，也支持 115、哔哩哔哩等服务的凭据与取流。
-- 在「推送播放」粘贴夸克、UC、百度或光鸭的分享链接，可先免登录浏览公开的视频目录，多视频进入「播放详情」选集。加密分享仍需提取码。夸克、UC 播放可使用已绑定账号或开启「网盘免登录直链」，百度播放需绑定账号，光鸭取决于分享权限。
+- 在「推送播放」粘贴夸克、UC、百度或光鸭的分享链接，可先免登录浏览公开的视频目录，单个视频直接播放，多个视频进入「播放详情」选集。加密分享仍需提取码。夸克、UC 播放可使用已绑定账号或开启「网盘免登录直链」，百度播放需绑定账号，光鸭取决于分享权限。
 - 迅雷分享通过官网打开，在支持内嵌网页的平台可从当前目录读取选集，点击后由迅雷官网预览。
 - HLS / MP4 等受支持的线路可离线下载，也支持边播边缓存、下载任务管理。
 - 磁力 BT 边下边播、按集名与体积选片；Windows 需要 aria2c，详见[运行前准备](#运行前准备)。

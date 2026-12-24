@@ -24,11 +24,13 @@ import '../../services/player/audio_loudness_processor.dart';
 import '../../services/player/episode_target.dart';
 import '../../services/playback/playback_in_use.dart';
 import '../../services/playback/tv_assist_action_router.dart';
+import '../../services/tv_assist/tv_assist_danmaku.dart';
 import '../../models/tv_assist_contract.dart';
 import '../../services/player/next_episode_preload.dart';
 import '../../services/player/preload_network_stub.dart'
     if (dart.library.ffi) '../../services/player/preload_network.dart';
 import '../../services/download/download_file_ops.dart' show freeDiskBytes;
+import '../../core/net/proxy_runtime.dart';
 import '../../services/player/trusted_local_media.dart';
 import '../../services/viewing_stats/viewing_stats.dart';
 import '../parse_play.dart';
@@ -37,6 +39,7 @@ import 'player/chrome_auto_hide.dart';
 import 'player/player_key_map.dart';
 import 'player/chrome_visibility.dart';
 import 'player/seek_gesture.dart';
+import 'player/danmaku_search_dialog.dart';
 import 'player/player_sheet.dart';
 import 'player/subtitle_menu.dart';
 import '../immersive/immersive_tokens.dart';
@@ -248,9 +251,10 @@ class PlayerSession {
   bool isHistoryPlaceholder(List<Episode> playlist) =>
       loadFullDetail != null && identical(playlist, episodes);
 
-  /// 历史和字幕记忆共享完整选集下标，补齐选集或切换线路后直接用当前下标。
+  /// 服务器历史只有当前条目，不加载订阅详情，也要保留原集序号。
+  /// 补齐选集或切换线路后，历史和字幕记忆都使用新列表的下标。
   int persistentEpisodeIndex(List<Episode> playlist, int index) =>
-      isHistoryPlaceholder(playlist) ? historyEpisodeIndex ?? index : index;
+      identical(playlist, episodes) ? historyEpisodeIndex ?? index : index;
 }
 
 class PlayerPage extends StatefulWidget {
@@ -349,7 +353,10 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 当前集拉到的全量弹幕；屏蔽词变化时据此重新过滤。
   List<DanmakuLine> _allDanmaku = const [];
+  final _danmakuMatch =
+      ValueNotifier<({DanmakuCandidate candidate, bool manual})?>(null);
   int _danmakuSeq = 0;
+  final _assistDanmaku = TvAssistDanmaku();
   List<SubtitleSidecar> _sidecars = const [];
   bool _subtitleMuted = false;
   String _subtitleStatus = '';
@@ -431,11 +438,9 @@ class _PlayerPageState extends State<PlayerPage>
   /// 已经写进当前内核的缓冲参数：设置页改动后据此判断要不要重新下发。
   double? _lastAppliedBufferMin;
   double? _lastAppliedBufferMax;
-  bool _holdingRate = false;
   double? _rateBeforeHold;
+  bool get _holdingRate => _rateBeforeHold != null;
   double? _holdAppliedRate;
-  bool _holdRateChipVisible = false;
-  Timer? _holdRateChipTimer;
   int _holdGeneration = 0;
   bool _mini = false;
 
@@ -1447,8 +1452,10 @@ class _PlayerPageState extends State<PlayerPage>
           forceRelay: true,
         );
         if (route.url != url &&
-            (!uri.path.toLowerCase().endsWith('.m3u8') ||
-                route.url != LocalRelay.instance.playUrl(url))) {
+            (route.url != LocalRelay.instance.playUrl(url) ||
+                (!uri.path.toLowerCase().endsWith('.m3u8') &&
+                    (!LocalRelay.instance.caching ||
+                        ProxyRuntime.instance.enabled)))) {
           break;
         }
       }
@@ -1525,7 +1532,7 @@ class _PlayerPageState extends State<PlayerPage>
       return;
     }
     _opened = true;
-    if (_isAndroid) _androidDisplay.claim();
+    if (_isAndroid) _androidDisplay.claim(context);
     _app = AppScope.of(context);
     if (!_assistSettingsBound) {
       _assistSettingsBound = true;
@@ -1572,7 +1579,7 @@ class _PlayerPageState extends State<PlayerPage>
     // 进度条只在遥控器语义下参与焦点遍历（左右 ±10 秒）；桌面版不新增焦点目标。
     _progressFocus.canRequestFocus = _tvSemantics;
     // 移动端播放时自动横屏：进入播放器即请求横屏，并隐藏系统栏（沉浸模式）
-    // 避免系统状态栏/导航栏的白色条盖住播放器按键；退出时（dispose）恢复。
+    // 避免系统栏盖住播放器按键。安卓手机退出时，方向恢复和内核释放在后台进行。
     //
     // TV 版**无条件**横屏，不看 autoLandscape 设置：那个包只有横屏形态，
     // 让它受一个「普通 App 竖屏播放」的开关控制没有任何意义，关掉就会
@@ -2373,9 +2380,7 @@ class _PlayerPageState extends State<PlayerPage>
       _sidecars = target.sidecars.isNotEmpty
           ? target.sidecars
           : resolved!.sidecars;
-      _danmaku = const [];
-      _allDanmaku = const [];
-      _danmakuSeq++;
+      _resetDanmaku();
       _skipIntro = skip?.intro ?? 0;
       _skipOutro = skip?.outro ?? 0;
       _skipInheritedFrom = skip?.inheritedFrom ?? '';
@@ -2683,7 +2688,9 @@ class _PlayerPageState extends State<PlayerPage>
       if (!isCurrent()) return false;
       _startSaveTimer();
       _showControls();
-      if (_danmakuEnabled && !live) unawaited(_loadDanmaku());
+      if (_danmakuEnabled && !live && _danmakuMatch.value == null) {
+        unawaited(_loadDanmaku());
+      }
       return true;
     } catch (e) {
       // ★ 先记日志，再判断要不要继续。
@@ -4029,9 +4036,7 @@ class _PlayerPageState extends State<PlayerPage>
       _duration = Duration.zero;
       _rate = _preferredRateForDetail(detail);
       _resetSubtitles();
-      _danmaku = const [];
-      _allDanmaku = const [];
-      _danmakuSeq++;
+      _resetDanmaku();
       _audioOptions = const [];
       _activeAudio = null;
       _errorLogged = false;
@@ -4681,129 +4686,93 @@ class _PlayerPageState extends State<PlayerPage>
     }
   }
 
-  String _formatRate(double value) {
-    final text = value.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
-    return '$text×';
-  }
-
-  /// 长按画面：按设置临时加速（松开恢复原倍速）。
-  ///
-  /// 只升不降：普通倍速已经高于长按倍率时保持原速，不显示加速提示。
+  /// 只在点播画面临时提速，普通倍速更高时保持原速。
   Future<void> _startHoldRate() async {
-    if (_holdingRate || _controller == null || _live || _gestureLocked) return;
     final controller = _controller;
-    if (controller == null || !controller.value.isInitialized) return;
-    final target = _app.playerSettings.holdToSpeedRate;
-    if (target <= 0) return;
-    final boost = _rate < target ? target : _rate;
+    if (_holdingRate ||
+        _live ||
+        _gestureLocked ||
+        controller == null ||
+        !controller.value.isInitialized) {
+      return;
+    }
+    final boost = _app.playerSettings.holdToSpeedRate;
     if (boost <= _rate + 0.001) return;
     final generation = ++_holdGeneration;
-    _holdingRate = true;
     _rateBeforeHold = _rate;
-    _holdAppliedRate = boost;
-    if (mounted) setState(() => _rate = boost);
     try {
       await controller.setPlaybackSpeed(boost);
     } catch (_) {
-      // 内核拒绝/对象已释放：回滚临时状态，不影响普通倍速。
-      if (generation == _holdGeneration) {
-        _holdingRate = false;
-        _holdAppliedRate = null;
-        final back = _rateBeforeHold ?? _app.playerSettings.speed;
-        _rateBeforeHold = null;
-        if (mounted) setState(() => _rate = back);
+      if (mounted && generation == _holdGeneration) {
+        await _endHoldRate();
+        if (mounted) _toast('当前播放器无法临时加速');
       }
       return;
     }
-    if (generation != _holdGeneration || !_holdingRate) return;
-    AppLog.i('player', '长按加速 ${_rateBeforeHold ?? _rate}× → $boost×');
-    _showHoldRateChip();
-  }
-
-  /// 安卓手机即使显示控制栏也短暂提示加速，其他端沿用倍率高亮。
-  void _showHoldRateChip() {
-    _holdRateChipTimer?.cancel();
-    if (_controls && !_androidPhone) {
-      if (mounted) setState(() => _holdRateChipVisible = false);
-      return;
-    }
-    if (mounted) setState(() => _holdRateChipVisible = true);
-    _holdRateChipTimer = Timer(const Duration(milliseconds: 800), () {
-      if (!mounted) return;
-      setState(() => _holdRateChipVisible = false);
+    if (!mounted || generation != _holdGeneration) return;
+    setState(() {
+      _rate = boost;
+      _holdAppliedRate = boost;
     });
+    AppLog.i('player', '长按加速 $_rateBeforeHold× → $boost×');
   }
 
-  Widget _phoneRateHint({Widget? title}) {
-    if (!_androidPhone || (title != null && !_controls)) {
+  /// 有控制栏时占用标题位置，收起后移到右上角，直到松开。
+  Widget _holdRateHint({Widget? title}) {
+    final speed = _holdAppliedRate;
+    if (speed == null || (title != null && !_controls)) {
       return title ?? const SizedBox.shrink();
     }
-    final speed = _holdAppliedRate;
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 140),
-      child: !_holdRateChipVisible || speed == null
-          ? title ?? const SizedBox.shrink()
-          : IgnorePointer(
-              child: Container(
-                key: const ValueKey('hold-rate-chip'),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: const BoxDecoration(
-                  color: Colors.black87,
-                  borderRadius: BorderRadius.all(Radius.circular(16)),
-                ),
-                child: Text(
-                  '${_formatRate(speed)} 加速中',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ),
+    final chip = IgnorePointer(
+      child: Container(
+        key: const ValueKey('hold-rate-chip'),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: const BoxDecoration(
+          color: Colors.black87,
+          borderRadius: BorderRadius.all(Radius.circular(16)),
+        ),
+        child: Text(
+          '${holdToSpeedRateLabel(speed)} 加速中',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
     );
+    return title == null
+        ? chip
+        : Align(alignment: Alignment.centerLeft, heightFactor: 1, child: chip);
   }
 
   Future<void> _endHoldRate() async {
-    if (!_holdingRate) return;
-    _holdGeneration++;
-    _holdingRate = false;
-    _holdRateChipTimer?.cancel();
-    _holdRateChipTimer = null;
-    _holdAppliedRate = null;
-    final back = _rateBeforeHold ?? _app.playerSettings.speed;
-    _rateBeforeHold = null;
-    if (mounted) {
-      setState(() {
-        _rate = back;
-        _holdRateChipVisible = false;
-      });
+    final back = _rateBeforeHold;
+    if (back == null) return;
+    _cancelHoldRate();
+    try {
+      await _controller?.setPlaybackSpeed(back);
+      AppLog.i('player', '长按松开恢复 $back×');
+    } catch (_) {
+      AppLog.w('player', '长按松开恢复 $back× 失败');
     }
-    await _controller?.setPlaybackSpeed(back);
-    AppLog.i('player', '长按松开恢复 $back×');
   }
 
-  /// 切集/换线/退出前终止长按：旧回调不得改变新视频速度。
+  /// 切集、换线或手动选速时也要清理临时倍率，旧回调不能覆盖新状态。
   void _cancelHoldRate() {
-    if (!_holdingRate) return;
+    final back = _rateBeforeHold;
+    if (back == null) return;
     _holdGeneration++;
-    _holdingRate = false;
-    _holdRateChipTimer?.cancel();
-    _holdRateChipTimer = null;
-    _holdAppliedRate = null;
-    if (_androidPhone && _rateBeforeHold != null) _rate = _rateBeforeHold!;
     _rateBeforeHold = null;
-    if (mounted) setState(() => _holdRateChipVisible = false);
-    AppLog.i('player', '长按被取消，恢复普通倍速');
+    _holdAppliedRate = null;
+    if (mounted) setState(() => _rate = back);
   }
 
   @override
   bool canHandle(TvAssistAction action) => switch (action) {
+    TvAssistAction.danmaku => identical(TvAssistActionRouter.mediaTarget, this),
     TvAssistAction.pause ||
     TvAssistAction.resume ||
     TvAssistAction.volumeUp ||
@@ -4902,6 +4871,8 @@ class _PlayerPageState extends State<PlayerPage>
       );
     }
     switch (command.action) {
+      case TvAssistAction.danmaku:
+        return _handleAssistDanmaku(command);
       case TvAssistAction.pause:
         final controller = _controller;
         if (controller == null || !controller.value.isInitialized) {
@@ -5467,6 +5438,12 @@ class _PlayerPageState extends State<PlayerPage>
     if (next && announce) _toast('小窗模式：窗口已置顶，点画面显示控制');
   }
 
+  bool get _phoneFullscreenRoute =>
+      _androidPhone &&
+      !_immersiveMode &&
+      _landscapeUiApplied &&
+      widget.onExit == null;
+
   Future<void> _exitPage() async {
     if (!mounted || _exiting) return;
     _exiting = true;
@@ -5476,9 +5453,13 @@ class _PlayerPageState extends State<PlayerPage>
     }
     _diagClosePlayback();
     // 独立窗口关闭后主窗口会重新读盘，先把最后进度落下来。
-    try {
-      await _saveProgress();
-    } catch (_) {}
+    if (_phoneFullscreenRoute) {
+      unawaited(_saveProgress().catchError((_) {}));
+    } else {
+      try {
+        await _saveProgress();
+      } catch (_) {}
+    }
     if (!mounted) return;
     _reportClosedProgress();
     final exit = widget.onExit;
@@ -5493,6 +5474,23 @@ class _PlayerPageState extends State<PlayerPage>
     // 保存进度期间系统返回可能已经弹出当前路由，不能连带弹出详情页。
     if (ModalRoute.of(context)?.isCurrent == false) {
       _exiting = false;
+      return;
+    }
+    if (_phoneFullscreenRoute) {
+      final controller = _controller;
+      controller?.removeListener(_onPlayerValue);
+      _saveTimer?.cancel();
+      _cancelBufferTimeout();
+      _stopPerformanceLog();
+      setState(() {
+        _openSeq++;
+        _controller = null;
+      });
+      _androidDisplay.popAndClose(
+        context,
+        controller,
+        pending: _controllerDisposePending,
+      );
       return;
     }
     Navigator.of(context).pop();
@@ -5742,8 +5740,6 @@ class _PlayerPageState extends State<PlayerPage>
     _app.removeListener(_onAppPermissionChanged);
     _permissionWatchTimer?.cancel();
     _permissionWatchTimer = null;
-    _holdRateChipTimer?.cancel();
-    _holdRateChipTimer = null;
     _flushViewingTracker();
     _diagClosePlayback();
     _prefetch.dispose();
@@ -5766,6 +5762,7 @@ class _PlayerPageState extends State<PlayerPage>
     }());
     _clearIncognitoSubtitleFiles();
     _episodeSheetRevision.dispose();
+    unawaited(LocalRelay.instance.trimStreamCache());
     // 离开播放器：清掉「正在播放」标志，流转进来时就不会再弹打断确认。
     _app.isPlayingSomething = false;
     // 离开播放器即作废睡眠定时器：它的作用域就是这一集，不该在后台继续倒计时。
@@ -5793,7 +5790,7 @@ class _PlayerPageState extends State<PlayerPage>
       _app.watchParty.removeListener(_onPartyUpdate);
       _partyBound = false;
     }
-    if (_opened) _saveProgress();
+    if (_opened && !_androidDisplay.closing) _saveProgress();
     _reportClosedProgress();
     // 网盘取流地址指向常驻 JVM 自己的内存服务，离开播放器就回收该进程。
     // 但地址已交给外部播放器时不能回收：Yaozhi MPV / PotPlayer 还在读 /chunk。
@@ -5803,6 +5800,7 @@ class _PlayerPageState extends State<PlayerPage>
     _nextCountdown.dispose();
     _timelineTick.dispose();
     _danmakuTick.dispose();
+    _danmakuMatch.dispose();
     _detailsTick.dispose();
     _hideTimer?.cancel();
     _chromeAutoHide.dispose();
@@ -6810,6 +6808,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   Widget build(BuildContext context) {
+    if (_androidDisplay.closing) return const SizedBox.expand();
     final dragMini =
         !_gestureLocked && _mini && _app.playerSettings.miniWindowDragAnywhere;
     // 加载提示独立于控制栏的淡入淡出，不能与中央按键或错误面板叠放。
@@ -6859,9 +6858,7 @@ class _PlayerPageState extends State<PlayerPage>
           onKeyEvent: _onKey,
           child: Listener(
             // 长按被识别后系统取消触点时，Flutter 不一定再派发 onLongPressCancel。
-            onPointerCancel: _androidPhone
-                ? (_) => unawaited(_endHoldRate())
-                : null,
+            onPointerCancel: (_) => unawaited(_endHoldRate()),
             onPointerSignal: (event) {
               if (event is! PointerScrollEvent) return;
               _onWheelVolume(event.scrollDelta.dy);
@@ -7131,56 +7128,13 @@ class _PlayerPageState extends State<PlayerPage>
                         ),
                       ),
                     ),
-                    if (_androidPhone && !_controls && !_gestureLocked)
+                    if (!_controls &&
+                        !_gestureLocked &&
+                        _holdAppliedRate != null)
                       Positioned(
                         top: MediaQuery.paddingOf(context).top + 6,
                         right: MediaQuery.paddingOf(context).right + 12,
-                        child: _phoneRateHint(),
-                      ),
-                    if (!_androidPhone &&
-                        _holdRateChipVisible &&
-                        !_controls &&
-                        _holdAppliedRate != null)
-                      Positioned(
-                        top: MediaQuery.paddingOf(context).top + 10,
-                        right: 12,
-                        child: IgnorePointer(
-                          child: DecoratedBox(
-                            key: const ValueKey('hold-rate-chip'),
-                            decoration: const BoxDecoration(
-                              color: Colors.black54,
-                              borderRadius: BorderRadius.all(
-                                Radius.circular(12),
-                              ),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              // 用字体图标而不是 emoji：电视/Android 上 emoji
-                              // 字形差异大，避免出现方框或缺字。
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.fast_forward_rounded,
-                                    color: Colors.white,
-                                    size: 14,
-                                  ),
-                                  const SizedBox(width: 3),
-                                  Text(
-                                    _formatRate(_holdAppliedRate!),
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
+                        child: _holdRateHint(),
                       ),
                     _seekDragHud(),
                     _androidBrightnessHud(),
@@ -7203,10 +7157,13 @@ class _PlayerPageState extends State<PlayerPage>
     if (!_isAndroid) return page;
     Widget androidBack(BuildContext context, Widget? child) =>
         PopScope<Object?>(
-          canPop: !kMisaTv || !_chromeFocus.hasFocus,
+          canPop:
+              !_phoneFullscreenRoute && (!kMisaTv || !_chromeFocus.hasFocus),
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop) {
-              if (kMisaTv && _controls && _chromeFocus.hasFocus) {
+              if (_phoneFullscreenRoute) {
+                _requestExit();
+              } else if (kMisaTv && _controls && _chromeFocus.hasFocus) {
                 _toggleControls();
               }
               return;
@@ -7296,9 +7253,10 @@ class _PlayerPageState extends State<PlayerPage>
                   ),
                 if (!compact) const SizedBox(width: 8),
                 Expanded(
-                  child: _phoneRateHint(
+                  child: _holdRateHint(
                     title: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      // 标题和副标题占满返回键右侧的可用宽度，不随文字长度居中。
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         HoverMarqueeText(
                           _detail.name,
@@ -7407,10 +7365,7 @@ class _PlayerPageState extends State<PlayerPage>
                   IconButton(
                     tooltip: '退出软件',
                     onPressed: closeAppWindow,
-                    icon: const Icon(
-                      Icons.power_settings_new_rounded,
-                      color: Colors.white,
-                    ),
+                    icon: const Icon(Icons.close_rounded, color: Colors.white),
                   ),
               ],
             ),
@@ -7569,16 +7524,18 @@ class _PlayerPageState extends State<PlayerPage>
     );
   }
 
+  double _barGutter(double width) => width < 600
+      ? 8
+      : width < 1000
+      ? 16
+      : 24;
+
   Widget _bottomBar(BuildContext context) {
     if (_mini || _live) _disposeTimelinePreviewSource();
     if (_mini) return _miniBottomBar(context);
     final safe = MediaQuery.paddingOf(context);
     final size = MediaQuery.sizeOf(context);
-    final gutter = size.width < 600
-        ? 8.0
-        : size.width < 1000
-        ? 16.0
-        : 24.0;
+    final gutter = _barGutter(size.width);
     final timeStyle = TextStyle(
       color: Colors.white,
       fontSize: _tvSemantics ? 16 : 13,
@@ -7935,33 +7892,41 @@ class _PlayerPageState extends State<PlayerPage>
                 : Colors.white24,
           ),
         ),
-      IconButton(
-        tooltip: '刷新（重新取流）',
-        onPressed: (_refreshing || _resolving) ? null : _refreshPlayback,
-        icon: _refreshing
-            ? const SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                ),
-              )
-            : Icon(
-                Icons.refresh_rounded,
-                color: (_resolving || _index < 0)
-                    ? Colors.white24
-                    : Colors.white,
-              ),
-      ),
-      IconButton(
-        tooltip: '音量 ${(_volume * 100).round()}%${kMisaTv ? '' : '（↑/↓ 调节）'}',
-        onPressed: _showVolume,
-        icon: Icon(_volumeIcon, color: Colors.white),
-      ),
+      for (final id in _chromePrefs.visibleOrder)
+        if (id == ChromeActionId.refresh)
+          IconButton(
+            key: const ValueKey('chrome-action-refresh'),
+            tooltip: '刷新（重新取流）',
+            onPressed: (_refreshing || _resolving) ? null : _refreshPlayback,
+            icon: _refreshing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                    ),
+                  )
+                : Icon(
+                    Icons.refresh_rounded,
+                    color: (_resolving || _index < 0)
+                        ? Colors.white24
+                        : Colors.white,
+                  ),
+          )
+        else if (id == ChromeActionId.volume)
+          IconButton(
+            key: const ValueKey('chrome-action-volume'),
+            tooltip:
+                '音量 ${(_volume * 100).round()}%${kMisaTv ? '' : '（↑/↓ 调节）'}',
+            onPressed: _showVolume,
+            icon: Icon(_volumeIcon, color: Colors.white),
+          ),
     ];
     final shortcuts = <Widget>[
-      if (!_live && _isMobile) ...[
+      if (!_live &&
+          _isMobile &&
+          _chromePrefs.isVisible(ChromeActionId.skip)) ...[
         _barAction(
           icon: Icons.first_page_rounded,
           label: _skipIntro > 0
@@ -8113,48 +8078,42 @@ class _PlayerPageState extends State<PlayerPage>
     );
   }
 
-  /// 底栏的文字按钮（支持长按，「详情」靠长按打开自定义面板）。
-  /// 底栏的一个「图标 + 文字」动作。
-  ///
-  /// [compact] 为真时只画图标：窄窗口 / 分屏下把横向空间让出来，
-  /// 否则这一排固定宽度按钮会把窗口最小宽度顶到 900+，用户就没法分屏。
-  /// 悬停仍有 tooltip（多数由调用方的 Tooltip 包裹），功能不丢。
-  /// 底栏右侧优先动作：内容选择 → 倍速 → 弹幕 → 宽屏补充工具。
-  ///
-  /// 空间不足只折叠，不缩小热区、不横向滚动；被折叠项仍可从「更多」找回。
+  // 设置页和底栏使用同一份顺序。默认布局优先把倍速放在清晰度之后。
+  List<ChromeActionId> get _toolOrder {
+    final order = _chromePrefs.effectiveOrder;
+    if (listEquals(order, kDefaultChromeOrder)) {
+      order.remove(ChromeActionId.speed);
+      order.insert(
+        order.indexOf(ChromeActionId.quality) + 1,
+        ChromeActionId.speed,
+      );
+    }
+    return order.where((id) => !id.playbackControl && !id.menuOnly).toList();
+  }
+
   List<ChromeActionId> _rowChromeActions({required double width}) {
-    final out = <ChromeActionId>[];
-    void add(ChromeActionId id) {
-      if (out.contains(id)) return;
-      if (!_chromePrefs.isVisible(id)) return;
-      if (!_chromeActionAvailable(id)) return;
-      out.add(id);
+    bool show(ChromeActionId id) {
+      if (!_chromePrefs.isVisible(id) || !_chromeActionAvailable(id)) {
+        return false;
+      }
+      if (_chromePrefs.pinned.contains(id)) return true;
+      if (_tvSemantics &&
+          !kMisaTv &&
+          (id == ChromeActionId.episodes || id == ChromeActionId.lines)) {
+        return false;
+      }
+      return switch (id) {
+        ChromeActionId.episodes ||
+        ChromeActionId.quality ||
+        ChromeActionId.speed => true,
+        ChromeActionId.lines => width >= 760,
+        ChromeActionId.danmaku => kMisaTv || width >= 760,
+        ChromeActionId.subtitles => kMisaTv || width >= 1120,
+        _ => width >= 1120,
+      };
     }
 
-    add(ChromeActionId.episodes);
-    if (width >= 760) add(ChromeActionId.lines);
-    add(ChromeActionId.quality);
-    add(ChromeActionId.speed);
-    if (kMisaTv || width >= 760) add(ChromeActionId.danmaku);
-    if (kMisaTv) add(ChromeActionId.subtitles);
-    if (width >= 1120) {
-      for (final id in _chromePrefs.visibleOrder) {
-        // 刷新和音量在左侧，诊断和播放设置只在「更多」中显示。
-        if (id == ChromeActionId.refresh ||
-            id == ChromeActionId.volume ||
-            id == ChromeActionId.diagnosis ||
-            id == ChromeActionId.settings) {
-          continue;
-        }
-        add(id);
-      }
-    }
-    // 用户改过顺序时按用户顺序排；默认布局仍把选集/倍速放在最前。
-    if (_chromePrefs.order.join(',') != kDefaultChromeOrder.join(',')) {
-      final order = _chromePrefs.visibleOrder;
-      out.sort((a, b) => order.indexOf(a).compareTo(order.indexOf(b)));
-    }
-    return out;
+    return _toolOrder.where(show).toList();
   }
 
   Widget _barAction({

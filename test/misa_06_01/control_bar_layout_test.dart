@@ -22,6 +22,7 @@ import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/services/viewer/member_runtime.dart';
 import 'package:kniephos/state/app_state.dart';
+import 'package:kniephos/ui/pages/player/android_video_release.dart';
 import 'package:kniephos/ui/pages/player_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
@@ -136,6 +137,7 @@ Future<void> _openAt(
   double textScale = 1,
   EdgeInsets padding = EdgeInsets.zero,
   bool route = false,
+  VoidCallback? onDetailTap,
 }) async {
   tester.view.devicePixelRatio = 1.0;
   tester.view.physicalSize = size;
@@ -145,12 +147,21 @@ Future<void> _openAt(
       state: app,
       child: MaterialApp(
         initialRoute: route ? '/detail/player' : '/',
+        builder: (context, child) => AndroidVideoReturnFrame(child: child!),
         routes: {
           if (route) '/': (_) => const Scaffold(body: Text('首页')),
-          if (route) '/detail': (_) => const Scaffold(body: Text('详情页')),
-          (route ? '/detail/player' : '/'): (_) => MediaQuery(
+          if (route)
+            '/detail': (_) => Scaffold(
+              body: Center(
+                child: TextButton(
+                  onPressed: onDetailTap,
+                  child: const Text('详情页'),
+                ),
+              ),
+            ),
+          (route ? '/detail/player' : '/'): (ctx) => MediaQuery(
             data: MediaQueryData(
-              size: size,
+              size: route ? MediaQuery.sizeOf(ctx) : size,
               devicePixelRatio: 1,
               padding: padding,
               textScaler: TextScaler.linear(textScale),
@@ -211,7 +222,7 @@ void main() {
 
   for (final systemBack in [true, false]) {
     testWidgets(
-      'Android 已横屏不再显示全屏按钮，${systemBack ? "系统返回" : "连续点击返回"}只退一页且释放后再转屏',
+      'Android 已横屏不再显示全屏按钮，${systemBack ? "系统返回" : "连续点击返回"}立即回到可操作的详情页，释放后再转屏',
       (tester) async {
         final app = await _app();
         app.playerSettings = app.playerSettings.copyWith(
@@ -225,7 +236,12 @@ void main() {
         final orientations = <List<dynamic>>[];
         const device = MethodChannel('com.kniephos.kniephos/sleep_inhibitor');
         final surfaceDetached = Completer<void>();
+        var detailTaps = 0;
+        var rotations = 0;
         messenger.setMockMethodCallHandler(device, (call) async {
+          if (call.method == 'videoDisplayRotation') {
+            return rotations++ == 0 ? 0 : (systemBack ? 1 : 3);
+          }
           if (call.method == 'awaitVideoSurfaceDisposal') {
             platform.shutdown.add('surface');
             await surfaceDetached.future;
@@ -250,9 +266,14 @@ void main() {
           tester,
           app,
           'https://example.test/local.mp4',
-          const Size(900, 412),
+          kMisaTv ? const Size(900, 412) : const Size(412, 900),
+          padding: const EdgeInsets.only(left: 32),
           route: true,
+          onDetailTap: () => detailTaps++,
         );
+        tester.view.physicalSize = systemBack
+            ? const Size(900, 412)
+            : const Size(781, 360);
         platform.initialized();
         await tester.pump(const Duration(milliseconds: 300));
         await _showControls(tester);
@@ -264,6 +285,18 @@ void main() {
         );
         expect(orientations.last, contains('DeviceOrientation.landscapeLeft'));
         expect(platform.viewType, VideoViewType.platformView);
+        if (!kMisaTv) {
+          final back = tester.getRect(
+            find.ancestor(
+              of: find.byTooltip('返回'),
+              matching: find.byType(IconButton),
+            ),
+          );
+          final title = tester.getRect(find.text('控制栏测试剧'));
+          final subtitle = tester.getRect(find.textContaining('第1集 · 测试源'));
+          expect(title.left, closeTo(back.right + (systemBack ? 8 : 0), 0.1));
+          expect(subtitle.left, closeTo(title.left, 0.1));
+        }
         platform.shutdown.clear();
         if (systemBack) {
           await tester.binding.handlePopRoute();
@@ -280,10 +313,33 @@ void main() {
           back.onPressed!();
         }
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 600));
-        // 模拟主线程解绑耗时超过原来 2 秒的超时，只有帧结束不能放行。
-        await tester.pump(const Duration(seconds: 3));
+        if (kMisaTv) {
+          await tester.pump(const Duration(milliseconds: 600));
+          await tester.pump();
+        }
         expect(find.byType(PlayerPage), findsNothing);
+        expect(find.text('详情页'), findsOneWidget);
+        final frame = find
+            .descendant(
+              of: find.byType(AndroidVideoReturnFrame),
+              matching: find.byType(RotatedBox),
+            )
+            .first;
+        if (!kMisaTv) {
+          expect(
+            tester.widget<RotatedBox>(frame).quarterTurns % 4,
+            systemBack ? 3 : 1,
+          );
+          expect(
+            MediaQuery.orientationOf(tester.element(find.text('详情页'))),
+            Orientation.portrait,
+          );
+          await tester.tap(find.text('详情页'));
+          await tester.pump();
+          expect(detailTaps, 1);
+        }
+        // 详情页已可操作，模拟 Android 还要 3 秒才能解绑旧视频。
+        await tester.pump(const Duration(seconds: 3));
         expect(
           platform.shutdown,
           containsAllInOrder(['pause', 'mute', 'surface']),
@@ -300,7 +356,6 @@ void main() {
         expect(orientations.where((items) => items.isEmpty), isEmpty);
         platform.release!.complete();
         await tester.pump();
-        expect(find.text('详情页'), findsOneWidget);
         if (kMisaTv) {
           expect(orientations.where((items) => items.isEmpty), isEmpty);
           expect(
@@ -309,7 +364,23 @@ void main() {
           );
         } else {
           expect(orientations.where((items) => items.isEmpty), hasLength(1));
+          // Android 回复方向请求和真正改变窗口尺寸并不在同一帧。
+          await tester.pump(const Duration(milliseconds: 180));
+          expect(find.text('详情页'), findsOneWidget);
+          expect(
+            MediaQuery.orientationOf(tester.element(find.text('详情页'))),
+            Orientation.portrait,
+          );
+          tester.view.physicalSize = const Size(412, 900);
+          await tester.pump();
+          expect(tester.widget<RotatedBox>(frame).quarterTurns, 0);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 600));
+          expect(find.byType(PlayerPage), findsNothing);
+          expect(orientations.where((items) => items.isEmpty), hasLength(1));
+          expect(platform.releaseCount, 1);
         }
+        expect(find.text('详情页'), findsOneWidget);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(seconds: 26));

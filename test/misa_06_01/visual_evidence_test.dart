@@ -1,4 +1,4 @@
-// MISA-06-01 V1/V2/V3 截图证据（测试替身 + 合成片源）。
+// MISA-06-01 V1/V2/V3/V4 截图证据（测试替身 + 合成片源）。
 //
 // 仅在设置 MISA_06_01_SHOT_DIR 时写 PNG：长按前、刚生效、按住 2 秒、松手，
 // 以及宽/窄/电视尺寸控制栏和两处设置入口。截图不代表真实解码画面。
@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
 import 'package:kniephos/core/net/app_http.dart';
+import 'package:kniephos/core/theme/app_theme.dart';
 import 'package:kniephos/models/site_config.dart';
 import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/services/cms_source.dart';
@@ -20,6 +21,7 @@ import 'package:kniephos/services/jar_spider_service.dart';
 import 'package:kniephos/services/js_spider_service.dart';
 import 'package:kniephos/services/live_service.dart';
 import 'package:kniephos/services/local_store.dart';
+import 'package:kniephos/services/player/player_assistant_prefs.dart';
 import 'package:kniephos/services/py_spider_service.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
@@ -169,17 +171,19 @@ Future<AppState> _app() async {
   return app;
 }
 
-Widget _wrap(AppState app, Widget home) => RepaintBoundary(
+Widget _wrap(AppState app, Widget home, {ThemeData? theme}) => RepaintBoundary(
   key: _boundary,
   child: AppScope(
     state: app,
     child: MaterialApp(
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.dark,
-        fontFamily: _font,
-      ),
+      theme:
+          theme ??
+          ThemeData(
+            useMaterial3: true,
+            brightness: Brightness.dark,
+            fontFamily: _font,
+          ),
       home: home,
     ),
   ),
@@ -200,8 +204,9 @@ Future<void> _openPlayer(
   WidgetTester tester,
   AppState app,
   String path,
-  Size size,
-) async {
+  Size size, {
+  ThemeData? theme,
+}) async {
   tester.view.devicePixelRatio = 1.0;
   tester.view.physicalSize = size;
   final episodes = [Episode(name: '第1集', url: path)];
@@ -224,6 +229,7 @@ Future<void> _openPlayer(
           initialPlay: PlayResult(url: path),
         ),
       ),
+      theme: theme,
     ),
   );
   for (var i = 0; i < 12; i++) {
@@ -284,9 +290,11 @@ void main() {
     expect(tester.getRect(chip).center.dy, lessThan(120));
     await _shot(tester, 'v1-2-hold-start');
 
-    // 按住 2 秒：轻提示已淡出，画面中央仍然没有横条。
+    // 按住 2 秒：顶边仍显示当前倍率，画面中央没有横条。
     await tester.pump(const Duration(seconds: 2));
-    expect(chip, findsNothing);
+    expect(chip, findsOneWidget);
+    expect(find.text('2× 加速中'), findsOneWidget);
+    expect(tester.getRect(chip).center.dy, lessThan(120));
     expect(find.textContaining('长按'), findsNothing);
     await _shot(tester, 'v1-3-hold-2s');
 
@@ -336,6 +344,67 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
     }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
   }
+
+  testWidgets('V4 播放设置和界面按钮显隐菜单对齐', (tester) async {
+    await tester.runAsync(_loadFonts);
+    final app = await _app();
+    final platform = _Platform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    addTearDown(tester.view.reset);
+    final theme = AppTheme.build(app.accentColor, Brightness.dark);
+    await _openPlayer(
+      tester,
+      app,
+      'https://example.invalid/test.mp4',
+      const Size(930, 1240),
+      theme: theme.copyWith(
+        textTheme: theme.textTheme.apply(fontFamily: _font),
+      ),
+    );
+    platform.initialized();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    Future<void> open(Finder target) async {
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.ensureVisible(target);
+      await tester.pump();
+      await tester.tap(target);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 550));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
+    await open(find.byTooltip('更多'));
+    await open(find.byKey(const ValueKey('more-action-settings')));
+    await tester.ensureVisible(find.text('长按快进倍率'));
+    await tester.pump();
+    final left = tester.getTopLeft(find.text('界面与快捷键')).dx;
+    for (final title in [
+      '暂停时显示简介',
+      '时间轴缩略图预览',
+      '下载视频',
+      '批量下载选集',
+      '无痕播放',
+      '长按快进倍率',
+    ]) {
+      expect(tester.getTopLeft(find.text(title)).dx, left, reason: title);
+    }
+    await _shot(tester, 'v4-playback-menu');
+    await open(find.text('界面与快捷键'));
+    for (final prefix in ['chrome-visible', 'chrome-up', 'chrome-down']) {
+      final centers = {
+        for (final id in ChromeActionId.values)
+          tester.getCenter(find.byKey(ValueKey('$prefix-${id.name}'))).dx,
+      };
+      expect(centers, hasLength(1), reason: prefix);
+    }
+    await _shot(tester, 'v4-buttons');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('V2 沉浸设置的长按倍率入口截图', (tester) async {
     await tester.runAsync(_loadFonts);

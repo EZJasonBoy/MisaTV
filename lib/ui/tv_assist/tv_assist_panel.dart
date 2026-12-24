@@ -609,7 +609,7 @@ class _TvAssistPanelState extends State<TvAssistPanel> {
       ),
       const SizedBox(height: 8),
       Text(
-        '手机可以搜索、选片、方向、确认、返回、暂停/继续、音量和上下集。'
+        '手机可以搜索、选片、遥控播放，也可以在「弹幕匹配」中选择本集弹幕。'
         '导入、直播、节目单、字幕和播放推送仍需电视本机预览并确认。',
         style: theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.onSurface.withValues(alpha: 0.68),

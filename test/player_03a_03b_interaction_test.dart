@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:kniephos/app.dart';
 import 'package:kniephos/core/app_variant.dart';
 import 'package:kniephos/core/net/app_http.dart';
@@ -11,6 +14,7 @@ import 'package:kniephos/models/site_config.dart' show SiteConfig, SourceBean;
 import 'package:kniephos/models/viewer_identity.dart';
 import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/services/cms_source.dart';
+import 'package:kniephos/services/danmaku/danmaku.dart';
 import 'package:kniephos/services/diagnostics/play_diagnosis.dart';
 import 'package:kniephos/services/jar_spider_service.dart';
 import 'package:kniephos/services/js_spider_service.dart';
@@ -24,6 +28,7 @@ import 'package:kniephos/services/viewer/member_runtime.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/player_page.dart';
 import 'package:kniephos/ui/pages/player/player_sheet.dart';
+import 'package:kniephos/ui/widgets/danmaku_overlay.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
@@ -266,6 +271,145 @@ void main() {
     if (await supportDir.exists()) await supportDir.delete(recursive: true);
   });
 
+  testWidgets(
+    'Windows 弹幕手动纠错不被迟到的自动结果覆盖，换集后恢复自动匹配',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 800);
+      addTearDown(tester.view.reset);
+      final platform = _Platform();
+      VideoPlayerPlatform.instance = platform;
+      final app = await _makeApp();
+      await app.setDanmakuSettings(
+        app.danmakuSettings.copyWith(
+          enabled: true,
+          endpoints: const [
+            DanmakuEndpoint(name: '测试弹幕源', url: 'https://dm.test'),
+          ],
+          blockWords: const ['屏蔽'],
+        ),
+      );
+      final lateAuto = Completer<http.Response>();
+      final lateSearch = Completer<http.Response>();
+      http.Response response(Object data) => http.Response(
+        jsonEncode(data),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+      http.Response comments(String text) => response({
+        'comments': [
+          {'p': '3,1,16777215', 'm': text},
+          {'p': '4,1,16777215', 'm': '屏蔽这条'},
+        ],
+      });
+      var autoStarted = false;
+      final client = MockClient((request) async {
+        switch (request.url.path) {
+          case '/api/v2/search/anime':
+            if (request.url.queryParameters['keyword'] == '旧片名') {
+              return lateSearch.future;
+            }
+            final manual = request.url.queryParameters['keyword'] == '正确别名';
+            return response({
+              'animes': [
+                {
+                  'animeId': manual ? 2 : 1,
+                  'animeTitle': manual ? '正确版本' : '简介测试剧',
+                },
+              ],
+            });
+          case '/api/v2/bangumi/1':
+          case '/api/v2/bangumi/2':
+            final base = request.url.path.endsWith('/2') ? 20 : 10;
+            return response({
+              'bangumi': {
+                'episodes': [
+                  for (final ep in [1, 2])
+                    {'episodeId': base + ep, 'episodeNumber': ep},
+                ],
+              },
+            });
+          case '/api/v2/comment/11':
+            autoStarted = true;
+            return lateAuto.future;
+          case '/api/v2/comment/12':
+            return comments('第二集自动弹幕');
+          case '/api/v2/comment/21':
+            return response({'comments': []});
+          case '/api/v2/comment/22':
+            return comments('手动选中的弹幕');
+          default:
+            return http.Response('error', 404);
+        }
+      });
+      http.runWithClient(() => app.danmakuService, () => client);
+      addTearDown(client.close);
+      await tester.pumpWidget(_wrap(app, _page()));
+      await _pump(tester, 8);
+      platform.finishOpen(0);
+      await _pump(tester, 10);
+      expect(autoStarted, isTrue);
+      await _tap(tester, find.byTooltip('更多'));
+      await _tap(tester, find.byKey(const ValueKey('more-action-danmaku')));
+      await _tap(tester, find.text('搜索弹幕'));
+      final query = find.byKey(const ValueKey('danmaku-query'));
+      expect(tester.widget<TextField>(query).controller!.text, '简介测试剧');
+      await tester.enterText(query, '旧片名');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await _pump(tester, 2);
+      await tester.enterText(query, '正确别名');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await _pump(tester, 5);
+      lateSearch.complete(response({'animes': []}));
+      await _pump(tester, 2);
+      await _tap(tester, find.text('正确版本'));
+      final list = find.byType(Dialog);
+      Finder episode(int n) =>
+          find.descendant(of: list, matching: find.text('第$n集'));
+      await _tap(tester, episode(1));
+      expect(find.textContaining('未获取到弹幕'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('danmaku-episode-filter')),
+        '2',
+      );
+      await tester.pump();
+      expect(episode(1), findsNothing);
+      await _tap(tester, episode(2));
+      expect(find.textContaining('手动选择 · 正确版本 · 第2集 · 测试弹幕源'), findsOneWidget);
+      await _tap(tester, find.text('保存'));
+      DanmakuOverlay overlay() =>
+          tester.widget<DanmakuOverlay>(find.byType(DanmakuOverlay));
+      expect(overlay().items.single.text, '手动选中的弹幕');
+      lateAuto.complete(comments('迟到的自动弹幕'));
+      await _pump(tester, 6);
+      expect(overlay().items.single.text, '手动选中的弹幕');
+      await _tap(tester, find.byTooltip('更多'));
+      await _tap(tester, find.byKey(const ValueKey('more-action-danmaku')));
+      expect(find.textContaining('已屏蔽 1 条'), findsOneWidget);
+      await _tap(tester, find.text('重新自动匹配'));
+      await _tap(tester, find.text('取消'));
+      expect(overlay().items.single.text, '手动选中的弹幕');
+      // 待加载完成的提示消失后再操作倒计时按钮。
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(milliseconds: 350));
+      platform.emitPlaying(0, true);
+      await _pump(tester, 4);
+      platform.emitCompleted(0);
+      await _pump(tester, 6);
+      await _tap(tester, find.byKey(const Key('next-countdown-play-now')));
+      await tester.pump(const Duration(seconds: 9));
+      await _pump(tester, 15);
+      expect(platform.openedUris.last, contains('A2'));
+      platform.finishOpen(1);
+      await _pump(tester, 10);
+      expect(overlay().items.single.text, '第二集自动弹幕');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 3));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    skip: kMisaTv,
+  );
+
   group('03A 控制栏/窄窗/手机锁/快捷键（真实 PlayerPage）', () {
     testWidgets(
       'U1 桌面宽窗按钮齐全、可配置显隐与顺序；窄窗低频收进更多且返回/进度仍在',
@@ -345,6 +489,16 @@ void main() {
           find.byKey(const ValueKey('chrome-visible-danmaku')),
         );
         await _tap(tester, find.byKey(const ValueKey('chrome-up-speed')));
+        await _tap(tester, find.byKey(const ValueKey('chrome-up-volume')));
+        await _tap(
+          tester,
+          find.byKey(const ValueKey('chrome-visible-refresh')),
+        );
+        await _tap(tester, find.byKey(const ValueKey('chrome-visible-volume')));
+        await _tap(
+          tester,
+          find.byKey(const ValueKey('chrome-visible-quality')),
+        );
         expect(
           PlayerChromePrefs.load(app.store).isVisible(ChromeActionId.danmaku),
           isFalse,
@@ -357,6 +511,32 @@ void main() {
         // 关闭底部弹层（点击遮罩或返回）。
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await _pump(tester, 10);
+
+        for (final id in ['danmaku', 'refresh', 'volume']) {
+          expect(find.byKey(ValueKey('chrome-action-$id')), findsNothing);
+        }
+        expect(find.byTooltip('刷新（重新取流）'), findsNothing);
+        expect(quality, findsNothing);
+        await _tap(tester, find.byTooltip('更多'));
+        expect(
+          find.byKey(const ValueKey('more-action-quality')),
+          findsOneWidget,
+        );
+        await _tap(tester, find.text('界面与快捷键'));
+        for (final id in ['refresh', 'volume', 'quality']) {
+          await _tap(tester, find.byKey(ValueKey('chrome-visible-$id')));
+        }
+        await _tap(tester, find.byTooltip('关闭面板'));
+        expect(
+          tester.getCenter(find.byKey(const Key('chrome-action-volume'))).dx,
+          lessThan(
+            tester.getCenter(find.byKey(const Key('chrome-action-refresh'))).dx,
+          ),
+        );
+        expect(
+          tester.getCenter(find.byKey(const Key('chrome-action-speed'))).dx,
+          lessThan(tester.getCenter(quality).dx),
+        );
 
         // 窄窗：优先保留选集/倍速/更多/全屏，线路等低频项收进更多。
         tester.view.devicePixelRatio = 1.0;
@@ -373,10 +553,71 @@ void main() {
         await _tap(tester, find.byKey(const Key('narrow-more-button')));
         expect(find.text('更多'), findsWidgets);
         expect(find.byKey(const ValueKey('more-action-speed')), findsOneWidget);
+        await _tap(tester, find.text('界面与快捷键'));
+        final lines = find.byKey(const Key('chrome-visible-lines'));
+        expect(tester.widget<Switch>(lines).value, isFalse);
+        await _tap(tester, lines);
+        expect(tester.widget<Switch>(lines).value, isTrue);
+        await _tap(tester, find.byTooltip('关闭面板'));
+        expect(find.byKey(const Key('chrome-action-lines')), findsOneWidget);
+        expect(
+          PlayerChromePrefs.load(app.store).pinned,
+          contains(ChromeActionId.lines),
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _pump(tester, 4);
+        await tester.pumpWidget(_wrap(app, _page()));
+        await _pump(tester, 8);
+        platform.finishOpen(1);
+        await _pump(tester, 8);
+        expect(find.byKey(const Key('chrome-action-lines')), findsOneWidget);
+        expect(find.byKey(const Key('chrome-action-danmaku')), findsNothing);
+        await _tap(tester, find.byTooltip('更多'));
+        await _tap(tester, find.text('界面与快捷键'));
+        await _tap(tester, find.byKey(const Key('shortcut-restore-defaults')));
+        await _tap(tester, find.byTooltip('关闭面板'));
+        expect(find.byKey(const Key('chrome-action-lines')), findsNothing);
+        expect(PlayerChromePrefs.load(app.store).pinned, isEmpty);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(seconds: 3));
       },
       variant: TargetPlatformVariant.only(TargetPlatform.windows),
+      skip: kMisaTv,
+    );
+
+    testWidgets(
+      'U2 手机隐藏跳过、刷新和音量，片头片尾快捷键同步隐藏',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final platform = _Platform();
+        VideoPlayerPlatform.instance = platform;
+        final app = await _makeApp();
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(844, 390);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(_wrap(app, _page()));
+        await _pump(tester, 8);
+        platform.finishOpen(0);
+        await _pump(tester, 8);
+        expect(find.byIcon(Icons.first_page_rounded), findsOneWidget);
+        expect(find.byIcon(Icons.last_page_rounded), findsOneWidget);
+        await _tap(tester, find.byTooltip('更多'));
+        await _tap(tester, find.text('界面与快捷键'));
+        for (final id in ['skip', 'refresh', 'volume']) {
+          final toggle = find.byKey(ValueKey('chrome-visible-$id'));
+          expect(tester.widget<Switch>(toggle).value, isTrue);
+          await _tap(tester, toggle);
+        }
+        await _tap(tester, find.byTooltip('关闭面板'));
+        expect(find.byIcon(Icons.first_page_rounded), findsNothing);
+        expect(find.byIcon(Icons.last_page_rounded), findsNothing);
+        expect(find.byKey(const Key('chrome-action-refresh')), findsNothing);
+        expect(find.byKey(const Key('chrome-action-volume')), findsNothing);
+        expect(find.byTooltip('更多'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 3));
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
       skip: kMisaTv,
     );
 

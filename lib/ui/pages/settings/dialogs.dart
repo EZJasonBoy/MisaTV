@@ -1663,14 +1663,14 @@ Future<void> _editBufferSettings(BuildContext context, AppState app) async {
 
 /// 缓存容量上限：给固定档位，避免手填出离谱的值。
 Future<void> _pickStreamCacheSize(BuildContext context, AppState app) async {
-  const options = [256, 512, 1024, 2048, 4096, 8192];
+  final options = app.playerSettings.streamCacheOptions;
   final current = app.playerSettings.streamCacheMb;
   final picked = await showDialog<int>(
     context: context,
     builder: (ctx) => SimpleDialog(
       title: const Text('缓存容量上限'),
       children: [
-        for (final mb in options)
+        for (final (:label, value: mb) in options)
           SimpleDialogOption(
             onPressed: () => Navigator.of(ctx).pop(mb),
             child: Row(
@@ -1685,7 +1685,7 @@ Future<void> _pickStreamCacheSize(BuildContext context, AppState app) async {
                       : Theme.of(ctx).disabledColor,
                 ),
                 const SizedBox(width: 10),
-                Text(mb >= 1024 ? '${mb ~/ 1024} GB' : '$mb MB'),
+                Text(label),
               ],
             ),
           ),
@@ -1699,7 +1699,7 @@ Future<void> _pickStreamCacheSize(BuildContext context, AppState app) async {
   if (context.mounted) {
     _settingsSnack(
       context,
-      '缓存上限已设为 ${picked >= 1024 ? '${picked ~/ 1024} GB' : '$picked MB'}',
+      '缓存上限已设为 ${options.firstWhere((o) => o.value == picked).label}',
     );
   }
 }

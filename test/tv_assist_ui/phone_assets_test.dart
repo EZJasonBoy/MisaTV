@@ -42,6 +42,10 @@ void main() {
       'push-url',
       'pending-banner',
       'search-input',
+      'danmaku-query',
+      'danmaku-title',
+      'danmaku-episode',
+      'btn-danmaku-apply',
       'remote-card',
       'btn-playpause',
       'toast',
@@ -68,6 +72,7 @@ void main() {
       'submitSubtitle',
       'pushPlayback',
       'search',
+      'danmaku',
     ]) {
       expect(script, contains("'$action'"), reason: action);
     }

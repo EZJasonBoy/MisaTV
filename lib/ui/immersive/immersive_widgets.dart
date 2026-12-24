@@ -10,6 +10,7 @@ import '../../models/vod.dart';
 import '../../services/discover/cover_images.dart';
 import '../../services/fonts/hero_fonts.dart';
 import '../detail_opener.dart';
+import '../raw_play.dart';
 import '../spider_action_opener.dart';
 import '../widgets/hover_marquee_text.dart';
 import '../widgets/mouse_drag_scroll.dart';
@@ -1892,6 +1893,17 @@ void openImmersiveItem(
   bool autoPlay = false,
   bool fromStart = false,
 }) {
+  if (autoPlay && item.sourceKey.startsWith('media:')) {
+    unawaited(
+      openMediaServerHistory(
+        context,
+        sourceKey: item.sourceKey,
+        itemId: item.id,
+        fromStart: fromStart,
+      ),
+    );
+    return;
+  }
   final app = AppScope.of(context);
   if (shouldSearchInsteadOfDetail(
     item,

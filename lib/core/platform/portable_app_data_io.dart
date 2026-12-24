@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
@@ -274,7 +275,7 @@ class _WindowsPrefsApi {
   }
 
   int waitForSingleObject(Pointer<Void> handle) =>
-      _waitForSingleObject(handle, 0);
+      _waitForSingleObject(handle, _mutexTimeout.inMilliseconds);
 
   bool releaseMutex(Pointer<Void> handle) => _releaseMutex(handle) != 0;
 
@@ -306,31 +307,19 @@ class _WindowsPrefsApi {
 
 const _waitObject0 = 0;
 const _waitAbandoned0 = 0x80;
-const _waitTimeout = 0x102;
 const _mutexTimeout = Duration(seconds: 10);
-const _mutexPollInterval = Duration(milliseconds: 20);
 
-Future<Pointer<Void>?> _acquirePortablePrefsMutex(String name) async {
+// 仅在后台 isolate 调用。Win32 mutex 归线程所有，从获取到释放不能 await。
+Pointer<Void>? _acquirePortablePrefsMutex(String name) {
   try {
     final api = _WindowsPrefsApi.instance;
     final handle = api.createMutex(name);
     if (handle == null) return null;
 
     try {
-      final stopwatch = Stopwatch()..start();
-      while (stopwatch.elapsed < _mutexTimeout) {
-        final result = api.waitForSingleObject(handle);
-        if (result == _waitObject0 || result == _waitAbandoned0) return handle;
-        if (result != _waitTimeout) break;
-        // 非阻塞轮询后主动让出事件循环，避免 mutex 等待卡住 Flutter UI。
-        await Future<void>.delayed(_mutexPollInterval);
-      }
-    } catch (_) {
-      try {
-        api.closeHandle(handle);
-      } catch (_) {}
-      return null;
-    }
+      final result = api.waitForSingleObject(handle);
+      if (result == _waitObject0 || result == _waitAbandoned0) return handle;
+    } catch (_) {}
 
     try {
       api.closeHandle(handle);
@@ -348,10 +337,6 @@ void _releasePortablePrefsMutex(Pointer<Void> handle) {
   try {
     _WindowsPrefsApi.instance.closeHandle(handle);
   } catch (_) {}
-}
-
-class _PortablePrefsMutexUnavailable implements Exception {
-  const _PortablePrefsMutexUnavailable();
 }
 
 /// shared_preferences 的 Windows 实现固定读 `PathProviderWindows()`，不跟随
@@ -417,30 +402,30 @@ class PortablePrefsStore extends SharedPreferencesStorePlatform {
     return result;
   }
 
-  Future<T> _serialized<T>(
-    FutureOr<T> Function() action, {
-    FutureOr<T> Function()? withoutMutex,
-  }) {
-    return _serializedByRoot<T>(_rootId, () async {
-      if (!Platform.isWindows) return action();
-
-      final mutex = await _acquirePortablePrefsMutex(_mutexName);
-      if (mutex == null) {
-        // 读取仍可原子读取主文件；只是不落盘恢复，避免绕过写锁。
-        if (withoutMutex != null) return withoutMutex();
-        throw const _PortablePrefsMutexUnavailable();
+  // 播放期间每秒重读权限，每 5 秒保存进度。只发送路径和本次变更，
+  // 不捕获包含整份偏好缓存的 this；由 Isolate.run 移交最新快照。
+  static Future<Map<String, Object>?> _windowsTransaction(
+    String path,
+    bool Function(File, File)? replace,
+    void Function(Map<String, Object>)? update,
+  ) => Isolate.run(() {
+    final store = PortablePrefsStore._(path, replace);
+    final mutex = _acquirePortablePrefsMutex(store._mutexName);
+    if (mutex == null) {
+      // 无锁只能读，禁止恢复或覆盖主文件。
+      return update == null ? store._loadSync(persistRecovery: false) : null;
+    }
+    try {
+      final data = store._loadSync();
+      if (update != null) {
+        update(data);
+        if (!store._saveSync(data)) return null;
       }
-      try {
-        final result = action();
-        // Win32 mutex 归调用线程所有。Dart isolate 在 await 后可能迁移线程，
-        // 因此 Windows 事务在获取锁后必须同步完成，不能再插入异步文件 I/O。
-        if (result is Future<T>) return await result;
-        return result;
-      } finally {
-        _releasePortablePrefsMutex(mutex);
-      }
-    });
-  }
+      return data;
+    } finally {
+      _releasePortablePrefsMutex(mutex);
+    }
+  }, debugName: 'MisaTV portable preferences');
 
   Map<String, Object>? _decodePreferences(String raw) {
     final decoded = jsonDecode(raw);
@@ -564,16 +549,7 @@ class PortablePrefsStore extends SharedPreferencesStorePlatform {
     }
   }
 
-  Map<String, Object> _loadSync({
-    bool forceReload = false,
-    bool persistRecovery = true,
-  }) {
-    if (!forceReload) {
-      final cached = _cache;
-      if (cached != null) return cached;
-    }
-
-    final epoch = _cacheEpoch;
+  Map<String, Object> _loadSync({bool persistRecovery = true}) {
     final data = <String, Object>{};
     try {
       final file = _file;
@@ -610,46 +586,28 @@ class PortablePrefsStore extends SharedPreferencesStorePlatform {
     } catch (_) {
       // 损坏时按空偏好处理（与原插件一致）
     }
-    if (epoch == _cacheEpoch) _cache = data;
     return data;
   }
 
-  Future<bool> _mutateAsync(void Function(Map<String, Object>) update) async {
-    final epoch = _cacheEpoch;
-    // 写事务必须忽略旧 cache，在锁内读取其它实例/窗口刚落盘的数据。
-    final data = await _load(forceReload: true);
-    update(data);
-    final saved = await _save(data);
-    if (saved) {
-      if (epoch == _cacheEpoch) _cache = Map<String, Object>.from(data);
-    } else {
-      invalidateCache();
-    }
-    return saved;
-  }
-
-  bool _mutateSync(void Function(Map<String, Object>) update) {
-    final epoch = _cacheEpoch;
-    final data = _loadSync(forceReload: true);
-    update(data);
-    final saved = _saveSync(data);
-    if (saved) {
-      if (epoch == _cacheEpoch) _cache = Map<String, Object>.from(data);
-    } else {
-      invalidateCache();
-    }
-    return saved;
-  }
-
-  Future<bool> _mutate(void Function(Map<String, Object>) update) async {
-    try {
-      return await _serialized<bool>(
-        () => Platform.isWindows ? _mutateSync(update) : _mutateAsync(update),
-      );
-    } on _PortablePrefsMutexUnavailable {
-      return false;
-    }
-  }
+  Future<bool> _mutate(void Function(Map<String, Object>) update) =>
+      _serializedByRoot(_rootId, () async {
+        final epoch = _cacheEpoch;
+        // 写事务必须忽略旧 cache，在锁内读取其它实例/窗口刚落盘的数据。
+        Map<String, Object>? data;
+        if (Platform.isWindows) {
+          data = await _windowsTransaction(_rootPath, _replace, update);
+        } else {
+          data = await _load(forceReload: true);
+          update(data);
+          if (!await _save(data)) data = null;
+        }
+        if (data == null) {
+          invalidateCache();
+          return false;
+        }
+        if (epoch == _cacheEpoch) _cache = data;
+        return true;
+      });
 
   @override
   Future<bool> setValue(String valueType, String key, Object value) =>
@@ -708,19 +666,14 @@ class PortablePrefsStore extends SharedPreferencesStorePlatform {
   @override
   Future<Map<String, Object>> getAllWithParameters(
     GetAllParameters parameters,
-  ) {
-    Map<String, Object> readSync({bool persistRecovery = true}) =>
-        _filtered(_loadSync(persistRecovery: persistRecovery), parameters);
-    Future<Map<String, Object>> readAsync({
-      bool persistRecovery = true,
-    }) async =>
-        _filtered(await _load(persistRecovery: persistRecovery), parameters);
-
-    return _serialized<Map<String, Object>>(
-      () => Platform.isWindows ? readSync() : readAsync(),
-      withoutMutex: () => Platform.isWindows
-          ? readSync(persistRecovery: false)
-          : readAsync(persistRecovery: false),
-    );
-  }
+  ) => _serializedByRoot(_rootId, () async {
+    final cached = _cache;
+    if (cached != null) return _filtered(cached, parameters);
+    final epoch = _cacheEpoch;
+    final data = Platform.isWindows
+        ? (await _windowsTransaction(_rootPath, _replace, null))!
+        : await _load();
+    if (epoch == _cacheEpoch) _cache = data;
+    return _filtered(data, parameters);
+  });
 }

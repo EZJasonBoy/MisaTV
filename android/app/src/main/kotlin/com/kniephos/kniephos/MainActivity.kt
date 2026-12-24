@@ -54,6 +54,36 @@ class MainActivity : FlutterActivity() {
     private val importExecutor = Executors.newSingleThreadExecutor()
     private val tvBackups = TvBackupDownloads(this, importExecutor)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var restoreVideoRotation: Runnable? = null
+
+    // Flutter 已经按竖屏显示了上一页。系统恢复方向时，避免再次旋转这张画面。
+    // 跳切仅对全屏窗口生效，只在本次切换期间使用，之后还原原有窗口属性。
+    @Suppress("DEPRECATION")
+    private fun prepareVideoRotation() {
+        restoreVideoRotation?.let {
+            mainHandler.removeCallbacks(it)
+            it.run()
+        }
+        val fullscreen = WindowManager.LayoutParams.FLAG_FULLSCREEN
+        val previous = window.attributes.rotationAnimation
+        val wasFullscreen = (window.attributes.flags and fullscreen) != 0
+        window.attributes = window.attributes.apply {
+            rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
+            flags = flags or fullscreen
+        }
+        val restore = Runnable {
+            restoreVideoRotation = null
+            if (!isDestroyed) {
+                window.attributes = window.attributes.apply {
+                    rotationAnimation = previous
+                    if (!wasFullscreen) flags = flags and fullscreen.inv()
+                }
+            }
+        }
+        restoreVideoRotation = restore
+        mainHandler.postDelayed(restore, 700L)
+    }
+
     private var pendingDirectoryImport: MethodChannel.Result? = null
 
     /// 局域网设备发现用的组播锁：安卓 Wi-Fi 省电会过滤广播 / 组播 UDP，
@@ -516,6 +546,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        restoreVideoRotation?.let { mainHandler.removeCallbacks(it) }
+        restoreVideoRotation = null
         pendingDirectoryImport = null
         tvBackups.cancelPending()
         importExecutor.shutdownNow()
@@ -560,6 +592,14 @@ class MainActivity : FlutterActivity() {
                                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             }
                         }
+                        result.success(null)
+                    }
+                    "videoDisplayRotation" -> {
+                        @Suppress("DEPRECATION")
+                        result.success(windowManager.defaultDisplay.rotation)
+                    }
+                    "prepareVideoRotation" -> {
+                        prepareVideoRotation()
                         result.success(null)
                     }
                     "awaitVideoSurfaceDisposal" -> {

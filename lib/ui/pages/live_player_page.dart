@@ -203,12 +203,12 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     super.didChangeDependencies();
     if (_opened) return;
     _opened = true;
-    if (_isAndroid) _androidDisplay.claim();
+    if (_isAndroid) _androidDisplay.claim(context);
     final app = AppScope.of(context);
     _line = app.store.preferredLine(widget.bean, _channel, widget.initialLine);
     _immersiveMode = app.playerSettings.immersiveMode;
     // 移动端播放时自动横屏：进入直播播放器即请求横屏并隐藏系统栏（沉浸模式），
-    // 避免白色状态栏/导航条盖住播放器按键；退出时（dispose）恢复。
+    // 避免白色状态栏/导航条盖住播放器按键。
     if (_isMobile && app.playerSettings.autoLandscape) {
       unawaited(
         SystemChrome.setPreferredOrientations(<DeviceOrientation>[
@@ -538,6 +538,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   }
 
   Future<void> _open(LiveLine line, {bool autoSwitch = false}) async {
+    if (!mounted || _androidDisplay.closing) return;
     // 频道地址可能带 `@referer=...@user-agent=...` 形式的头（TVBox 常见写法）：
     // 直接丢给 Uri.parse 会得到一个无效地址，播放器只能报 invalid media。
     var cleanUrl = splitUrlHeadersClean(line.url);
@@ -673,6 +674,10 @@ class _LivePlayerPageState extends State<LivePlayerPage>
       controller.addListener(_onPlayerValue);
       diag?.stageStart(PlayStage.init);
       await controller.initialize();
+      if (seq != _openSeq || !mounted) {
+        cancelStale();
+        return;
+      }
       diag?.stageEnd(PlayStage.init);
       diag?.firstFrameUnavailable();
       attemptInitialized = true;
@@ -1186,14 +1191,31 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     if (next && announce) _toast('小窗模式：窗口已置顶，点画面显示控制');
   }
 
+  bool get _phoneFullscreenRoute =>
+      _isAndroid &&
+      !_tvSemantics &&
+      _landscapeUiApplied &&
+      widget.onExit == null;
+
   Future<void> _exitPage() async {
+    if (!mounted || _androidDisplay.closing) return;
     _diagLiveClosePlayback();
     final exit = widget.onExit;
     if (exit != null) {
       await exit();
       return;
     }
-    if (mounted) Navigator.of(context).pop();
+    if (_phoneFullscreenRoute) {
+      final controller = _controller;
+      controller?.removeListener(_onPlayerValue);
+      setState(() {
+        _openSeq++;
+        _controller = null;
+      });
+      _androidDisplay.popAndClose(context, controller);
+      return;
+    }
+    Navigator.of(context).pop();
   }
 
   void _requestExit() => unawaited(_exitPage());
@@ -1408,7 +1430,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         _androidDisplay.close(
           _controller,
           restoreBars: _landscapeUiApplied,
-          keepLandscape: _immersiveMode,
+          keepLandscape: _tvSemantics,
           restoreOrientation: true,
         ),
       );
@@ -1457,6 +1479,19 @@ class _LivePlayerPageState extends State<LivePlayerPage>
 
   @override
   Widget build(BuildContext context) {
+    if (!_phoneFullscreenRoute) return _buildPlayer(context);
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _requestExit();
+      },
+      child: _androidDisplay.closing
+          ? const SizedBox.expand()
+          : _buildPlayer(context),
+    );
+  }
+
+  Widget _buildPlayer(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
       body: AnimatedBuilder(
@@ -1699,7 +1734,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                                             tooltip: '退出软件',
                                             onPressed: closeAppWindow,
                                             icon: const Icon(
-                                              Icons.power_settings_new_rounded,
+                                              Icons.close_rounded,
                                               color: Colors.white,
                                             ),
                                           ),

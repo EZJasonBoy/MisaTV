@@ -1,12 +1,15 @@
 // MISA-06-01 V1/V2：长按画面按设置倍率临时加速，松手恢复；轻提示只在
 // 实际加速时出现在顶边，不遮挡画面中央。
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:kniephos/app.dart';
 import 'package:kniephos/core/app_variant.dart';
 import 'package:kniephos/core/net/app_http.dart';
@@ -16,6 +19,7 @@ import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/services/playback/tv_assist_action_router.dart';
 import 'package:kniephos/models/tv_assist_contract.dart';
 import 'package:kniephos/services/cms_source.dart';
+import 'package:kniephos/services/danmaku/danmaku.dart';
 import 'package:kniephos/services/jar_spider_service.dart';
 import 'package:kniephos/services/js_spider_service.dart';
 import 'package:kniephos/services/live_service.dart';
@@ -28,6 +32,7 @@ import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/services/viewer/member_runtime.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/player_page.dart';
+import 'package:kniephos/ui/widgets/danmaku_overlay.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -190,6 +195,121 @@ void main() {
         .setMockMethodCallHandler(windowChannel, null);
   });
 
+  testWidgets(kMisaTv ? '安卓 TV 手机协助只为本集开启弹幕' : '安卓手机可搜索、选择并保存本集弹幕', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = kMisaTv
+        ? const Size(1280, 720)
+        : const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final dir = Directory.systemTemp.createTempSync('misa-danmaku-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/video.mp4')..writeAsBytesSync([0, 1, 2]);
+    final app = await _app();
+    await app.setPlayerSettings(app.playerSettings.copyWith(useFfmpeg: false));
+    await app.setDanmakuSettings(
+      app.danmakuSettings.copyWith(
+        enabled: false,
+        endpoints: const [DanmakuEndpoint(name: '甲源', url: 'https://dm.test')],
+        blockWords: const ['skip'],
+      ),
+    );
+    final client = MockClient((request) async {
+      final data = switch (request.url.path) {
+        '/api/v2/search/anime' => {
+          'animes': [
+            {'animeId': 1, 'animeTitle': '手选作品'},
+          ],
+        },
+        '/api/v2/bangumi/1' => {
+          'bangumi': {
+            'episodes': [
+              {'episodeId': 21, 'episodeNumber': 2},
+            ],
+          },
+        },
+        '/api/v2/comment/21' => {
+          'comments': [
+            {'p': '1,1,0', 'm': '本集弹幕'},
+            {'p': '2,1,0', 'm': 'skip'},
+          ],
+        },
+        _ => throw StateError('未知请求'),
+      };
+      return http.Response(
+        jsonEncode(data),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+    http.runWithClient(() => app.danmakuService, () => client);
+    addTearDown(client.close);
+    final platform = _Platform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    await _openPlayer(tester, app, file.path);
+    platform.initialized();
+    Future<void> settle() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+    }
+
+    await settle();
+    if (kMisaTv) {
+      final scope = Object();
+      Future<TvAssistActionOutcome> send(String step, [int? batch]) =>
+          TvAssistActionRouter.dispatch(
+            TvAssistActionCommand(
+              requestId: step,
+              action: TvAssistAction.danmaku,
+              danmakuSession: (scope: scope, valid: () => true),
+              params: {
+                'step': step,
+                if (batch == null)
+                  'query': '测试'
+                else ...{
+                  'batch': batch,
+                  'index': 0,
+                },
+              },
+            ),
+          );
+      final titles = await send('search');
+      expect(titles.danmakuChoices?.labels, ['手选作品 · 甲源']);
+      final episodes = await send('episodes', titles.danmakuChoices!.batch);
+      expect(episodes.danmakuChoices?.labels, ['第2集']);
+      final result = await send('apply', episodes.danmakuChoices!.batch);
+      expect(result.executed, isTrue, reason: result.message);
+      await settle();
+    } else {
+      Future<void> tap(Finder finder) async {
+        await settle();
+        await tester.ensureVisible(finder);
+        await settle();
+        await tester.tap(finder);
+        await settle();
+      }
+
+      await tap(find.byKey(const Key('narrow-more-button')));
+      await tap(find.byTooltip('弹幕设置'));
+      await tap(find.text('搜索弹幕'));
+      await tap(find.text('手选作品'));
+      await tap(
+        find.descendant(of: find.byType(Dialog), matching: find.text('第2集')),
+      );
+      await tap(find.text('保存'));
+    }
+    final overlay = tester.widget<DanmakuOverlay>(find.byType(DanmakuOverlay));
+    expect(overlay.enabled, isTrue);
+    expect(overlay.items.single.text, '本集弹幕');
+    expect(app.danmakuSettings.enabled, !kMisaTv);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   for (final size in [const Size(844, 390), const Size(390, 844)]) {
     testWidgets(
       '安卓 $size 更多的开关和设置、锁定唤回与长按反馈',
@@ -275,7 +395,7 @@ void main() {
           } else {
             await tester.pump(const Duration(seconds: 1));
             await tester.pump(const Duration(milliseconds: 200));
-            expect(chip, findsNothing);
+            expect(chip, findsOneWidget);
             expect(platform.speeds.last, 2.5);
             await press.up();
           }
@@ -361,6 +481,46 @@ void main() {
       variant: TargetPlatformVariant.only(TargetPlatform.android),
     );
   }
+
+  testWidgets('鼠标按住画面时持续显示 1.75×，控制栏收起后取消也恢复原速', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(tester.view.reset);
+    final dir = Directory.systemTemp.createTempSync('misa-hold-mouse-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/video.mp4')..writeAsBytesSync([0, 1, 2]);
+    final app = await _app();
+    app.setPlayerSettings(
+      app.playerSettings.copyWith(holdToSpeedRate: 1.75, speed: 1.25),
+    );
+    final platform = _Platform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    await _openPlayer(tester, app, file.path);
+    platform.initialized();
+    await tester.pump(const Duration(milliseconds: 300));
+    final press = await tester.startGesture(
+      const Offset(350, 300),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(platform.speeds.last, 1.75);
+    final hint = find.text('1.75× 加速中');
+    expect(hint, findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(hint, findsOneWidget);
+    expect(tester.getCenter(hint).dy, lessThan(100));
+    expect(platform.speeds.last, 1.75);
+    await press.cancel();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(platform.speeds.last, 1.25);
+    expect(hint, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('设置 2× 时长按实际 2×，松手恢复 1×；提示在顶边不占中间', (tester) async {
     tester.view.devicePixelRatio = 1.0;

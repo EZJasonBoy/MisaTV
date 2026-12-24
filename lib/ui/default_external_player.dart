@@ -30,6 +30,7 @@ class DefaultExternalPlayer {
     required VodDetail detail,
     required String flag,
     required int index,
+    int? historyEpisodeIndex,
     required List<Episode> episodes,
     required PlayResult play,
     required int startMs,
@@ -202,7 +203,7 @@ class DefaultExternalPlayer {
         site: site,
         flag: flag,
         episodeName: episodeKey,
-        episodeIndex: index,
+        episodeIndex: historyEpisodeIndex ?? index,
         url: play.url,
         rawUrl: index >= 0 && index < episodes.length
             ? episodes[index].url

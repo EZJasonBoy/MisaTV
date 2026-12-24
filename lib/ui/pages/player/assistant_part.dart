@@ -932,12 +932,6 @@ extension _AssistantPart on _PlayerPageState {
         ),
       );
     }
-    // TV / 沉浸语义下选集与线路由遥控器菜单面板承载（避免与菜单重复入口）。
-    if (_tvSemantics &&
-        !kMisaTv &&
-        (id == ChromeActionId.episodes || id == ChromeActionId.lines)) {
-      return const SizedBox.shrink();
-    }
     final active = switch (id) {
       ChromeActionId.danmaku => _danmakuEnabled,
       ChromeActionId.subtitles => !_subtitleMuted && _subtitleStatus.isNotEmpty,
@@ -1014,7 +1008,7 @@ extension _AssistantPart on _PlayerPageState {
     _toast('已复制视频链接');
   }
 
-  Widget _phoneTrackTile(BuildContext sheet, ChromeActionId id) {
+  Widget _trackTile(BuildContext sheet, ChromeActionId id) {
     final danmaku = id == ChromeActionId.danmaku;
     final label = _chromeActionLabel(id);
     void settings() {
@@ -1035,7 +1029,7 @@ extension _AssistantPart on _PlayerPageState {
           key: ValueKey('more-action-${id.name}'),
           leading: Icon(_chromeActionIcon(id)),
           title: label,
-          subtitle: status,
+          subtitle: danmaku && !_androidPhone ? '$status · 搜索弹幕与显示设置' : status,
           onTap: settings,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1097,10 +1091,9 @@ extension _AssistantPart on _PlayerPageState {
           children: [
             for (final id in _chromePrefs.visibleOrder)
               if (id != ChromeActionId.quality && _chromeActionAvailable(id))
-                if (_androidPhone &&
-                    (id == ChromeActionId.danmaku ||
-                        id == ChromeActionId.subtitles))
-                  _phoneTrackTile(ctx, id)
+                if ((id == ChromeActionId.danmaku && !kMisaTv) ||
+                    (_androidPhone && id == ChromeActionId.subtitles))
+                  _trackTile(ctx, id)
                 else
                   PlayerSheetTile(
                     key: ValueKey('more-action-${id.name}'),
@@ -1233,10 +1226,94 @@ extension _AssistantPart on _PlayerPageState {
       builder: (sheetCtx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           Future<void> persistChrome(PlayerChromePrefs next) async {
-            _chromePrefs = next;
-            await next.save(_app.store);
-            if (mounted) _setState(() {});
-            if (ctx.mounted) setSheetState(() {});
+            if (!mounted || !ctx.mounted) return;
+            _setState(() => _chromePrefs = next);
+            setSheetState(() {});
+            if (!await next.save(_app.store) && mounted) {
+              _toast('按钮设置未能保存，本次播放仍然生效');
+            }
+          }
+
+          final theme = Theme.of(ctx);
+          final hintStyle = theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          );
+          final width = MediaQuery.sizeOf(ctx).width;
+          final bar = _rowChromeActions(
+            width:
+                width -
+                MediaQuery.paddingOf(context).horizontal -
+                2 * _barGutter(width),
+          );
+          final order = _chromePrefs.effectiveOrder;
+          final groups = {
+            '内容工具': _toolOrder,
+            '播放控制': order.where((id) => id.playbackControl).toList(),
+            '仅在「更多」显示': order.where((id) => id.menuOnly).toList(),
+          };
+
+          Widget actionRow(List<ChromeActionId> group, ChromeActionId id) {
+            final index = group.indexOf(id);
+            final available = _chromeActionAvailable(id);
+            final shown =
+                _chromePrefs.isVisible(id) &&
+                available &&
+                (id.playbackControl ||
+                    id.menuOnly ||
+                    bar.contains(id) ||
+                    (_isMobile && id == ChromeActionId.skip));
+            final hint = !available
+                ? id == ChromeActionId.audio
+                      ? '当前没有可切换的音轨'
+                      : '当前视频或内核不支持'
+                : id == ChromeActionId.settings
+                ? '固定入口'
+                : !shown && _chromePrefs.isVisible(id)
+                ? '已收进「更多」'
+                : null;
+            void move(int delta) {
+              final sorted = groups.values.expand((items) => items).toList();
+              unawaited(
+                persistChrome(
+                  _chromePrefs.copyWith(order: sorted).move(id, delta),
+                ),
+              );
+            }
+
+            return Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_chromeActionLabel(id)),
+                      if (hint != null) Text(hint, style: hintStyle),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  key: ValueKey('chrome-up-${id.name}'),
+                  tooltip: '上移${_chromeActionLabel(id)}',
+                  icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                  onPressed: index == 0 ? null : () => move(-1),
+                ),
+                IconButton(
+                  key: ValueKey('chrome-down-${id.name}'),
+                  tooltip: '下移${_chromeActionLabel(id)}',
+                  icon: const Icon(Icons.arrow_downward_rounded, size: 18),
+                  onPressed: index == group.length - 1 ? null : () => move(1),
+                ),
+                Switch(
+                  key: ValueKey('chrome-visible-${id.name}'),
+                  value: shown,
+                  onChanged: id == ChromeActionId.settings || !available
+                      ? null
+                      : (value) => unawaited(
+                          persistChrome(_chromePrefs.setVisible(id, value)),
+                        ),
+                ),
+              ],
+            );
           }
 
           return SingleChildScrollView(
@@ -1249,44 +1326,29 @@ extension _AssistantPart on _PlayerPageState {
                   style: Theme.of(ctx).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 4),
-                const Text(
-                  '诊断和播放设置位于「更多」。隐藏清晰度按钮后，仍可在「更多」中切换。',
-                  style: TextStyle(fontSize: 12),
+                Text(
+                  '箭头调整组内顺序。手动开启的工具在窄窗也会显示。隐藏清晰度后仍可在「更多」中切换。',
+                  style: hintStyle,
                 ),
-                for (final id in _chromePrefs.effectiveOrder)
-                  Row(
-                    children: [
-                      Expanded(child: Text(_chromeActionLabel(id))),
-                      IconButton(
-                        key: ValueKey('chrome-up-${id.name}'),
-                        icon: const Icon(Icons.arrow_upward_rounded, size: 18),
-                        onPressed: () {
-                          unawaited(persistChrome(_chromePrefs.move(id, -1)));
-                        },
+                for (final group in groups.entries) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12, bottom: 4),
+                    child: Text(
+                      group.key,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: theme.brightness == Brightness.dark
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurface,
                       ),
-                      IconButton(
-                        key: ValueKey('chrome-down-${id.name}'),
-                        icon: const Icon(
-                          Icons.arrow_downward_rounded,
-                          size: 18,
-                        ),
-                        onPressed: () {
-                          unawaited(persistChrome(_chromePrefs.move(id, 1)));
-                        },
-                      ),
-                      Switch(
-                        key: ValueKey('chrome-visible-${id.name}'),
-                        value: _chromePrefs.isVisible(id),
-                        onChanged: id == ChromeActionId.settings
-                            ? null
-                            : (v) {
-                                unawaited(
-                                  persistChrome(_chromePrefs.setVisible(id, v)),
-                                );
-                              },
-                      ),
-                    ],
+                    ),
                   ),
+                  for (final id in group.value)
+                    ConstrainedBox(
+                      key: ValueKey('chrome-row-${id.name}'),
+                      constraints: const BoxConstraints(minHeight: 46),
+                      child: actionRow(group.value, id),
+                    ),
+                ],
                 const Divider(),
                 Text('播放器快捷键', style: Theme.of(ctx).textTheme.titleMedium),
                 for (final id in PlayerShortcutId.values)

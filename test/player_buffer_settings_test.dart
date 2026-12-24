@@ -3,13 +3,25 @@ import 'package:kniephos/models/user_data.dart';
 
 void main() {
   group('播放缓冲 / 边播缓存设置', () {
-    test('默认值：预缓冲 1s、最大 15s、缓存关、上限 1 GB', () {
+    test('默认值：预缓冲 1s、最大 15s、缓存开、上限 1 GB，保留已有关闭选择', () {
       final settings = PlayerSettings.fromJson({});
       expect(settings.bufferMinSec, 1.0);
       expect(settings.bufferMaxSec, 15.0);
       expect(settings.bufferTuned, isFalse);
-      expect(settings.streamCache, isFalse);
+      expect(settings.streamCache, isTrue);
+      expect(const PlayerSettings().streamCache, isTrue);
+      expect(
+        PlayerSettings.fromJson({'streamCache': false}).streamCache,
+        isFalse,
+      );
       expect(settings.streamCacheMb, 1024);
+    });
+
+    test('播放设置可识别下载页自定义的容量，不重复或向下取整', () {
+      const settings = PlayerSettings(streamCacheMb: 1536);
+      final choices = settings.streamCacheOptions;
+      expect(choices.singleWhere((o) => o.value == 1536).label, '1536 MB');
+      expect(choices.singleWhere((o) => o.value == 1024).label, '1 GB');
     });
 
     test('没调过缓冲的旧配置升级到新默认值，调过的保持原样', () {
@@ -57,7 +69,7 @@ void main() {
       expect(settings.bufferMinSec, 0.2);
       expect(settings.bufferMaxSec, 120.0);
       expect(settings.streamCacheMb, 128);
-      expect(settings.streamCache, isFalse);
+      expect(settings.streamCache, isTrue);
     });
 
     test('copyWith 不传时保留已有缓冲设置', () {

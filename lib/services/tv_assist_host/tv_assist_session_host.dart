@@ -353,6 +353,7 @@ class TvAssistSessionHost {
     }
     switch (action) {
       case TvAssistAction.search:
+      case TvAssistAction.danmaku:
         return member.allowSearch;
       case TvAssistAction.submitImport:
       case TvAssistAction.submitLive:
@@ -457,6 +458,7 @@ class TvAssistSessionHost {
     TvAssistAction.volumeDown ||
     TvAssistAction.previousEpisode ||
     TvAssistAction.nextEpisode => TvAssistActionRouter.hasTarget,
+    TvAssistAction.danmaku => TvAssistActionRouter.mediaTarget != null,
     TvAssistAction.submitSubtitle =>
       TvAssistActionRouter.mediaTarget?.assistCanAcceptSubtitle == true,
     _ => true,

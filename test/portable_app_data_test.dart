@@ -47,6 +47,28 @@ void main() {
   File prefsFile() => File('${dir.path}/shared_preferences.json');
   File tempFile() => File('${dir.path}/shared_preferences.json.tmp');
 
+  test('Windows 进度写入和重读恢复都在后台完成', () async {
+    final caller = Isolate.current.controlPort;
+    final store = PortablePrefsStore(
+      dir.path,
+      replace: (file, temp) {
+        if (Isolate.current.controlPort == caller) return false;
+        temp.renameSync(file.path);
+        return true;
+      },
+    );
+    expect(await store.setValue('int', 'flutter.progress', 5000), isTrue);
+    expect((await store.getAll())['flutter.progress'], 5000);
+
+    // 模拟另一个窗口留下的待恢复文件，强制经过磁盘读取。
+    await prefsFile().delete();
+    await tempFile().writeAsString('{"flutter.progress":10000}');
+    store.invalidateCache();
+    expect((await store.getAll())['flutter.progress'], 10000);
+    expect(await prefsFile().exists(), isTrue);
+    expect(await tempFile().exists(), isFalse);
+  }, skip: !Platform.isWindows);
+
   group('原子写', () {
     test('写入后不残留 .tmp 文件', () async {
       final store = PortablePrefsStore(dir.path);

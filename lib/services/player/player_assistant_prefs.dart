@@ -781,7 +781,10 @@ enum ChromeActionId {
   settings,
   speed,
   refresh,
-  volume,
+  volume;
+
+  bool get playbackControl => this == refresh || this == volume;
+  bool get menuOnly => this == diagnosis || this == settings;
 }
 
 const List<ChromeActionId> kDefaultChromeOrder = [
@@ -804,10 +807,14 @@ class PlayerChromePrefs {
   const PlayerChromePrefs({
     this.order = kDefaultChromeOrder,
     this.hidden = const {},
+    this.pinned = const {},
   });
 
   final List<ChromeActionId> order;
   final Set<ChromeActionId> hidden;
+
+  /// 用户主动开启的工具在窄窗也保留。旧配置未指定时沿用自动折叠。
+  final Set<ChromeActionId> pinned;
 
   /// 有效顺序：保证设置入口永不被移除，未列出的动作补在末尾。
   List<ChromeActionId> get effectiveOrder {
@@ -834,9 +841,11 @@ class PlayerChromePrefs {
   PlayerChromePrefs copyWith({
     List<ChromeActionId>? order,
     Set<ChromeActionId>? hidden,
+    Set<ChromeActionId>? pinned,
   }) => PlayerChromePrefs(
     order: order ?? this.order,
     hidden: hidden ?? this.hidden,
+    pinned: pinned ?? this.pinned,
   );
 
   /// 上移 / 下移；越界忽略。
@@ -853,17 +862,21 @@ class PlayerChromePrefs {
   PlayerChromePrefs setVisible(ChromeActionId id, bool visible) {
     if (id == ChromeActionId.settings) return this;
     final next = Set<ChromeActionId>.of(hidden);
+    final keep = Set<ChromeActionId>.of(pinned);
     if (visible) {
       next.remove(id);
+      if (!id.playbackControl && !id.menuOnly) keep.add(id);
     } else {
       next.add(id);
+      keep.remove(id);
     }
-    return copyWith(hidden: next);
+    return copyWith(hidden: next, pinned: keep);
   }
 
   Map<String, dynamic> toJson() => {
     'order': [for (final id in effectiveOrder) id.name],
     'hidden': [for (final id in hidden) id.name],
+    'pinned': [for (final id in pinned) id.name],
   };
 
   static PlayerChromePrefs load(LocalStore store) {
@@ -899,9 +912,15 @@ class PlayerChromePrefs {
           }
         }
       }
+      final rawPinned = map['pinned'];
       return PlayerChromePrefs(
         order: order.isEmpty ? kDefaultChromeOrder : order,
         hidden: hidden,
+        pinned: {
+          if (rawPinned is List)
+            for (final id in ChromeActionId.values)
+              if (rawPinned.contains(id.name) && !hidden.contains(id)) id,
+        },
       );
     } catch (_) {
       return const PlayerChromePrefs();

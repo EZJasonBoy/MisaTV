@@ -31,7 +31,7 @@ const int danmakuMaxPerSource = 15;
 /// 全局番剧上限。
 const int danmakuMaxAnimes = 60;
 
-/// 弹幕 XML 内存缓存上限。
+/// 弹幕原文内存缓存上限。
 const int danmakuMaxCache = 200;
 
 class _HttpText {
@@ -129,6 +129,23 @@ class DanmakuService {
     return DanmakuSettings.fromJsonString(raw);
   }
 
+  /// 手动搜索先列出作品和来源，按用户输入原样查询，选定后才请求剧集。
+  Future<List<DanmakuAnime>> searchTitles(String keyword, {int? season}) async {
+    final query = keyword.trim();
+    if (query.isEmpty) return const [];
+    final endpoints = _availableEndpoints(settings.endpoints);
+    if (endpoints.isEmpty) return const [];
+    return _searchAnimes(query, endpoints, season);
+  }
+
+  Future<List<DanmakuCandidate>> episodesFor(DanmakuAnime anime) async =>
+      sortCandidatesByEp(await _expand(anime));
+
+  List<DanmakuEndpoint> _availableEndpoints(List<DanmakuEndpoint> all) => [
+    for (final e in all)
+      if (e.enabled && e.url.trim().isNotEmpty && !health.isCooling(e.url)) e,
+  ];
+
   /// 搜索候选（两级：作品名搜番剧 → 展开剧集列表）。
   ///
   /// `endpoints` 缺省 = 当前设置里已启用的接口。单源失败隔离（记冷却、返回其它源结果）。
@@ -139,11 +156,7 @@ class DanmakuService {
   }) async {
     final baseName = keyword.trim();
     if (baseName.isEmpty) return const [];
-    final all = endpoints ?? settings.endpoints;
-    final live = [
-      for (final e in all)
-        if (e.enabled && e.url.trim().isNotEmpty && !health.isCooling(e.url)) e,
-    ];
+    final live = _availableEndpoints(endpoints ?? settings.endpoints);
     if (live.isEmpty) return const [];
     for (final q in danmakuQueryCandidates(baseName)) {
       final animes = await _searchAnimes(q, live, season);
@@ -161,7 +174,7 @@ class DanmakuService {
     return const [];
   }
 
-  /// 按剧集候选拉弹幕（失败/空 → []；成功 XML 入内存缓存）。
+  /// 按剧集候选拉弹幕（失败/空 → []；仅缓存解析出弹幕的响应）。
   Future<List<DanmakuItem>> fetch(
     DanmakuCandidate candidate, {
     Duration? timeout,
@@ -169,13 +182,7 @@ class DanmakuService {
     if (candidate.episodeId <= 0 || candidate.source.trim().isEmpty) {
       return const [];
     }
-    final xml = await _comment(
-      candidate.source,
-      candidate.episodeId,
-      timeout: timeout,
-    );
-    if (xml.isEmpty) return const [];
-    return parseDanmakuResponse(xml);
+    return _comment(candidate.source, candidate.episodeId, timeout: timeout);
   }
 
   /// 纯函数：从搜索关键词 / 剧名推荐候选（RankAnimes + 集号匹配 + 集号升序）。
@@ -232,6 +239,28 @@ class DanmakuService {
       return a.index - b.index;
     });
     return [for (final x in items) x.candidate];
+  }
+
+  /// 仅自动匹配时排除明确不同的季或集。无集号的电影等仍可作为备选。
+  static List<DanmakuCandidate> autoCandidates(
+    List<DanmakuCandidate> candidates,
+    String keyword, {
+    required String ep,
+    int? season,
+  }) {
+    final ranked = rankCandidates(candidates, keyword, season: season, ep: ep);
+    final exact = <DanmakuCandidate>[];
+    final unnumbered = <DanmakuCandidate>[];
+    for (final c in ranked) {
+      final s = seasonOf(c.title) ?? seasonOf(c.episodeTitle);
+      if (season != null && s != null && s != season) continue;
+      if (candidateMatchesEp(c, ep)) {
+        exact.add(c);
+      } else if (epNumberOf(c) == null) {
+        unnumbered.add(c);
+      }
+    }
+    return [...exact, ...unnumbered];
   }
 
   /// 纯函数：解析 B 站 XML 弹幕。
@@ -341,16 +370,16 @@ class DanmakuService {
     }
   }
 
-  Future<String> _comment(
+  Future<List<DanmakuItem>> _comment(
     String source,
     int episodeId, {
     Duration? timeout,
   }) async {
     final base = normalizeEndpointBase(source);
-    if (base.isEmpty) return '';
+    if (base.isEmpty) return const [];
     final key = '$base|$episodeId';
     final hit = _cache[key];
-    if (hit != null) return hit;
+    if (hit != null) return parseDanmakuResponse(hit);
     try {
       final res = await _getText(
         joinApi(base, '/api/v2/comment/$episodeId?format=xml'),
@@ -358,16 +387,21 @@ class DanmakuService {
       );
       if (res.status != 200) throw StateError('HTTP ${res.status}');
       final text = res.body.trim();
-      if (!text.startsWith('<')) throw StateError('响应不是 XML');
+      if (!text.startsWith('<') &&
+          !text.startsWith('{') &&
+          !text.startsWith('[')) {
+        throw StateError('响应不是 XML 或 JSON');
+      }
+      final items = parseDanmakuResponse(text);
       health.markOk(base);
-      if (text.isNotEmpty) {
+      if (items.isNotEmpty) {
         if (_cache.length >= danmakuMaxCache) _cache.remove(_cache.keys.first);
         _cache[key] = text;
       }
-      return text;
+      return items;
     } catch (_) {
       health.markFail(base);
-      return '';
+      return const [];
     }
   }
 

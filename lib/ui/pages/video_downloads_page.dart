@@ -118,6 +118,11 @@ class _VideoDownloadsPageState extends State<VideoDownloadsPage> {
     bool nextChild;
     if (manager == null) {
       final app = AppScope.of(context);
+      if (widget.settingsStore == null) {
+        _settings = _settings.copyWith(
+          cacheQuotaMb: app.playerSettings.streamCacheMb,
+        );
+      }
       manager = app.videoDownloads;
       final member = app.activeViewerMember;
       nextMember =
@@ -173,11 +178,27 @@ class _VideoDownloadsPageState extends State<VideoDownloadsPage> {
           ? app.downloadSettingsFor(app.activeViewerId)
           : await _settingsStore?.load(member);
       if (!mounted || loaded == null || member != _memberId) return;
-      setState(() => _settings = loaded);
+      setState(
+        () => _settings = app == null
+            ? loaded
+            : loaded.copyWith(cacheQuotaMb: app.playerSettings.streamCacheMb),
+      );
     } catch (_) {}
   }
 
   Future<void> _saveSettings(DownloadSettings next) async {
+    if (widget.manager == null &&
+        widget.settingsStore == null &&
+        next.cacheQuotaMb != _settings.cacheQuotaMb) {
+      final app = AppScope.of(context);
+      final limit = next.cacheQuotaMb.clamp(128, 8192);
+      next = next.copyWith(cacheQuotaMb: limit);
+      unawaited(
+        app.setPlayerSettings(
+          app.playerSettings.copyWith(streamCacheMb: limit),
+        ),
+      );
+    }
     setState(() => _settings = next);
     await _settingsStore?.save(_memberId, next);
   }

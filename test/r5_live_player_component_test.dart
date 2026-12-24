@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
+import 'package:kniephos/core/app_variant.dart';
 import 'package:kniephos/core/net/app_http.dart';
 import 'package:kniephos/models/live.dart';
 import 'package:kniephos/models/site_config.dart';
@@ -19,6 +20,7 @@ import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/live_player_page.dart';
+import 'package:kniephos/ui/pages/player/android_video_release.dart';
 import 'package:kniephos/ui/widgets/play_diagnosis_panel.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -49,6 +51,8 @@ const _groups = [
 ];
 
 class _LivePlatform extends VideoPlayerPlatform {
+  _LivePlatform({this.completeDisposal = false});
+  final bool completeDisposal;
   final List<StreamController<VideoEvent>> _events = [];
   final List<String?> openedUris = [];
   final Map<int, int> playCalls = {};
@@ -59,7 +63,12 @@ class _LivePlatform extends VideoPlayerPlatform {
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async {
     final id = _events.length;
-    _events.add(StreamController<VideoEvent>());
+    // 换台测试需要注入延迟回调。退出测试则要在模拟时钟内完成取消订阅。
+    _events.add(
+      StreamController<VideoEvent>(
+        onCancel: completeDisposal ? () async {} : null,
+      ),
+    );
     openedUris.add(options.dataSource.uri);
     return id;
   }
@@ -200,6 +209,83 @@ void main() {
   });
 
   group('R5 真实 LivePlayerPage 组件路径（假后端）', () {
+    testWidgets(
+      'Android 直播立即返回频道页，系统保持横屏时自动撤销临时竖屏布局',
+      (tester) async {
+        final app = await _makeApp();
+        app.playerSettings = app.playerSettings.copyWith(autoLandscape: true);
+        final platform = _LivePlatform(completeDisposal: true);
+        VideoPlayerPlatform.instance = platform;
+        const device = MethodChannel('com.kniephos.kniephos/sleep_inhibitor');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        var restored = false;
+        messenger.setMockMethodCallHandler(device, (_) async => null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'SystemChrome.setPreferredOrientations') {
+            restored = (call.arguments as List).isEmpty;
+          }
+          return null;
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(device, null);
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+        });
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(412, 900);
+        addTearDown(tester.view.reset);
+        final navigator = GlobalKey<NavigatorState>();
+        await tester.pumpWidget(
+          AppScope(
+            state: app,
+            child: MaterialApp(
+              navigatorKey: navigator,
+              builder: (context, child) =>
+                  AndroidVideoReturnFrame(child: child!),
+              home: const Scaffold(body: Text('频道页')),
+            ),
+          ),
+        );
+        unawaited(
+          navigator.currentState!.push<void>(
+            MaterialPageRoute(
+              builder: (_) => LivePlayerPage(
+                bean: _bean,
+                channel: _ch1,
+                initialLine: channelLines(_ch1).first,
+                groups: _groups,
+                initialGroup: '分组',
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        tester.view.physicalSize = const Size(900, 412);
+        await _pump(tester, 20);
+        platform.finishOpen(0);
+        await _pump(tester, 10);
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        expect(restored, isTrue);
+        expect(find.byType(LivePlayerPage), findsNothing);
+        expect(
+          MediaQuery.orientationOf(tester.element(find.text('频道页'))),
+          Orientation.portrait,
+        );
+        await _pump(tester, 60);
+        expect(find.byType(LivePlayerPage), findsNothing);
+        expect(find.text('频道页'), findsOneWidget);
+        expect(
+          MediaQuery.orientationOf(tester.element(find.text('频道页'))),
+          Orientation.landscape,
+        );
+        expect(tester.takeException(), isNull);
+      },
+      skip: kMisaTv,
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+
     testWidgets('起播/缓冲/换台/旧回调/退出：当前频道与已归档频道统计互不覆盖，界面与统计一致', (tester) async {
       var now = 0;
       final recorder = PlayDiagnosisRecorder(clock: () => now);

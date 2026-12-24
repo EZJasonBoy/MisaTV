@@ -1,4 +1,5 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart'
@@ -9,6 +10,7 @@ import 'core/platform/window_service.dart';
 import 'core/theme/app_theme.dart';
 import 'state/app_state.dart';
 import 'ui/immersive/tv_assist_page.dart';
+import 'ui/pages/player/android_video_release.dart';
 import 'ui/shell/app_shell.dart';
 import 'ui/widgets/app_backdrop.dart';
 import 'ui/widgets/app_title_bar.dart';
@@ -240,6 +242,11 @@ class KniephosApp extends StatelessWidget {
                 fit: StackFit.expand,
                 children: [frame, const TvAssistControlBanner()],
               );
+              if (!kIsWeb &&
+                  !kMisaTv &&
+                  defaultTargetPlatform == TargetPlatform.android) {
+                return AndroidVideoReturnFrame(child: layered);
+              }
               return windowFrame(layered);
             },
             // 启动后检查 GitHub release，有新版本就弹窗（见 UpdateGate）。

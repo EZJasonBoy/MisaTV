@@ -60,7 +60,7 @@
           <strong id="tv-info">已连接电视</strong>
           <span id="remaining" class="remaining"></span>
         </div>
-        <p id="connected-hint" class="muted">可以在手机上搜索、选片和遥控；导入需在电视上确认。</p>
+        <p id="connected-hint" class="muted">可以搜索、选片、匹配弹幕和遥控播放。导入需在电视上确认。</p>
       </div>
 
       <div id="pending-banner" class="banner pending hidden" role="status" aria-live="polite">
@@ -190,6 +190,29 @@
         </form>
         <p id="search-status" class="status" role="status" aria-live="polite"></p>
       </section>
+
+      <details class="card tool" id="danmaku-card">
+        <summary>弹幕匹配</summary>
+        <p class="muted">先在电视上播放点播视频。手动选择只对本集生效，换集后沿用电视原来的弹幕设置。</p>
+        <form id="danmaku-form" autocomplete="off">
+          <label class="field">
+            <span>片名或别名</span>
+            <input id="danmaku-query" type="search" maxlength="80" enterkeyhint="search"
+                   placeholder="输入要匹配的片名" required>
+          </label>
+          <button id="btn-danmaku-search" class="primary" type="submit">搜索弹幕</button>
+        </form>
+        <label id="danmaku-title-field" class="field hidden">
+          <span>作品与弹幕来源</span>
+          <select id="danmaku-title"></select>
+        </label>
+        <label id="danmaku-episode-field" class="field hidden">
+          <span>选择集数</span>
+          <select id="danmaku-episode"></select>
+        </label>
+        <button id="btn-danmaku-apply" class="primary hidden" type="button">在电视上显示本集弹幕</button>
+        <p id="danmaku-status" class="status" role="status" aria-live="polite"></p>
+      </details>
 
       <section id="remote-card" class="card" aria-labelledby="remote-title">
         <h2 id="remote-title">遥控</h2>

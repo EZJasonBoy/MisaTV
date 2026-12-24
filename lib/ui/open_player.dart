@@ -31,6 +31,10 @@ Future<void> openVodPlayer(
   bool rootNavigator = false,
   bool forceEmbedded = false,
 }) async {
+  final historyIndex = session.persistentEpisodeIndex(
+    session.episodes,
+    session.episodeIndex,
+  );
   // 一起看观众必须用内嵌播放器：外部播放器 / 独立窗口没有房间状态监听，
   // 进度不会跟随房主，聊天和成员管理也不在。
   if (!forceEmbedded &&
@@ -42,6 +46,7 @@ Future<void> openVodPlayer(
       detail: session.detail,
       flag: session.flag,
       index: session.episodeIndex,
+      historyEpisodeIndex: historyIndex,
       episodes: session.episodes,
       play: session.initialPlay!,
       startMs: session.startPositionMs,
@@ -58,7 +63,7 @@ Future<void> openVodPlayer(
       detail: session.detail,
       site: session.site,
       flag: session.flag,
-      episodeIndex: session.episodeIndex,
+      episodeIndex: historyIndex,
       episodeName:
           session.episodeIndex >= 0 &&
               session.episodeIndex < session.episodes.length

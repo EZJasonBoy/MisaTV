@@ -83,6 +83,13 @@
     searchInput: $('search-input'),
     searchButton: $('btn-search'),
     searchStatus: $('search-status'),
+    dmForm: $('danmaku-form'),
+    dmQuery: $('danmaku-query'),
+    dmSearch: $('btn-danmaku-search'),
+    dmTitle: $('danmaku-title'),
+    dmEpisode: $('danmaku-episode'),
+    dmApply: $('btn-danmaku-apply'),
+    dmStatus: $('danmaku-status'),
     playPause: $('btn-playpause'),
     remoteStatus: $('remote-status'),
     toast: $('toast'),
@@ -122,6 +129,7 @@
   let importAbort = null;
   let importPending = false;
   let searchPending = false;
+  let dmPending = false;
   let lastSearchKey = '';
   let lastSearchAt = 0;
   let composing = false;
@@ -188,7 +196,7 @@
       ? `已连接 ${model.tvName}`
       : '已连接电视';
     ui.connectedHint.textContent = model.canControl
-      ? '可以在手机上搜索、选片和遥控；导入需在电视上确认。'
+      ? '可以搜索、选片、匹配弹幕和遥控播放。导入需在电视上确认。'
       : '电视尚未确认连接，暂时不能操作。';
     ui.importButton.disabled = !model.canControl || importPending;
     const contentBusy =
@@ -203,6 +211,7 @@
       if (button) button.disabled = contentBusy;
     }
     ui.searchButton.disabled = !model.canControl || model.protocolBlocked;
+    updateDanmakuControls();
     ui.playPause.disabled = !model.canControl || model.protocolBlocked;
     for (const button of document.querySelectorAll('[data-action]')) {
       button.disabled = !model.canControl || model.protocolBlocked;
@@ -395,6 +404,8 @@
   }
 
   function clearSessionTokens() {
+    ui.dmQuery.value = '';
+    resetDanmaku();
     // 结束/过期/断线后不再保留会话与待确认凭据，避免旧页面继续操作。
     model.sessionToken = '';
     model.pendingToken = '';
@@ -752,6 +763,79 @@
     if (importAbort) {
       importAbort.abort();
       importAbort = null;
+    }
+  }
+
+  function updateDanmakuControls() {
+    const busy = dmPending || !model.canControl || model.protocolBlocked;
+    for (const field of [ui.dmQuery, ui.dmSearch, ui.dmTitle, ui.dmEpisode]) {
+      field.disabled = busy;
+    }
+    ui.dmApply.disabled = busy || !ui.dmEpisode.value;
+  }
+
+  function resetDanmaku(episodesOnly = false) {
+    if (!episodesOnly) {
+      ui.dmTitle.replaceChildren();
+      $('danmaku-title-field').classList.add('hidden');
+    }
+    ui.dmEpisode.replaceChildren();
+    $('danmaku-episode-field').classList.add('hidden');
+    ui.dmApply.classList.add('hidden');
+    setStatus(ui.dmStatus, '');
+    updateDanmakuControls();
+  }
+
+  async function danmakuStep(step) {
+    if (dmPending || !model.canControl || model.protocolBlocked || preview) return;
+    const search = step === 'search';
+    const apply = step === 'apply';
+    if (!apply) resetDanmaku(!search);
+    const select = apply ? ui.dmEpisode : ui.dmTitle;
+    const query = ui.dmQuery.value.trim();
+    if (search && !query) {
+      setStatus(ui.dmStatus, '请输入片名或别名', 'error');
+      return;
+    }
+    if (!search && !select.value) return;
+    const args = search ? {step, query} : {
+      step, batch: Number(select.dataset.batch), index: Number(select.value),
+    };
+    dmPending = true;
+    updateDanmakuControls();
+    setStatus(ui.dmStatus, search ? '正在搜索弹幕…' : apply ? '电视正在加载弹幕…' : '正在获取剧集…');
+    try {
+      const response = await sendAction('danmaku', args, {statusElement: ui.dmStatus});
+      if (!model.canControl || response.__stale) return;
+      if (!response.ok) {
+        setStatus(ui.dmStatus, response.message || reasonText(response.reason), 'error');
+        return;
+      }
+      if (apply) {
+        resetDanmaku();
+        setStatus(ui.dmStatus, response.message, 'ok');
+        return;
+      }
+      const {batch, labels} = response.payload || {};
+      if (!Number.isInteger(batch) || !Array.isArray(labels) || !labels.length) {
+        setStatus(ui.dmStatus, '没有匹配结果，请换个片名或来源。', 'error');
+        return;
+      }
+      const target = search ? ui.dmTitle : ui.dmEpisode;
+      target.dataset.batch = String(batch);
+      const hint = search ? '请选择作品和来源' : '请选择对应剧集';
+      target.replaceChildren(new Option(hint, ''));
+      for (const [index, label] of labels.entries()) {
+        target.add(new Option(label, String(index)));
+      }
+      $(search ? 'danmaku-title-field' : 'danmaku-episode-field').classList.remove('hidden');
+      if (!search) ui.dmApply.classList.remove('hidden');
+      setStatus(ui.dmStatus, hint);
+    } catch (_) {
+      setStatus(ui.dmStatus, '获取弹幕失败，请检查连接后重试。', 'error');
+    } finally {
+      dmPending = false;
+      updateDanmakuControls();
     }
   }
 
@@ -1154,6 +1238,10 @@
   }
 
   function setupPreview() {
+    ui.dmForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      setStatus(ui.dmStatus, '连接电视后可搜索并选择本集弹幕。');
+    });
     const stage = params.get('stage') || 'connected';
     const code = params.get('code') || '482913';
     ui.shortCode.value = code;
@@ -1300,6 +1388,17 @@
     ui.subtitleForm.addEventListener('submit', submitSubtitle);
     ui.pushForm.addEventListener('submit', submitPush);
     ui.searchForm.addEventListener('submit', submitSearch);
+    ui.dmForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      danmakuStep('search');
+    });
+    ui.dmQuery.addEventListener('input', () => resetDanmaku());
+    ui.dmQuery.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && event.isComposing) event.preventDefault();
+    });
+    ui.dmTitle.addEventListener('change', () => danmakuStep('episodes'));
+    ui.dmEpisode.addEventListener('change', updateDanmakuControls);
+    ui.dmApply.addEventListener('click', () => danmakuStep('apply'));
     ui.searchInput.addEventListener('compositionstart', () => {
       composing = true;
     });

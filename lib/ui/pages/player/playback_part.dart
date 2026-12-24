@@ -83,9 +83,9 @@ extension _PlayerPlaybackExt on _PlayerPageState {
                   Navigator.of(ctx).pop();
                   unawaited(_togglePauseIntroPref());
                 },
-                secondary: const Icon(Icons.info_outline_rounded),
-                title: const Text('暂停时显示简介'),
-                subtitle: const Text('默认关闭，不覆盖原有暂停行为；开启后暂停时展示已有简介/演员'),
+                leading: const Icon(Icons.info_outline_rounded),
+                title: '暂停时显示简介',
+                subtitle: '默认关闭，不覆盖原有暂停行为；开启后暂停时展示已有简介/演员',
               ),
               PlayerSheetSwitchTile(
                 value: _assistantPrefs.timelinePreview,
@@ -93,9 +93,9 @@ extension _PlayerPlaybackExt on _PlayerPageState {
                   Navigator.of(ctx).pop();
                   unawaited(_toggleTimelinePreviewPref());
                 },
-                secondary: const Icon(Icons.photo_library_outlined),
-                title: const Text('时间轴缩略图预览'),
-                subtitle: const Text('悬停/拖动进度条显示时间点预览；关闭后保留时间提示与原定位'),
+                leading: const Icon(Icons.photo_library_outlined),
+                title: '时间轴缩略图预览',
+                subtitle: '悬停/拖动进度条显示时间点预览；关闭后保留时间提示与原定位',
               ),
               item(
                 icon: Icons.download_rounded,
@@ -122,15 +122,12 @@ extension _PlayerPlaybackExt on _PlayerPageState {
                   Navigator.of(ctx).pop();
                   _toast(value ? '已开启无痕播放：本次不写观看历史' : '已关闭无痕播放');
                 },
-                secondary: const Icon(Icons.visibility_off_outlined),
-                title: const Text('无痕播放'),
-                subtitle: Text(
-                  _app.playerSettings.incognito
-                      ? '功能中的无痕模式已开启；这里的开关只对本次播放生效'
-                      : '本次播放不写入观看历史，也不更新断点进度',
-                ),
+                leading: const Icon(Icons.visibility_off_outlined),
+                title: '无痕播放',
+                subtitle: _app.playerSettings.incognito
+                    ? '功能中的无痕模式已开启；这里的开关只对本次播放生效'
+                    : '本次播放不写入观看历史，也不更新断点进度',
               ),
-              const SizedBox(height: 6),
               item(
                 icon: Icons.fast_forward_rounded,
                 title: '长按快进倍率',

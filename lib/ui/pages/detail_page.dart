@@ -1809,7 +1809,7 @@ class _TopBar extends StatelessWidget {
               IconButton(
                 tooltip: '退出软件',
                 onPressed: closeAppWindow,
-                icon: const Icon(Icons.power_settings_new_rounded),
+                icon: const Icon(Icons.close_rounded),
               ),
           ],
         ),

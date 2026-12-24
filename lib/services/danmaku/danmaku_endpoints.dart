@@ -151,7 +151,7 @@ int seasonRankOf(String title, [int? season]) {
   return t == season ? 0 : 2;
 }
 
-/// 候选番剧排序 + 去重（同来源同名的只留首个）：
+/// 候选番剧排序 + 去重（保留同名但剧集列表不同的版本）：
 /// 档 0 = 净化后完全同名；档 1 = 一方包含另一方；档 2 = 其它。
 /// 给了期望季号时同季排前、不同季排后；同档同季内 `episodeCount` 多者优先。
 List<DanmakuAnime> rankDanmakuAnimes(
@@ -164,7 +164,7 @@ List<DanmakuAnime> rankDanmakuAnimes(
   final items = <_RankedAnime>[];
   for (var idx = 0; idx < list.length; idx++) {
     final a = list[idx];
-    final key = '${a.source}::${a.title}';
+    final key = '${a.source}::${a.bangumiId}::${a.title}';
     if (!seen.add(key)) continue;
     final t = cleanTitle(a.title);
     final rank = (k.isEmpty || t.isEmpty)

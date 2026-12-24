@@ -1,18 +1,20 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
+
+import '../download/download_file_ops.dart' show freeDiskBytes;
 
 /// 播放中继的磁盘缓存。
 ///
 /// 「边播边缓存」把播放器已经下行的分片顺手写到本地：重新拖回看过的位置、
 /// 或者第二天重看同一集时，直接读盘不再回源。
 ///
-/// 只缓存**整段 GET 的小文件**（HLS 分片、封面图之类）：
-/// 带 Range 的请求、m3u8 清单、gzip 响应、以及超过 [maxEntryBytes] 的响应
-/// 都不进缓存 —— 大文件交给播放器自己的内存缓冲，免得一轮播放就把盘塞满。
+/// 完整小文件、分片、视频字节区间和预加载的开头共用同一份配额。
+/// 区间只允许按真实偏移读取，绝不作为完整影片交给离线下载。
 ///
 /// MISA-05-01 起增加：
 /// - 完整性与校验信息（长度 + SHA-256 + complete/persistable 标记）；
@@ -36,8 +38,51 @@ class StreamDiskCache {
   /// 容量上限（MB），超出按「最久未使用」淘汰。
   final int Function() limitMb;
 
-  /// 单条上限：分片一般 2–8MB，超过 64MB 的多半是整片 MP4，不缓存。
+  /// 完整条目的上限。更大的视频和区间响应按 blockBytes 分块。
   static const int maxEntryBytes = 64 * 1024 * 1024;
+  static const int blockBytes = 4 * 1024 * 1024;
+
+  final _blocks = <String, Map<String, ({int offset, int total})>>{};
+  final _blockResources = <String, String>{};
+  final _writing = <String, int>{};
+  final _readers = <String, int>{};
+  Future<void> _maintenance = Future.value();
+  int get _limit => limitMb() * 1024 * 1024;
+  int get _reserved => _writing.values.fold(0, (a, b) => a + b);
+
+  /// 串行复核配额。只读取待淘汰项的保留标记，不在每次转发前扫描全盘。
+  Future<void> trim({bool rescan = false}) {
+    return _maintenance = _maintenance
+        .then((_) async {
+          if (dir.isEmpty) return;
+          if (rescan && _indexed && _writing.isEmpty) _indexed = false;
+          await _ensureIndex();
+          final limit = _limit;
+          if (limit <= 0 || _bytes + _reserved <= limit) return;
+          final paths = _sizes.keys.toList()
+            ..sort((a, b) => _touched[a]!.compareTo(_touched[b]!));
+          // 每次多留少量余地，避免每写一个分片就重新排序。
+          final target = limit - limit ~/ 20;
+          for (final path in paths) {
+            if (_bytes + _reserved <= target) break;
+            final key = _keyOfPath(path);
+            if (_writing.containsKey(key) || isPinned(key)) continue;
+            final meta = await _readMetaMap(key);
+            if (meta['retained'] == true) {
+              _retained.add(key);
+              continue;
+            }
+            if (_isProtectedPath(path) || _writing.containsKey(key)) continue;
+            final removed = await _deleteEntry(File(path));
+            if (removed > 0 || !await File(path).exists()) {
+              _removeFromIndex(path);
+            }
+          }
+        })
+        .catchError((_) {
+          // 缓存目录暂时不可用时不能影响播放。
+        });
+  }
 
   final Map<String, int> _sizes = {};
 
@@ -99,7 +144,24 @@ class StreamDiskCache {
   }
 
   bool _isCacheTmpName(String name) =>
-      RegExp(r'^[0-9a-f]{40}\.tmp$').hasMatch(name);
+      RegExp(r'^[0-9a-f]{40}(?:\.\d+\.\d+)?\.tmp$').hasMatch(name);
+
+  // Windows 主窗口与独立播放器使用同一目录。不要清掉同一进程另一引擎的在途写入。
+  bool _activeTemp(String name) =>
+      _writing.containsKey(name.substring(0, 40)) ||
+      name.startsWith('.$pid.', 40);
+
+  Stream<File> _cacheFiles(Directory root) async* {
+    final shard = RegExp(r'^[0-9a-f]{2}$');
+    await for (final folder in root.list(followLinks: false)) {
+      if (folder is! Directory || !shard.hasMatch(p.basename(folder.path))) {
+        continue;
+      }
+      await for (final entity in folder.list(followLinks: false)) {
+        if (entity is File) yield entity;
+      }
+    }
+  }
 
   bool _isCacheEntryLayout(String path) {
     final name = _keyOfPath(path);
@@ -149,7 +211,7 @@ class StreamDiskCache {
 
   bool _isProtectedPath(String path) {
     final key = _keyOfPath(path);
-    return _pinned.contains(key) || _retained.contains(key);
+    return isPinned(key) || _retained.contains(key);
   }
 
   /// `downloads/` 是播放器「下载视频」的落盘目录：它和缓存共用同一个根路径，
@@ -164,7 +226,7 @@ class StreamDiskCache {
   /// 扫描期间的请求不再阻塞等待（见 [open]），最多是暂时不参与淘汰。
   void warmUp() {
     if (dir.isEmpty || _indexed) return;
-    unawaited(_ensureIndex());
+    unawaited(trim());
   }
 
   Future<void> _ensureIndex() {
@@ -180,10 +242,13 @@ class StreamDiskCache {
 
   Future<void> _buildIndex() async {
     try {
+      final previousTouches = Map.of(_touched);
       _sizes.clear();
       _touched.clear();
       _types.clear();
       _sha.clear();
+      _blocks.clear();
+      _blockResources.clear();
       _retained.clear();
       _bytes = 0;
       _indexedDir = dir;
@@ -193,11 +258,7 @@ class StreamDiskCache {
         return;
       }
       // 不跟随目录链接/目录联接：避免把缓存根外的文件当成条目或误删。
-      await for (final entity in root.list(
-        recursive: true,
-        followLinks: false,
-      )) {
-        if (entity is! File) continue;
+      await for (final entity in _cacheFiles(root)) {
         final path = entity.path;
         if (!_insideDir(path)) continue;
         // 下载目录与缓存共用根路径，但不能被当成缓存条目索引 / 淘汰。
@@ -208,11 +269,8 @@ class StreamDiskCache {
           // 不触碰外部文件、链接或目录。
           if (_isCacheTmpLayout(path) && await _isSafeRegularFile(path)) {
             try {
-              final stat = await entity.stat();
+              if (_activeTemp(name)) continue;
               await entity.delete();
-              _bytes = _bytes;
-              // 不把临时文件计入占用，直接清理。
-              if (stat.size < 0) continue;
             } catch (_) {}
           }
           continue;
@@ -226,12 +284,25 @@ class StreamDiskCache {
         if (_sizes.containsKey(path)) continue;
         try {
           final stat = await entity.stat();
-          if (stat.size <= 0) continue;
+          if (stat.size <= 0 || _sizes.containsKey(path)) continue;
           _sizes[path] = stat.size;
-          _touched[path] = _touched[path] ?? stat.modified;
+          _touched[path] ??= previousTouches[path] ?? stat.modified;
           _bytes += stat.size;
           final key = _keyOfPath(path);
           final meta = await _readMetaMap(key);
+          final resource = meta['resource'];
+          final offset = meta['offset'];
+          final total = meta['total'];
+          if (resource is String &&
+              offset is int &&
+              total is int &&
+              meta['complete'] == true &&
+              meta['length'] == stat.size &&
+              offset >= 0 &&
+              offset + stat.size <= total &&
+              key == _blockKey(resource, offset, stat.size, total)) {
+            _indexBlock(key, resource, offset, total);
+          }
           final type = meta['type'];
           if (type is String && type.trim().isNotEmpty) {
             _types[path] = type.trim();
@@ -248,7 +319,81 @@ class StreamDiskCache {
     }
   }
 
-  /// 命中则返回可读条目，并把 mtime 刷新（LRU 不误删仍在用的分片）。
+  static String _blockKey(String resource, int offset, int length, int total) =>
+      keyOf('block:$resource:$offset:$length:$total');
+
+  void _indexBlock(String key, String resource, int offset, int total) {
+    _blockResources[key] = resource;
+    (_blocks[resource] ??= {})[key] = (offset: offset, total: total);
+  }
+
+  /// 只记录资源摘要和区间，不保存取流地址、临时签名或请求头。
+  Future<bool> storeBlock(
+    String resource,
+    List<int> bytes, {
+    required int offset,
+    required int total,
+    required String type,
+    required String owner,
+  }) async {
+    if (!enabled() ||
+        bytes.isEmpty ||
+        bytes.length > blockBytes ||
+        offset < 0 ||
+        offset + bytes.length > total ||
+        !RegExp(r'^[0-9a-f]{40}$').hasMatch(resource)) {
+      return false;
+    }
+    final key = _blockKey(resource, offset, bytes.length, total);
+    final writer = await open(
+      key,
+      contentType: type,
+      length: bytes.length,
+      owner: owner,
+      notPersistableReason: '视频区间或预加载开头，不能转为整集',
+      block: (resource: resource, offset: offset, total: total),
+    );
+    if (writer == null) return false;
+    // 分批校验，避免整块哈希长时间占用播放器所在的 isolate。
+    const step = 128 * 1024;
+    for (var i = 0; i < bytes.length; i += step) {
+      final end = (i + step).clamp(0, bytes.length);
+      writer.add(
+        bytes is Uint8List
+            ? Uint8List.sublistView(bytes, i, end)
+            : bytes.sublist(i, end),
+      );
+      if (end < bytes.length) await Future<void>.delayed(Duration.zero);
+    }
+    await writer.commit();
+    return writer.committed;
+  }
+
+  Future<({StreamCacheEntry entry, int offset, int total})?> lookupBlock(
+    String resource,
+    int start,
+    int? end,
+  ) async {
+    if (!enabled()) return null;
+    final blocks = _blocks[resource];
+    if (blocks == null) return null;
+    for (final key in blocks.keys.toList().reversed) {
+      final info = blocks[key];
+      if (info == null || start < info.offset) continue;
+      final length = _sizes[_pathOfKey(key)] ?? 0;
+      final stop = info.offset + length;
+      if (start >= stop || (end != null && end >= stop && stop < info.total)) {
+        continue;
+      }
+      final entry = await lookup(key);
+      if (entry != null && entry.length == length) {
+        return (entry: entry, offset: info.offset, total: info.total);
+      }
+    }
+    return null;
+  }
+
+  /// 命中则返回可读条目，并刷新内存里的访问时间。
   Future<StreamCacheEntry?> lookup(String key) async {
     if (dir.isEmpty || !enabled()) return null;
     final file = _entry(key);
@@ -363,29 +508,43 @@ class StreamDiskCache {
     String notPersistableReason = '',
     bool wholeResource = false,
     String owner = '',
+    ({String resource, int offset, int total})? block,
   }) async {
     if (dir.isEmpty || !enabled()) return null;
     if (length <= 0 || length > maxEntryBytes) return null;
     if (!RegExp(r'^[0-9a-f]{40}$').hasMatch(key)) return null;
-    if (_indexed) {
-      // 索引已就绪：淘汰只动内存记账，文件删除异步进行，不占取流路径。
-      // 其他实例可能刚修改了保留标记，淘汰前先刷新，避免误删保留项。
-      await refreshRetention();
-      _evictFor(length);
-    } else {
-      // 首次启用 / 刚启动：后台补索引，本次分片先照常落盘。
-      // 若在这里 await 整目录扫描，首片会被拖住几百毫秒到数秒。
-      unawaited(_ensureIndex());
+    if (_writing.containsKey(key) || (_limit > 0 && length > _limit)) {
+      return null;
     }
+    _writing[key] = length;
     final entry = _entry(key);
     try {
+      if (!_indexed) unawaited(_ensureIndex());
+      if (await entry.exists()) {
+        _writing.remove(key);
+        return null;
+      }
+      if (_indexed && _limit > 0 && _bytes + _reserved > _limit) {
+        await trim();
+        // 保留项或读者占满配额时跳过本次缓存，继续正常转发。
+        if (_bytes + _reserved > _limit) {
+          _writing.remove(key);
+          return null;
+        }
+      }
+      final available = await freeDiskBytes(dir);
+      if (available != null && available < _reserved + 128 * 1024 * 1024) {
+        _writing.remove(key);
+        return null;
+      }
       final parent = entry.parent;
       if (!_readyDirs.contains(parent.path)) {
         await parent.create(recursive: true);
         _readyDirs.add(parent.path);
       }
-      final tmp = File('${entry.path}.tmp');
-      if (await tmp.exists()) await tmp.delete();
+      final tmp = File(
+        '${entry.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
+      );
       return StreamCacheWriter._(
         cache: this,
         key: key,
@@ -398,29 +557,11 @@ class StreamDiskCache {
         notPersistableReason: notPersistableReason,
         wholeResource: wholeResource,
         owner: owner,
+        block: block,
       );
     } catch (_) {
+      _writing.remove(key);
       return null;
-    }
-  }
-
-  void _evictFor(int incoming) {
-    final limit = limitMb() * 1024 * 1024;
-    if (limit <= 0 || _bytes + incoming <= limit) return;
-    // 按内存里记录的访问时间排序，不再逐个 stat 文件 —— 这一步在每个分片
-    // 落盘前都会跑，全量磁盘 IO 会把边播缓存本身变成新的卡顿源。
-    final paths = _sizes.keys.where((path) => !_isProtectedPath(path)).toList()
-      ..sort((a, b) {
-        final ta = _touched[a];
-        final tb = _touched[b];
-        if (ta == null && tb == null) return 0;
-        if (ta == null) return -1;
-        if (tb == null) return 1;
-        return ta.compareTo(tb);
-      });
-    for (final path in paths) {
-      if (_bytes + incoming <= limit) break;
-      _drop(path);
     }
   }
 
@@ -433,6 +574,12 @@ class StreamDiskCache {
   }
 
   void _removeFromIndex(String path) {
+    final key = _keyOfPath(path);
+    final resource = _blockResources.remove(key);
+    if (resource != null) {
+      _blocks[resource]?.remove(key);
+      if (_blocks[resource]?.isEmpty == true) _blocks.remove(resource);
+    }
     final size = _sizes.remove(path);
     _touched.remove(path);
     _types.remove(path);
@@ -447,10 +594,13 @@ class StreamDiskCache {
     try {
       final stat = await file.stat();
       if (stat.type == FileSystemEntityType.file) {
+        if (isPinned(_keyOfPath(file.path))) return 0;
         await file.delete();
         reclaimed += stat.size;
       }
-    } catch (_) {}
+    } catch (_) {
+      return 0;
+    }
     try {
       final metaPath = '${file.path}.json';
       final meta = File(metaPath);
@@ -481,7 +631,25 @@ class StreamDiskCache {
     _pinned.remove(key);
   }
 
-  bool isPinned(String key) => _pinned.contains(key);
+  bool isPinned(String key) =>
+      _pinned.contains(key) || _readers.containsKey(key);
+
+  Future<void> readEntry(
+    StreamCacheEntry entry,
+    Future<void> Function() read,
+  ) async {
+    final key = _keyOfPath(entry.file.path);
+    _readers[key] = (_readers[key] ?? 0) + 1;
+    try {
+      await read();
+    } finally {
+      if (_readers[key] == 1) {
+        _readers.remove(key);
+      } else {
+        _readers[key] = _readers[key]! - 1;
+      }
+    }
+  }
 
   /// 用户保留该缓存条目（持久化到元数据，重启后仍保留）。
   ///
@@ -575,7 +743,7 @@ class StreamDiskCache {
     await refreshRetention();
     final path = _pathOfKey(key);
     if (!_sizes.containsKey(path)) return 0;
-    if (_pinned.contains(key)) return 0;
+    if (isPinned(key)) return 0;
     if (_retained.contains(key) && !allowRetained) return 0;
     final meta = await _readMetaMap(key);
     if (meta['ownerUncertain'] == true) return 0;
@@ -653,7 +821,7 @@ class StreamDiskCache {
       persistable: persistable,
       notPersistableReason: reason,
       retained: retained,
-      pinned: _pinned.contains(key),
+      pinned: isPinned(key),
       convertible: convertible,
       wholeResource: wholeResource,
       owner: owner,
@@ -676,7 +844,7 @@ class StreamDiskCache {
     await _ensureIndex();
     await refreshRetention();
     final out = <StreamCacheEntryInfo>[];
-    for (final entry in _sizes.entries) {
+    for (final entry in _sizes.entries.toList()) {
       final meta = await _readMetaMap(_keyOfPath(entry.key));
       out.add(_buildEntryInfo(entry.key, entry.value, meta));
     }
@@ -899,7 +1067,7 @@ class StreamDiskCache {
     final candidates =
         _sizes.keys.where((path) {
           final key = _keyOfPath(path);
-          if (_pinned.contains(key)) return false;
+          if (isPinned(key)) return false;
           if (_retained.contains(key) && !includeRetained) return false;
           return true;
         }).toList()..sort((a, b) {
@@ -914,6 +1082,7 @@ class StreamDiskCache {
       if (_bytes <= limit) break;
       final key = _keyOfPath(path);
       final bytes = await _deleteEntry(File(path));
+      if (bytes == 0 && await File(path).exists()) continue;
       _removeFromIndex(path);
       if (_retained.contains(key) && includeRetained) _retained.remove(key);
       reclaimed += bytes;
@@ -937,13 +1106,15 @@ class StreamDiskCache {
     final targets = <String>[];
     for (final path in _sizes.keys) {
       final key = _keyOfPath(path);
-      if (_pinned.contains(key)) continue;
+      if (isPinned(key)) continue;
       if (_retained.contains(key) && !includeRetained) continue;
       targets.add(path);
     }
     for (final path in targets) {
       final key = _keyOfPath(path);
-      reclaimed += await _deleteEntry(File(path));
+      final bytes = await _deleteEntry(File(path));
+      if (bytes == 0 && await File(path).exists()) continue;
+      reclaimed += bytes;
       _removeFromIndex(path);
       if (includeRetained) _retained.remove(key);
     }
@@ -952,14 +1123,13 @@ class StreamDiskCache {
     try {
       final root = Directory(dir);
       if (await root.exists()) {
-        await for (final entity in root.list(
-          recursive: true,
-          followLinks: false,
-        )) {
-          if (entity is! File) continue;
+        await for (final entity in _cacheFiles(root)) {
           if (entity.path.startsWith(_downloadsPrefix)) continue;
           if (!_insideDir(entity.path)) continue;
           if (!_isCacheTmpLayout(entity.path)) continue;
+          if (_activeTemp(_keyOfPath(entity.path))) {
+            continue;
+          }
           if (!await _isSafeRegularFile(entity.path)) continue;
           try {
             final stat = await entity.stat();
@@ -1559,6 +1729,68 @@ class StreamDiskCache {
   }
 }
 
+/// 只旁路收集播放器已请求的字节。写盘慢时丢弃缓存机会，不积压整部电影。
+class StreamBlockWriter {
+  StreamBlockWriter(
+    this.cache,
+    this.resource,
+    this.offset,
+    this.total,
+    this.type,
+    this.owner,
+  );
+  final StreamDiskCache cache;
+  final String resource;
+  int offset;
+  final int total;
+  final String type;
+  final String owner;
+  final _buffer = BytesBuilder(copy: false);
+  final _pending = <Future<bool>>{};
+
+  void add(List<int> data) {
+    var start = 0;
+    while (start < data.length) {
+      final count = (data.length - start).clamp(
+        0,
+        StreamDiskCache.blockBytes - _buffer.length,
+      );
+      _buffer.add(
+        data is Uint8List
+            ? Uint8List.sublistView(data, start, start + count)
+            : data.sublist(start, start + count),
+      );
+      start += count;
+      if (_buffer.length == StreamDiskCache.blockBytes) _flush();
+    }
+  }
+
+  void _flush() {
+    final size = _buffer.length;
+    if (size == 0) return;
+    if (_pending.length < 2 && cache.enabled()) {
+      final task = cache.storeBlock(
+        resource,
+        _buffer.takeBytes(),
+        offset: offset,
+        total: total,
+        type: type,
+        owner: owner,
+      );
+      _pending.add(task);
+      unawaited(task.then<void>((_) => _pending.remove(task)));
+    } else {
+      _buffer.clear();
+    }
+    offset += size;
+  }
+
+  Future<void> finish() async {
+    _flush();
+    await Future.wait(_pending);
+  }
+}
+
 class StreamCacheEntry {
   const StreamCacheEntry({
     required this.file,
@@ -1943,7 +2175,7 @@ class _DigestSink implements Sink<Digest> {
   void close() {}
 }
 
-/// 写入器：一边转发给播放器，一边把同样的字节写进 `<key>.tmp`，
+/// 写入器：一边转发给播放器，一边把同样的字节写进独立临时文件，
 /// 流正常结束后校验写入长度、rename 成正式条目并记录 content-type、
 /// 长度与 SHA-256。
 class StreamCacheWriter {
@@ -1959,7 +2191,13 @@ class StreamCacheWriter {
     required this.notPersistableReason,
     required this.wholeResource,
     required this.owner,
+    required this.block,
   }) {
+    unawaited(
+      sink.done.catchError((_) {
+        _failure = 'io';
+      }),
+    );
     _hash = sha256.startChunkedConversion(_digestSink);
   }
 
@@ -1968,6 +2206,7 @@ class StreamCacheWriter {
   final File entry;
   final File tmp;
   final IOSink sink;
+  final ({String resource, int offset, int total})? block;
   final String contentType;
   final int expectedLength;
   final bool persistable;
@@ -1985,13 +2224,17 @@ class StreamCacheWriter {
   String get failure => _failure;
 
   void add(List<int> chunk) {
-    if (_done) return;
+    if (_done || _failure.isNotEmpty) return;
+    if (_written + chunk.length > expectedLength) {
+      _failure = 'incomplete';
+      return;
+    }
     try {
       sink.add(chunk);
       _hash.add(chunk);
       _written += chunk.length;
     } catch (_) {
-      _done = true;
+      _failure = 'io';
     }
   }
 
@@ -2000,7 +2243,10 @@ class StreamCacheWriter {
     _done = true;
     try {
       await sink.close();
-      if (_written <= 0 || (expectedLength > 0 && _written != expectedLength)) {
+      if (_failure.isNotEmpty ||
+          _written <= 0 ||
+          _written != expectedLength ||
+          !cache.enabled()) {
         _failure = 'incomplete';
         try {
           if (await tmp.exists()) await tmp.delete();
@@ -2010,9 +2256,8 @@ class StreamCacheWriter {
       _hash.close();
       final digest = _digestSink.value?.toString() ?? '';
       if (await entry.exists()) {
-        try {
-          await entry.delete();
-        } catch (_) {}
+        await tmp.delete();
+        return;
       }
       await tmp.rename(entry.path);
       try {
@@ -2026,6 +2271,11 @@ class StreamCacheWriter {
             'complete': true,
             'persistable': persistable,
             'wholeResource': wholeResource,
+            if (block case final b?) ...{
+              'resource': b.resource,
+              'offset': b.offset,
+              'total': b.total,
+            },
             if (rawOwner.isNotEmpty && !ownerIsPath) 'owner': rawOwner,
             if (ownerIsPath) 'ownerUncertain': true,
             if (ownerIsPath) 'localCopy': rawOwner,
@@ -2039,11 +2289,20 @@ class StreamCacheWriter {
       } catch (_) {}
       // 记账用实际写入量：上游截断时按声明长度会少算占用。
       cache._put(entry.path, _written, contentType);
+      if (block case final b?) {
+        cache._indexBlock(key, b.resource, b.offset, b.total);
+      }
       cache._types[entry.path] = contentType;
       cache._sha[entry.path] = digest;
       _committed = true;
     } catch (_) {
       await abort();
+    } finally {
+      cache._writing.remove(key);
+      // 首次扫描和用户调低上限都可能发生在写入期间。
+      if (cache._limit > 0 && cache._bytes > cache._limit) {
+        unawaited(cache.trim());
+      }
     }
   }
 
@@ -2055,5 +2314,6 @@ class StreamCacheWriter {
     try {
       if (await tmp.exists()) await tmp.delete();
     } catch (_) {}
+    cache._writing.remove(key);
   }
 }

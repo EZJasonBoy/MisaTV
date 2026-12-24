@@ -12,6 +12,7 @@ import 'package:kniephos/app.dart';
 import 'package:kniephos/core/net/app_http.dart';
 import 'package:kniephos/models/media_server.dart';
 import 'package:kniephos/models/site_config.dart';
+import 'package:kniephos/models/user_data.dart';
 import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/services/cms_source.dart';
 import 'package:kniephos/services/jar_spider_service.dart';
@@ -23,6 +24,9 @@ import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/services/viewer/member_runtime.dart';
 import 'package:kniephos/state/app_state.dart';
+import 'package:kniephos/ui/immersive/immersive_history_page.dart';
+import 'package:kniephos/ui/immersive/immersive_widgets.dart';
+import 'package:kniephos/ui/pages/history_page.dart';
 import 'package:kniephos/ui/pages/player_page.dart';
 import 'package:kniephos/ui/pages/media_library_page.dart';
 import 'package:kniephos/ui/raw_play.dart';
@@ -44,6 +48,7 @@ class _Source extends SourceService {
 class _VideoPlatform extends VideoPlayerPlatform {
   final List<StreamController<VideoEvent>> _events = [];
   final List<String?> opened = [];
+  final seeks = <Duration>[];
   Duration position = Duration.zero;
 
   @override
@@ -81,7 +86,10 @@ class _VideoPlatform extends VideoPlayerPlatform {
   Future<void> pause(int playerId) async {}
 
   @override
-  Future<void> seekTo(int playerId, Duration position) async {}
+  Future<void> seekTo(int playerId, Duration position) async {
+    seeks.add(position);
+    this.position = position;
+  }
 
   @override
   Future<Duration> getPosition(int playerId) async => position;
@@ -99,7 +107,10 @@ class _VideoPlatform extends VideoPlayerPlatform {
       );
 }
 
-Future<AppState> _app({int? viewsError}) async {
+Future<AppState> _app({
+  int? viewsError,
+  MediaServerKind kind = MediaServerKind.jellyfin,
+}) async {
   final http = AppHttp(
     client: MockClient((request) async {
       switch (request.url.path) {
@@ -139,9 +150,9 @@ Future<AppState> _app({int? viewsError}) async {
   app.activeViewerId = runtime.activeViewerId;
   app.debugSetConfig(const SiteConfig(sites: [_site]));
   await app.saveMediaServer(
-    const MediaServer(
+    MediaServer(
       id: 'srv1',
-      kind: MediaServerKind.jellyfin,
+      kind: kind,
       name: '家里',
       baseUrl: 'http://127.0.0.1:8096',
       apiKey: 'dummy-token',
@@ -170,6 +181,142 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(windowChannel, null);
+  });
+
+  for (final (immersive, fromStart) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    testWidgets(
+      fromStart
+          ? '沉浸历史的从头播放不套用旧进度'
+          : immersive
+          ? '沉浸历史从本地进度续播 Jellyfin 电影，丢弃旧链接'
+          : '普通历史仅凭 Emby 条目编号续播，保留原剧集序号',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1280, 800);
+        addTearDown(tester.view.reset);
+        final app = await _app(
+          kind: immersive ? MediaServerKind.jellyfin : MediaServerKind.emby,
+        );
+        final item = HistoryItem(
+          key: 'media:srv1|item-42',
+          name: '测试影片',
+          updatedAt: 123,
+          sourceKey: 'media:srv1',
+          vodId: 'item-42',
+          episodeName: immersive ? '正片' : 'S01 E08',
+          episodeIndex: immersive ? 0 : 7,
+          url: immersive
+              ? 'https://old.invalid/Videos/item-42/stream?token=expired'
+              : '',
+          headers: const {'Authorization': 'expired'},
+          positionMs: 93000,
+          durationMs: 240000,
+        );
+        app.history = [item];
+        final platform = _VideoPlatform();
+        final previous = VideoPlayerPlatform.instance;
+        VideoPlayerPlatform.instance = platform;
+        addTearDown(() => VideoPlayerPlatform.instance = previous);
+        await tester.pumpWidget(
+          AppScope(
+            state: app,
+            child: MaterialApp(
+              home: Scaffold(
+                body: immersive
+                    ? const ImmersiveHistoryPage()
+                    : const HistoryPage(),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        final card = immersive
+            ? find.byType(ImmersiveCard)
+            : find.byKey(ValueKey((app.activeMemberKey, item.key)));
+        if (fromStart) {
+          await tester.longPress(card);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('从头播放'));
+        } else {
+          await tester.tap(card);
+        }
+        for (var i = 0; i < 20; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(find.byType(PlayerPage), findsOneWidget);
+        final session = tester
+            .widget<PlayerPage>(find.byType(PlayerPage))
+            .session;
+        expect(
+          session.episodes.single.url,
+          'http://127.0.0.1:8096/Videos/item-42/stream',
+        );
+        expect(session.initialPlay?.headers, isEmpty);
+        expect(session.loadFullDetail, isNull);
+        expect(platform.opened.single, contains('/Videos/item-42/stream.mp4'));
+        expect(platform.opened.single, contains('PlaySessionId=session-65'));
+        platform.initialized();
+        for (var i = 0; i < 14; i++) {
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+        if (fromStart) {
+          expect(platform.seeks, isEmpty);
+        } else {
+          expect(platform.seeks, contains(const Duration(seconds: 93)));
+        }
+        final saved = app.historyFor(item.sourceKey, item.vodId)!;
+        expect(saved.episodeIndex, item.episodeIndex);
+        expect(saved.episodeName, item.episodeName);
+        expect(saved.positionMs, fromStart ? 0 : 93000);
+        expect(saved.rawUrl, session.episodes.single.url);
+        expect(saved.headers, isEmpty);
+        expect(saved.toJson().toString(), isNot(contains('session-65')));
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 26));
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+  }
+
+  testWidgets('原服务器已删除或条目标识无效时，不复用历史直链或改用其他服务器', (tester) async {
+    final app = await _app();
+    final item = HistoryItem(
+      key: 'media:removed|item-42',
+      name: '原服务器已移除',
+      updatedAt: 100,
+      sourceKey: 'media:removed',
+      vodId: 'item-42',
+      url: 'https://old.invalid/Videos/item-42/stream',
+    );
+    const invalid = HistoryItem(
+      key: 'media:srv1|bad/id',
+      name: '条目无效',
+      updatedAt: 101,
+      sourceKey: 'media:srv1',
+      vodId: 'bad/id',
+    );
+    app.history = [item, invalid];
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: const MaterialApp(home: Scaffold(body: HistoryPage())),
+      ),
+    );
+    for (final entry in [item, invalid]) {
+      await tester.tap(find.byKey(ValueKey((app.activeMemberKey, entry.key))));
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(
+        find.textContaining(entry == item ? '原媒体服务器已移除' : '媒体条目标识无效'),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('服务器播放写入 media:<server>|<itemId> 历史', (tester) async {
