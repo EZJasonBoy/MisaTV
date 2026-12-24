@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/app.dart';
+import 'package:kniephos/core/app_variant.dart';
 import 'package:kniephos/core/net/app_http.dart';
 import 'package:kniephos/models/site_config.dart';
 import 'package:kniephos/models/viewer_identity.dart';
@@ -35,6 +36,7 @@ import 'package:video_player_platform_interface/video_player_platform_interface.
 /// 只替换视频平台，输入、剪贴板、路由和 PlayerPage 均走应用本身。
 class _PushPlatform extends VideoPlayerPlatform {
   final opened = <String?>[];
+  final headers = <Map<String, String>>[];
   final played = <int>[];
 
   @override
@@ -42,6 +44,7 @@ class _PushPlatform extends VideoPlayerPlatform {
   @override
   Future<int> createWithOptions(VideoCreationOptions options) async {
     opened.add(options.dataSource.uri);
+    headers.add(options.dataSource.httpHeaders);
     return opened.length;
   }
 
@@ -221,6 +224,53 @@ void main() {
     ('夸克', 'pan.quark.cn'),
     ('UC', 'drive.uc.cn'),
   ]) {
+    testWidgets('$drive单文件未登录时先征得本次同意，不改变免登录开关', (tester) async {
+      final app = await _app();
+      // 仅验证授权及取链失败流程，测试环境不加载原生解码库。
+      app.playerSettings = app.playerSettings.copyWith(useFfmpeg: false);
+      final calls = <String>[];
+      await tester.pumpWidget(_wrap(app, const Text('推送入口')));
+      playDriveShare(
+        tester.element(find.text('推送入口')),
+        app,
+        'https://$domain/s/testabc123456',
+        shareTransport: (request) async {
+          final action = request.uri.pathSegments.last;
+          calls.add(action);
+          // 第二次申请模拟分享失效，确认不会继续访问真实网盘。
+          final data = calls.length > 2
+              ? <String, dynamic>{}
+              : action == 'token'
+              ? {'stoken': 'session'}
+              : {
+                  'list': [
+                    {
+                      'file_type': 1,
+                      'file_name': '正片.mp4',
+                      'fid': 'one',
+                      'share_fid_token': 'key',
+                    },
+                  ],
+                };
+          return GuestResponse(
+            status: 200,
+            text: jsonEncode({'code': 0, 'data': data}),
+          );
+        },
+      );
+      await tester.pumpAndSettle();
+      expect(calls, ['token', 'detail']);
+      expect(find.byType(PlayerPage), findsNothing);
+      await tester.tap(find.text('仅本次免登录播放'));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(calls, ['token', 'detail', 'token']);
+      expect(app.playerSettings.driveGuestLinks, isFalse);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 26));
+    });
+
     testWidgets('$drive未绑定且免登录直链关闭时仍能展开分享详情，不自动取链', (tester) async {
       final app = await _app();
       final calls = <String>[];
@@ -275,6 +325,58 @@ void main() {
     });
   }
 
+  testWidgets('单视频分享自动取原文件的无扩展名地址，直接进入播放器', (tester) async {
+    final app = await _app();
+    final previous = VideoPlayerPlatform.instance;
+    final platform = _PushPlatform();
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const window = MethodChannel('window_manager');
+    messenger.setMockMethodCallHandler(window, (call) async => false);
+    addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+    await tester.pumpWidget(_wrap(app, const Text('推送入口')));
+    const stream =
+        'https://cdn.example.test/stream/once?part=1&part=2&sig=a%2Bb';
+    final selected = <String>[];
+    playDriveShare(
+      tester.element(find.text('推送入口')),
+      app,
+      'https://www.guangyapan.com/s/sample_test',
+      shareTransport: (request) async {
+        final action = request.uri.pathSegments.last;
+        if (action == 'get_share_download_url') {
+          selected.add(jsonDecode(request.body!)['fileId'] as String);
+        }
+        final data = switch (action) {
+          'get_share_summary' => {'title': '单集', 'totalFileNum': 1},
+          'get_share_access_token' => {'accessToken': 'session'},
+          'get_share_page_files_list' => {
+            'list': [
+              {'fileName': '正片.mp4', 'fileId': 'video'},
+              {'fileName': '字幕.srt', 'fileId': 'subtitle'},
+            ],
+          },
+          'get_share_download_url' => {'downloadUrl': stream},
+          _ => throw StateError('未预期的调用'),
+        };
+        return GuestResponse(
+          status: 200,
+          text: jsonEncode({'code': 0, 'data': data}),
+        );
+      },
+    );
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(selected, ['video']);
+    expect(find.byType(PlayerPage), findsOneWidget);
+    expect(platform.opened, [stream]);
+    expect(platform.played, contains(1));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 26));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('临时分享按选择的索引取链，播放器下一集再次取链', (tester) async {
     final app = await _app();
     final previous = VideoPlayerPlatform.instance;
@@ -315,7 +417,12 @@ void main() {
       tester.widget<PlayerPage>(find.byType(PlayerPage)).session.ephemeral,
       isTrue,
     );
-    await tester.tap(find.byTooltip('下一集').first);
+    // TV 在画面中央显示切集按钮，桌面版通过底栏的提示定位。
+    await tester.tap(
+      kMisaTv
+          ? find.byIcon(Icons.skip_next_rounded).first
+          : find.byTooltip('下一集').first,
+    );
     await pumpPlayer();
     expect(selected, [1, 2]);
     expect(platform.opened, [
@@ -369,42 +476,74 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  for (final paste in [false, true]) {
-    testWidgets('Windows 推送：${paste ? '粘贴' : '手输'} HTTP MP4 进入播放器并发出播放指令', (
-      tester,
-    ) async {
-      const url = 'http://127.0.0.1:8127/test.mp4?x=a%2Bb&part=1';
-      final app = await _app();
-      final previous = VideoPlayerPlatform.instance;
-      final platform = _PushPlatform();
-      VideoPlayerPlatform.instance = platform;
-      addTearDown(() => VideoPlayerPlatform.instance = previous);
-      final messenger = tester.binding.defaultBinaryMessenger;
-      const window = MethodChannel('window_manager');
-      messenger.setMockMethodCallHandler(window, (call) async => false);
-      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-        if (call.method == 'Clipboard.getData') return {'text': url};
-        return null;
-      });
-      addTearDown(() {
-        messenger.setMockMethodCallHandler(window, null);
-        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
-      });
-      await tester.pumpWidget(_wrap(app, const FeaturesPage()));
-      await expandCard(tester, '推送');
-      await tester.tap(find.text('推送播放'));
-      await tester.pumpAndSettle();
-      if (!paste) await tester.enterText(find.byType(TextFormField), url);
-      await tester.tap(find.text(paste ? '粘贴并播放' : '播放'));
-      for (var i = 0; i < 20; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      expect(find.byType(PlayerPage), findsOneWidget);
-      expect(platform.opened, [url]);
-      expect(platform.played, contains(1));
-      await tester.pumpWidget(const SizedBox());
-      await tester.pump(const Duration(seconds: 26));
-    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+  for (final (paste, url, suffix) in [
+    for (final paste in [false, true])
+      (paste, 'http://127.0.0.1:8127/test.mp4?x=a%2Bb&part=1', ''),
+    (
+      true,
+      'https://cdn.example.test/video.m3u8?sig=a%2Bb',
+      '@Referer=https://ref.example.test/@UA=Demo Player',
+    ),
+    (
+      false,
+      'https://cdn.example.test/play/once?sig=a%2Bb&part=1&part=2',
+      '\nReferer: https://ref.example.test/\nUser-Agent: Demo Player',
+    ),
+  ]) {
+    testWidgets(
+      'Windows 推送：${paste ? '粘贴' : '手输'}${suffix.isEmpty ? ' MP4' : '带请求头的直链'}进入播放器并发出播放指令',
+      (tester) async {
+        final input = '$url$suffix';
+        final app = await _app();
+        final previous = VideoPlayerPlatform.instance;
+        final platform = _PushPlatform();
+        VideoPlayerPlatform.instance = platform;
+        addTearDown(() => VideoPlayerPlatform.instance = previous);
+        final messenger = tester.binding.defaultBinaryMessenger;
+        const window = MethodChannel('window_manager');
+        messenger.setMockMethodCallHandler(window, (call) async => false);
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.getData') return {'text': input};
+          return null;
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(window, null);
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+        });
+        await tester.pumpWidget(_wrap(app, const FeaturesPage()));
+        await expandCard(tester, '推送');
+        await tester.tap(find.text('推送播放'));
+        await tester.pumpAndSettle();
+        if (!paste) await tester.enterText(find.byType(TextFormField), input);
+        await tester.tap(find.text(paste ? '粘贴并播放' : '播放'));
+        for (var i = 0; i < 20; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(find.byType(PlayerPage), findsOneWidget);
+        expect(platform.opened, [url]);
+        if (suffix.isNotEmpty) {
+          expect(platform.headers.single, {
+            'Referer': 'https://ref.example.test/',
+            'User-Agent': 'Demo Player',
+          });
+          final session = tester
+              .widget<PlayerPage>(find.byType(PlayerPage))
+              .session;
+          expect(session.ephemeral, isTrue);
+          expect(session.episodes.single.url, 'direct-push:0');
+          final retry = await session.resolveEpisode!(0);
+          expect(retry.url, url);
+          expect(retry.headers, platform.headers.single);
+          expect(retry.webMediaKind, isNotNull);
+        }
+        expect(platform.played, contains(1));
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 26));
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
   }
 
   /// 展开某张卡片再按标题定位它里面的开关。

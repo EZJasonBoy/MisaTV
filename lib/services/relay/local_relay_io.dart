@@ -1047,7 +1047,13 @@ class LocalRelay {
         }
       }
       final text = utf8.decode(bytes, allowMalformed: true);
-      final rewritten = _rewriteMpd(text, finalUrl, headers, provider);
+      final rewritten = _rewriteMpd(
+        text,
+        finalUrl,
+        headers,
+        provider,
+        guest ? target : null,
+      );
       res.statusCode = 200;
       res.headers.set('content-type', 'application/dash+xml');
       final payload = utf8.encode(rewritten);
@@ -1078,7 +1084,13 @@ class LocalRelay {
         );
         if (result != null && result.removed > 0) text = result.text;
       }
-      final rewritten = _rewritePlaylist(text, finalUrl, headers, provider);
+      final rewritten = _rewritePlaylist(
+        text,
+        finalUrl,
+        headers,
+        provider,
+        guest ? target : null,
+      );
       res.statusCode = 200;
       res.headers.set('content-type', 'application/vnd.apple.mpegurl');
       final payload = utf8.encode(rewritten);
@@ -2909,6 +2921,27 @@ class LocalRelay {
   String _cookieNameOf(String pair) =>
       pair.substring(0, pair.indexOf('=')).trim();
 
+  /// 推送直链的凭据仅用于原站。清单跳转、子清单和分片都沿用这一限制。
+  String _manifestChild(
+    String url,
+    Map<String, String> headers,
+    String provider,
+    String? guestOrigin,
+  ) {
+    if (guestOrigin == null) {
+      return playUrl(url, headers: headers, provider: provider);
+    }
+    final sameOrigin = _isSameOrigin(Uri.parse(guestOrigin), Uri.parse(url));
+    return playUrl(
+      url,
+      guest: true,
+      headers: sameOrigin
+          ? headers
+          : (Map.of(headers)
+              ..removeWhere((name, _) => _isSensitiveHeaderOnRedirect(name))),
+    );
+  }
+
   /// DASH 清单的地址改写：只动**绝对 URL**，不动相对片段名。
   ///
   /// MPD 与 m3u8 的结构完全不同（XML 而非逐行文本），但需求一样：清单里的
@@ -2925,13 +2958,14 @@ class LocalRelay {
     String baseUrl,
     Map<String, String> headers,
     String provider,
+    String? guestOrigin,
   ) {
     String wrap(String raw) {
       final abs = _resolveRef(baseUrl, raw);
       if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(abs)) {
         return raw;
       }
-      return playUrl(abs, headers: headers, provider: provider);
+      return _manifestChild(abs, headers, provider, guestOrigin);
     }
 
     var out = text.replaceAllMapped(
@@ -2950,6 +2984,7 @@ class LocalRelay {
     String baseUrl,
     Map<String, String> headers,
     String provider,
+    String? guestOrigin,
   ) {
     final out = <String>[];
     final uriAttr = RegExp(r'URI="([^"]*)"');
@@ -2966,7 +3001,7 @@ class LocalRelay {
             if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(abs)) {
               return m.group(0)!;
             }
-            return 'URI="${playUrl(abs, headers: headers, provider: provider)}"';
+            return 'URI="${_manifestChild(abs, headers, provider, guestOrigin)}"';
           }),
         );
         continue;
@@ -2975,7 +3010,7 @@ class LocalRelay {
       if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(abs)) {
         out.add(line);
       } else {
-        out.add(playUrl(abs, headers: headers, provider: provider));
+        out.add(_manifestChild(abs, headers, provider, guestOrigin));
       }
     }
     return out.join('\n');

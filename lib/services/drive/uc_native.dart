@@ -292,8 +292,12 @@ Future<NativeDriveLink> _resolveUcDirectInner(
       : ref.name;
   _UcShareFile? file;
   try {
-    file = selectedFile == null
-        ? await _resolveShareFile(ref.fileId, fetchPage, preferName)
+    file = selectedFile == null || selectedFile.token.isEmpty
+        ? await _resolveShareFile(
+            selectedFile?.fid ?? ref.fileId,
+            fetchPage,
+            selectedFile == null ? preferName : '',
+          )
         : _UcShareFile(
             fid: selectedFile.fid,
             token: selectedFile.token,
@@ -303,7 +307,7 @@ Future<NativeDriveLink> _resolveUcDirectInner(
   } catch (e) {
     return NativeDriveLink.failed('分享列表读取失败（${_briefError(e)}）');
   }
-  if (file == null) {
+  if (file == null || (selectedFile != null && file.fid != selectedFile.fid)) {
     return NativeDriveLink.failed('分享内未定位到目标文件（可能已失效或集数不匹配）');
   }
   if (file.token.isEmpty) {

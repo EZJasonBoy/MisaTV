@@ -301,12 +301,13 @@ Future<NativeDriveLink> _resolveInner(
   var size = selectedFile?.size ?? 0;
   var fileName = selectedFile?.name ?? ref.name;
 
-  if (selectedFile == null && (fid.isEmpty || fileToken.isEmpty)) {
+  if (fid.isEmpty || fileToken.isEmpty) {
     final located = await _locateFile(
       ref: ref,
       stoken: stoken,
       cookie: accountCookie,
       preferName: episodeName.trim().isNotEmpty ? episodeName.trim() : ref.name,
+      selectedId: selectedFile?.fid,
     );
     if (located == null) {
       return NativeDriveLink.failed('分享内未定位到目标文件（可能已失效或集数不匹配）');
@@ -370,6 +371,7 @@ Future<_Located?> _locateFile({
   required String stoken,
   required String cookie,
   required String preferName,
+  String? selectedId,
 }) async {
   final queue = <String>[ref.dirFid.isEmpty ? '0' : ref.dirFid];
   final visited = <String>{};
@@ -424,6 +426,10 @@ Future<_Located?> _locateFile({
   }
   if (all.isEmpty) return null;
 
+  // 从推送目录选中的文件只按原 ID 补取令牌，不能回退到其他同名视频。
+  if (selectedId != null) {
+    return all.where((f) => f.fid == selectedId).firstOrNull;
+  }
   // 精确 fid 优先
   if (ref.fileId.isNotEmpty) {
     for (final f in all) {

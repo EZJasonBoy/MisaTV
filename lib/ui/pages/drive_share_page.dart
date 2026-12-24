@@ -92,11 +92,16 @@ class _DriveSharePageState extends State<DriveSharePage> {
       (app.driveTokens[widget.provider] ?? '').trim().isNotEmpty ||
       (_supportsGuest && app.playerSettings.driveGuestLinks);
 
-  Future<void> _play(int index) async {
+  Future<void> _play(int index, {bool guestOnce = false}) async {
     final listing = _listing;
     if (_opening || listing == null) return;
     final app = AppScope.of(context);
-    if (!_canPlay(app)) {
+    final oneOff =
+        guestOnce &&
+        _supportsGuest &&
+        listing.entries.length == 1 &&
+        !listing.truncated;
+    if (!_canPlay(app) && !oneOff) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -136,7 +141,7 @@ class _DriveSharePageState extends State<DriveSharePage> {
         initialIndex: index,
         resolveEpisode: (i) async {
           final cookie = (app.driveTokens[widget.provider] ?? '').trim();
-          if (!_canPlay(app)) {
+          if (!_canPlay(app) && !oneOff) {
             return PlayResult(url: '', message: '请先绑定${widget.label}账号');
           }
           final guest = cookie.isEmpty && _supportsGuest;
@@ -174,6 +179,7 @@ class _DriveSharePageState extends State<DriveSharePage> {
             url: result.url,
             headers: result.headers,
             guest: guest || widget.provider == 'guangya',
+            webMediaKind: WebMediaKind.video,
             flag: widget.label,
           );
         },
@@ -265,6 +271,11 @@ class _DriveSharePageState extends State<DriveSharePage> {
 
     final theme = Theme.of(context);
     final entries = listing.entries;
+    final offerGuest =
+        _supportsGuest &&
+        entries.length == 1 &&
+        !listing.truncated &&
+        !_canPlay(AppScope.of(context));
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
       itemCount: entries.length + 1,
@@ -283,12 +294,22 @@ class _DriveSharePageState extends State<DriveSharePage> {
                       : '${widget.label}${_supportsGuest || widget.provider == "baidu" ? "网盘" : ""} · ${listing.truncated ? '已读取' : '共'} ${entries.length} 个视频',
                 ),
                 if (listing.truncated) const Text('分享目录较大，仅展示已读取的视频'),
+                if (offerGuest) ...[
+                  const SizedBox(height: 12),
+                  const Text('未绑定账号，可尝试免登录播放此视频，不会更改设置。'),
+                ],
                 const SizedBox(height: 18),
                 FilledButton.icon(
                   icon: const Icon(Icons.play_arrow_rounded),
-                  onPressed: _opening ? null : () => select(_selected ?? 0),
+                  onPressed: _opening
+                      ? null
+                      : offerGuest
+                      ? () => _play(0, guestOnce: true)
+                      : () => select(_selected ?? 0),
                   label: Text(
-                    webOpen != null
+                    offerGuest
+                        ? '仅本次免登录播放'
+                        : webOpen != null
                         ? '官网预览'
                         : _selected == null
                         ? '立即播放'

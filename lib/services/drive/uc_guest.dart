@@ -113,12 +113,13 @@ Future<NativeDriveLink> _resolveInner(
   if (fid.isNotEmpty && fileToken.isNotEmpty) {
     url = await _download(send, ref.pwdId, stoken, fid, fileToken);
   }
-  if (url.isEmpty && selectedFile == null) {
+  if (url.isEmpty && (selectedFile == null || fileToken.isEmpty)) {
     final located = await _locateFile(
       send,
       ref: ref,
       stoken: stoken,
       preferName: episodeName.trim().isNotEmpty ? episodeName.trim() : fileName,
+      selectedId: selectedFile?.fid,
     );
     if (located == null) {
       return guestFailed('分享内未定位到目标文件（可能已失效或集数不匹配）');
@@ -209,8 +210,15 @@ Future<GuestShareFile?> _locateFile(
   required UcShareRef ref,
   required String stoken,
   required String preferName,
+  String? selectedId,
 }) async {
   final tree = await _readTree(send, ref, stoken, videosOnly: false);
+  if (selectedId != null) {
+    return tree.entries
+        .where((e) => e.file.fid == selectedId)
+        .firstOrNull
+        ?.file;
+  }
   return pickGuestShareFile(
     tree.entries.map((e) => e.file).toList(),
     preferFid: ref.fileId.trim(),

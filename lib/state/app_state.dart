@@ -4161,7 +4161,12 @@ class AppState extends ChangeNotifier {
     // ★ 免登录（游客）直链是另一套口径：必须经中继补 UA，但**绝不能带账号
     //   Cookie**（夸克连 Referer 都不能带），所以走 `guest` 标记、不写 provider。
     if (play.guest) {
-      final wrapped = relay.playUrl(url, headers: play.headers, guest: true);
+      final wrapped = relay.playUrl(
+        url,
+        headers: play.headers,
+        guest: true,
+        hls: play.webMediaKind == WebMediaKind.hls,
+      );
       if (wrapped == url) return play;
       return PlayResult(
         url: wrapped,

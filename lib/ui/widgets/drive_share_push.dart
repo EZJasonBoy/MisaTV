@@ -11,6 +11,7 @@ import '../../services/drive/quark_guest.dart';
 import '../../services/drive/quark_native.dart';
 import '../../services/drive/uc_guest.dart';
 import '../../services/drive/uc_native.dart';
+import '../../services/player/push_headers.dart';
 import '../../state/app_state.dart';
 import '../raw_play.dart';
 import '../pages/drive_share_page.dart';
@@ -36,7 +37,7 @@ Future<void> showDriveSharePushDialog(
             refresh(
               () => error = input.trim().isEmpty
                   ? '请先输入或复制链接'
-                  : '请提供一条 HTTP(S) 视频直链或支持的网盘分享链接',
+                  : '请提供一条 HTTP(S) 视频直链或支持的网盘分享链接，并检查请求头格式',
             );
             return;
           }
@@ -54,10 +55,12 @@ Future<void> showDriveSharePushDialog(
                 autofocus: true,
                 maxLines: 3,
                 minLines: 1,
-                textInputAction: TextInputAction.done,
+                textInputAction: TextInputAction.newline,
                 decoration: InputDecoration(
                   labelText: '视频直链或网盘分享链接',
                   hintText: 'https://example.com/video.m3u8',
+                  helperText: '可在直链下方每行填写一个请求头，如 User-Agent: Demo Player',
+                  helperMaxLines: 2,
                   errorText: error,
                   errorMaxLines: 2,
                 ),
@@ -65,7 +68,6 @@ Future<void> showDriveSharePushDialog(
                   draft = value;
                   if (error != null) refresh(() => error = null);
                 },
-                onFieldSubmitted: submit,
               ),
               const SizedBox(height: 14),
               // 账号绑定状态：粘贴之前就知道哪家能用、哪家要先登录。
@@ -200,14 +202,31 @@ String? directPushUrl(String input) {
   return text;
 }
 
+/// 只对视频直链使用用户附带的请求头，不把它们传给分享目录接口。
+({String link, String? provider, Map<String, String> headers})? parsePushInput(
+  String input,
+) {
+  final parts = splitPushHeaders(
+    input
+        .trim()
+        .replaceAll(RegExp(r'^[\u200B\u2060]+|[\u200B\u2060]+$'), '')
+        .trim(),
+  );
+  if (parts == null) return null;
+  final target = _parsePushLink(parts.text);
+  if (target == null || (target.provider != null && parts.headers.isNotEmpty)) {
+    return null;
+  }
+  return (link: target.link, provider: target.provider, headers: parts.headers);
+}
+
 /// 手输和剪贴板共用。提取单链接分享文案，不改写媒体地址的签名参数。
-({String link, String? provider})? parsePushInput(String input) {
-  final text = input
-      .trim()
-      .replaceAll(RegExp(r'^[\u200B\u2060]+|[\u200B\u2060]+$'), '')
-      .trim();
+({String link, String? provider})? _parsePushLink(String input) {
+  final text = input.trim();
   if (text.isEmpty) return null;
-  final direct = directPushUrl(text);
+  final direct = text.contains(RegExp(r'[，；。](?:提取码|访问码|密码)'))
+      ? null
+      : directPushUrl(text.replaceFirst(RegExp(r'[。；，！、]+$'), ''));
   if (direct != null) return (link: direct, provider: null);
 
   final links = RegExp(
@@ -226,6 +245,8 @@ String? directPushUrl(String input) {
   }
   final match = links.single;
   var link = match.group(0)!.replaceFirst(RegExp(r'[。；，！、]+$'), '');
+  final codeAt = link.indexOf(RegExp(r'[，；。](?:提取码|访问码|密码)'));
+  if (codeAt > 0) link = link.substring(0, codeAt);
   final uri = Uri.tryParse(normalizeHostUrl(link));
   if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
   final provider = _providerOf(link);
@@ -234,9 +255,12 @@ String? directPushUrl(String input) {
     return url == null ? null : (link: url, provider: null);
   }
   // 分享文案常把四位提取码放在下一行。不要覆盖链接自带的提取码。
-  final passcode = RegExp(
-    r'(?:提取码|访问码|密码)\s*[:：]?\s*([a-zA-Z0-9]{4})(?![a-zA-Z0-9])',
-  ).firstMatch(text.replaceRange(match.start, match.end, ' '))?.group(1);
+  final passcode =
+      RegExp(r'(?:提取码|访问码|密码)\s*[:：]?\s*([a-zA-Z0-9]{4})(?![a-zA-Z0-9])')
+          .firstMatch(
+            text.replaceRange(match.start, match.start + link.length, ' '),
+          )
+          ?.group(1);
   if (passcode != null &&
       !RegExp(
         r'[?&](?:pwd|password|passcode|code)=',
@@ -294,11 +318,15 @@ Future<bool> playDriveShare(
   }
   final provider = target.provider;
   if (provider == null) {
+    // 直链本身就是媒体，避免网页探测提前消耗一次性地址。重试仍使用
+    // 原始签名和请求头，临时剧集列表中不放地址、Cookie 或访问令牌。
+    final play = pushedMedia(target.link, target.headers);
     await openRawPlayback(
       context,
       title: '直链播放',
       subtitle: '推送',
-      episodes: [Episode(name: '视频', url: target.link)],
+      episodes: const [Episode(name: '视频', url: 'direct-push:0')],
+      resolveEpisode: (_) async => play,
       sourceKey: 'direct-push',
       flag: '推送',
       forceEmbedded: true,
@@ -402,6 +430,22 @@ String driveSharePushStatus(AppState app) {
 String? _providerOf(String text) {
   final share = publicDriveShare(text);
   if (share != null) return share.provider;
+  // 直链的签名参数、文件名、来源地址都可能包含分享 URL。
+  // 只有明确的网盘代理和百度旧版分享入口才继续按网盘描述解析。
+  final uri = Uri.tryParse(text);
+  if (uri != null && (uri.isScheme('http') || uri.isScheme('https'))) {
+    if ((uri.host == 'pan.baidu.com' || uri.host == 'yun.baidu.com') &&
+        uri.path == '/share/init' &&
+        RegExp(r'(?:^|&)surl=').hasMatch(uri.query)) {
+      return 'baidu';
+    }
+    if (!RegExp(
+      r'(?:^|&)(?:do=pan|site=baidu)(?:&|$)',
+      caseSensitive: false,
+    ).hasMatch(uri.query)) {
+      return null;
+    }
+  }
   if (looksLikeBaiduShare(text)) return 'baidu';
   if (looksLikeUcShare(text)) return 'uc';
   if (looksLikeQuarkShare(text)) return 'quark';

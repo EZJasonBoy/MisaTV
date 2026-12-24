@@ -5,6 +5,7 @@ import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/services/drive/baidu_native.dart';
 import 'package:kniephos/services/drive/drive_guest.dart';
 import 'package:kniephos/services/drive/guangya_share.dart';
+import 'package:kniephos/services/drive/quark_guest.dart';
 import 'package:kniephos/services/drive/share_listing.dart';
 import 'package:kniephos/services/drive/uc_guest.dart';
 import 'package:kniephos/ui/widgets/drive_share_push.dart';
@@ -141,6 +142,70 @@ void main() {
     expect(body['fids'], ['10']);
     expect(body['fids_token'], ['f10']);
   });
+  for (final quark in [true, false]) {
+    test('${quark ? '夸克' : 'UC'}单文件缺令牌时按 ID 补取，不能换成同名文件', () async {
+      const selected = GuestShareFile(
+        fid: 'video',
+        token: '',
+        name: '正片.mp4',
+        size: 0,
+      );
+      var available = true;
+      var downloads = 0;
+      Future<GuestResponse> send(GuestRequest request) async {
+        switch (request.uri.pathSegments.last) {
+          case 'token':
+            return _result({'stoken': 'session'});
+          case 'detail':
+            return _result({
+              'list': [
+                for (final id in ['other', if (available) 'video'])
+                  {
+                    'file_type': 1,
+                    'file_name': selected.name,
+                    'fid': id,
+                    'share_fid_token': 'key-$id',
+                  },
+              ],
+            });
+          case 'preview':
+          case 'download':
+            downloads++;
+            expect(
+              quark
+                  ? request.uri.queryParameters['fid_token']
+                  : jsonDecode(request.body!)['fids_token'].first,
+              'key-video',
+            );
+            return _result({'download_url': 'https://cdn.example.test/media'});
+          default:
+            throw StateError('未预期的调用');
+        }
+      }
+
+      final resolve = quark ? resolveQuarkGuest : resolveUcGuest;
+      final url =
+          'https://${quark ? 'pan.quark.cn' : 'drive.uc.cn'}/s/abcdef123456';
+      final first = await resolve(
+        url,
+        selectedFile: selected,
+        transport: send,
+        validate: false,
+      );
+      expect(first.ok, isTrue, reason: first.reason);
+      available = false;
+      expect(
+        (await resolve(
+          url,
+          selectedFile: selected,
+          transport: send,
+          validate: false,
+        )).ok,
+        isFalse,
+      );
+      expect(downloads, 1);
+    });
+  }
   test('光鸭分页、子目录与点播分离，不提前获取播放地址', () async {
     final actions = <String>[];
     Future<GuestResponse> send(GuestRequest request) async {
