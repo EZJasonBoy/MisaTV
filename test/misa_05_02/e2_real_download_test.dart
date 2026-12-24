@@ -275,6 +275,9 @@ void main() {
     expect(rec16.verification, DownloadVerification.verified);
     expect(rec17.verification, DownloadVerification.verified);
     await server.close(force: true);
+    // 下载阶段使用真实文件 I/O。进入组件测试的模拟时钟前关闭中继，
+    // 同时验证重启后的离线播放不依赖原来的中继或缓存服务。
+    await LocalRelay.instance.stop();
     HttpOverrides.global = previousOverrides;
   });
 
