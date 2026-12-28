@@ -1575,15 +1575,25 @@ class AppState extends ChangeNotifier {
   bool get familyRestrictedActive {
     final member = _activeFamilyMember;
     if (member == null) return false;
-    return member.child ||
-        member.maxRating < familyRatingMax ||
+    return _requiresRating(member) ||
         !member.allowSearch ||
         !member.allowDownloads;
   }
 
+  static bool _requiresRating(FamilyMember member) =>
+      member.child ||
+      effectiveFamilyLimits(member, _deviceFamilyLimits).maxRating <
+          familyRatingMax;
+
+  /// 搜索和下载权限只控制对应入口，不改变推荐、分类等入口的分级要求。
+  bool get familyRatingRestricted {
+    final member = _activeFamilyMember;
+    return member != null && _requiresRating(member);
+  }
+
   /// 内容入口统一判定：先过内容过滤，再过档案分级/搜索/下载限制。
   ///
-  /// 目前主工程没有可信年龄分级来源，受限档案按“未知分级不可见”处理；
+  /// 目前主工程没有可信年龄分级来源，儿童和限龄档案按“未知分级不可见”处理；
   /// 默认成人档案（18/允许搜索/允许下载）保持原有完整列表。
   bool familyAllowsFavorite(FavoriteItem item) => familyAllowsVod(
     VodItem(
@@ -1646,17 +1656,30 @@ class AppState extends ChangeNotifier {
   }
 
   bool familyAllowsVod(VodItem item, {required String surface}) {
+    final verdict = familyVodVerdict(item, surface: surface);
+    return verdict == FamilyContentVerdict.allowed ||
+        verdict == FamilyContentVerdict.guardianApproved;
+  }
+
+  FamilyContentVerdict familyVodVerdict(
+    VodItem item, {
+    required String surface,
+  }) {
     final member = _activeFamilyMember;
-    if (member == null) return true;
-    if (!familyRestrictedActive) {
-      return !contentFilter.blocksVod(item);
-    }
     final blocked = contentFilter.blocksVod(item);
-    final approved = familyAllowances.allows(
-      memberId: member.id,
-      profileId: activeProfileId ?? '',
-      workId: workKeyForVod(item),
-    );
+    if (member == null || !familyRestrictedActive) {
+      return blocked
+          ? FamilyContentVerdict.blockedByFilter
+          : FamilyContentVerdict.allowed;
+    }
+    final requiresRating = _requiresRating(member);
+    final approved =
+        requiresRating &&
+        familyAllowances.allows(
+          memberId: member.id,
+          profileId: activeProfileId ?? '',
+          workId: workKeyForVod(item),
+        );
     final verdict = familyContentVerdict(
       member: member,
       device: _deviceFamilyLimits,
@@ -1665,8 +1688,11 @@ class AppState extends ChangeNotifier {
       rating: null,
       guardianApproved: approved,
     );
-    return verdict == FamilyContentVerdict.allowed ||
-        verdict == FamilyContentVerdict.guardianApproved;
+    // 仅免除普通不限龄档案对分级元数据的要求，保留所有其他拒绝原因。
+    if (!requiresRating && verdict == FamilyContentVerdict.unknownRating) {
+      return FamilyContentVerdict.allowed;
+    }
+    return verdict;
   }
 
   /// 媒体库/服务器播放入口的范围授权；C 页面的成员可见性在打开前也会筛选。

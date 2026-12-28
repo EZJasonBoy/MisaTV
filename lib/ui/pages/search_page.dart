@@ -646,6 +646,17 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
+  String _hiddenMessage(AppState app, int count) {
+    if (app.activeViewerMember?.allowSearch == false) {
+      return '当前档案未开启搜索，请在「设置 → 家庭档案」中查看权限。';
+    }
+    final settings = [
+      if (app.familyRatingRestricted) '「设置 → 家庭档案」',
+      if (app.contentFilter.active) '「功能 → 内容过滤」',
+    ].join('和');
+    return '已隐藏 $count 条结果，可在$settings中查看规则。';
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
@@ -1013,7 +1024,7 @@ class _SearchPageState extends State<SearchPage> {
                               : selectedSource.error)
                         : _filterSourceKey == null
                         ? (hiddenCount > 0
-                              ? '命中内容过滤的 $hiddenCount 条已隐藏，可在 设置 → 内容过滤 里调整'
+                              ? _hiddenMessage(app, hiddenCount)
                               : '试试更短的关键词，或检查站点是否可用')
                         : '试试更短的关键词，或切换搜索站点。',
                   ),
@@ -1129,7 +1140,7 @@ class _ProgressPanel extends StatelessWidget {
       if (progress.skipped > 0) '跳过 ${progress.skipped} 站',
       if (errors > 0) '$errors 个站点出错',
       if (progress.filterSummary.isNotEmpty) progress.filterSummary,
-      if (hidden > 0) '已屏蔽 $hidden 条',
+      if (hidden > 0) '已隐藏 $hidden 条',
       if (progress.timedOut) '部分站点未返回',
     ];
     return Column(

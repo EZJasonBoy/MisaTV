@@ -21,6 +21,7 @@ import '../spider_action_opener.dart';
 import '../widgets/drive_config_sheet.dart';
 import '../widgets/drive_share_push.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/family_profiles/family_profiles.dart';
 import '../widgets/source_web_fallback.dart';
 import '../widgets/import_sheet.dart';
 import '../widgets/mouse_drag_scroll.dart';
@@ -41,8 +42,16 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
+typedef _HomeScope = ({
+  String? profile,
+  String? site,
+  String member,
+  String keywords,
+  FamilyAllowanceBook? allowances,
+});
+
 class _HomePageState extends State<HomePage> {
-  String? _loadedSiteKey;
+  _HomeScope? _loadedSiteKey;
   CmsResult? _data;
   final List<VodItem> _items = [];
   String? _tid;
@@ -62,8 +71,15 @@ class _HomePageState extends State<HomePage> {
   /// 分类浏览方式：true = 瀑布（滑到底自动加载），false = 换页。
   bool _waterfall = false;
 
-  /// 本次加载因内容过滤隐藏的条数（用于页头提示）。
-  int _hidden = 0;
+  int _keywordHidden = 0;
+  int _profileHidden = 0;
+  int get _hidden => _keywordHidden + _profileHidden;
+
+  String get _hiddenMessage => [
+    if (_keywordHidden > 0) '本页 $_keywordHidden 条内容命中了屏蔽词，可在「功能 → 内容过滤」中调整。',
+    if (_profileHidden > 0)
+      '$_profileHidden 条内容缺少可信分级，当前档案暂不可见。请家长在「设置 → 家庭档案」中查看分级与许可。',
+  ].join('\n');
 
   /// 加载超过几秒后显示「首次转换 / 解包」提示，避免只看到骨架屏。
   Timer? _slowTimer;
@@ -163,16 +179,17 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
-  /// 内容过滤的签名：开关或关键词变化后首页要按新规则重新加载。
-  String _filterSignature(AppState app) {
+  /// 同一成员调整分级或增删家长许可，也要立即重新判断可见性。
+  _HomeScope _scope(AppState app) {
     final filter = app.contentFilter;
-    final viewer = '${app.activeMemberKey}:${app.familyRestrictedActive}';
-    if (!filter.active) return '$viewer:0';
-    return '$viewer:1:${filter.keywords.join('\u0001')}';
+    return (
+      profile: app.activeProfileId,
+      site: app.activeSite?.key,
+      member: app.activeMemberKey,
+      keywords: filter.active ? filter.keywords.join('\u0001') : '',
+      allowances: app.familyRatingRestricted ? app.familyAllowances : null,
+    );
   }
-
-  String _scope(AppState app) =>
-      '${app.activeProfileId ?? ''}|${app.activeSite?.key ?? ''}|${_filterSignature(app)}';
 
   void _scheduleSync(AppState app) {
     final key = _scope(app);
@@ -211,12 +228,36 @@ class _HomePageState extends State<HomePage> {
     return '「${site.displayName}」加载超时（${_loadTimeout(site).inSeconds} 秒），请检查网络或切换站点后重试';
   }
 
-  /// 内容过滤开启时，把命中屏蔽词的条目从浏览列表里剔除。
-  List<VodItem> _visibleItems(AppState app, List<VodItem> items) {
-    if (!app.contentFilter.active && !app.familyRestrictedActive) return items;
-    return items
-        .where((item) => app.familyAllowsVod(item, surface: 'recommend'))
-        .toList();
+  void _clearItems() {
+    _items.clear();
+    _keywordHidden = _profileHidden = 0;
+  }
+
+  /// 缓存、首页和分类分页共用同一份判定，分别统计关键词和档案限制。
+  List<VodItem> _applyItems(
+    AppState app,
+    List<VodItem> items, {
+    bool append = false,
+  }) {
+    if (!append) _clearItems();
+    if (!app.contentFilter.active && !app.familyRatingRestricted) {
+      _items.addAll(items);
+      return items;
+    }
+    final visible = <VodItem>[];
+    for (final item in items) {
+      switch (app.familyVodVerdict(item, surface: FamilySurface.recommend)) {
+        case FamilyContentVerdict.allowed:
+        case FamilyContentVerdict.guardianApproved:
+          visible.add(item);
+        case FamilyContentVerdict.blockedByFilter:
+          _keywordHidden++;
+        default:
+          _profileHidden++;
+      }
+    }
+    _items.addAll(visible);
+    return visible;
   }
 
   /// 内容过滤开启时，把命中屏蔽词的分类（如「伦理片」）从分类栏剔除，
@@ -247,8 +288,7 @@ class _HomePageState extends State<HomePage> {
       setState(() {
         _loadedSiteKey = _scope(app);
         _data = null;
-        _items.clear();
-        _hidden = 0;
+        _clearItems();
         _loading = false;
         _loadingMore = false;
         _slowLoading = false;
@@ -276,8 +316,7 @@ class _HomePageState extends State<HomePage> {
       _pg = 1;
       _hasMore = false;
       _pageInput.text = '1';
-      _items.clear();
-      _hidden = 0;
+      _clearItems();
     });
     // JAR 源冷启动要十几秒到几分钟：先把上次成功的首页内容顶上，后台照常请求，
     // 回来后整页替换并写盘。CMS / JS / PY 源本来就快，不走缓存。
@@ -294,10 +333,10 @@ class _HomePageState extends State<HomePage> {
               nowMs: DateTime.now().millisecondsSinceEpoch,
             )?.result;
       if (cached != null && cached.items.isNotEmpty) {
-        final visible = _visibleItems(app, cached.items);
         final classes = _visibleClasses(app, cached.classes);
         _stopSlowHint();
         setState(() {
+          final visible = _applyItems(app, cached.items);
           _data = CmsResult(
             classes: classes,
             items: visible,
@@ -306,10 +345,6 @@ class _HomePageState extends State<HomePage> {
             total: cached.total,
             homeFallback: cached.homeFallback,
           );
-          _items
-            ..clear()
-            ..addAll(visible);
-          _hidden = cached.items.length - visible.length;
           _revalidating = true;
         });
       }
@@ -354,9 +389,9 @@ class _HomePageState extends State<HomePage> {
         });
         return;
       }
-      final visible = _visibleItems(app, result.items);
       final classes = _visibleClasses(app, result.classes);
       setState(() {
+        final visible = _applyItems(app, result.items);
         _data = CmsResult(
           classes: classes,
           items: visible,
@@ -365,10 +400,6 @@ class _HomePageState extends State<HomePage> {
           total: result.total,
           homeFallback: result.homeFallback,
         );
-        _items
-          ..clear()
-          ..addAll(visible);
-        _hidden = result.items.length - visible.length;
         _loading = false;
         _slowLoading = false;
         _revalidating = false;
@@ -429,8 +460,7 @@ class _HomePageState extends State<HomePage> {
       _driveConfigFallback = true;
       _loadedSiteKey = _scope(app);
       _data = null;
-      _items.clear();
-      _hidden = 0;
+      _clearItems();
       _loading = false;
       _loadingMore = false;
       _slowLoading = false;
@@ -542,18 +572,11 @@ class _HomePageState extends State<HomePage> {
           .timeout(_loadTimeout(site));
       if (!mounted || seq != _loadSeq) return;
       if (!append) _stopSlowHint();
-      final visible = _visibleItems(app, result.items);
-      final hidden = result.items.length - visible.length;
       setState(() {
+        final visible = _applyItems(app, result.items, append: append);
         if (append) {
-          _items.addAll(visible);
-          _hidden += hidden;
           _loadingMore = false;
         } else {
-          _items
-            ..clear()
-            ..addAll(visible);
-          _hidden = hidden;
           _data = CmsResult(
             // 分类接口一般不带 class 列表，沿用首页已过滤的那份。
             classes: result.classes.isNotEmpty
@@ -946,9 +969,9 @@ class _HomePageState extends State<HomePage> {
                           hasScrollBody: false,
                           child: EmptyState(
                             icon: Icons.movie_filter_outlined,
-                            title: _hidden > 0 ? '内容被过滤规则隐藏' : '未读取到站点内容',
+                            title: _hidden > 0 ? '本页内容已隐藏' : '未读取到站点内容',
                             message: _hidden > 0
-                                ? '本页 $_hidden 条内容命中了屏蔽词，可在 设置 → 内容过滤 里调整'
+                                ? _hiddenMessage
                                 : site.api == 'csp_Czsapp'
                                 ? '站点可能需要网页验证，可打开站点目录查看'
                                 : site.api == 'csp_HDmoli'
@@ -1940,7 +1963,7 @@ class _HeaderState extends State<_Header> {
       if (app.showMovieQuotes && app.activeProfile != null)
         app.activeProfile!.name,
       if (app.usableSites.length > 1) '${app.usableSites.length} 个可用站点',
-      if (widget.hidden > 0) '已过滤 ${widget.hidden} 条',
+      if (widget.hidden > 0) '已隐藏 ${widget.hidden} 条',
     ].join(' · ');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

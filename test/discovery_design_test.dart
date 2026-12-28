@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +11,7 @@ import 'package:kniephos/models/vod.dart';
 import 'package:kniephos/models/viewer_identity.dart';
 import 'package:kniephos/services/viewer/member_runtime.dart';
 import 'package:kniephos/services/cms_source.dart';
+import 'package:kniephos/services/content_filter.dart';
 import 'package:kniephos/services/jar_spider_service.dart';
 import 'package:kniephos/services/js_spider_service.dart';
 import 'package:kniephos/services/live_service.dart';
@@ -20,6 +23,7 @@ import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/detail_page.dart';
 import 'package:kniephos/ui/pages/home_page.dart';
 import 'package:kniephos/ui/pages/search_page.dart';
+import 'package:kniephos/ui/widgets/family_profiles/family_profiles.dart';
 import 'package:kniephos/ui/widgets/poster_card.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -320,6 +324,148 @@ void main() {
     expect(find.text('第二集 · 已看 42%'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
+  testWidgets('#117 功能权限只限制对应入口，关闭或清空关键词后恢复首页与分类', (tester) async {
+    final app = await _app();
+    app.viewerRuntime = await ViewerMemberRuntime.bootstrap(app.store);
+    final member = app.activeViewerMember!;
+    (app.sourceService as _Source).homeItems = [
+      for (var i = 0; i < 20; i++)
+        VodItem(id: '$i', name: '远山$i', sourceKey: 'demo'),
+    ];
+    await app.setContentFilter(
+      const ContentFilterSettings(enabled: false, keywords: []),
+    );
+    await tester.pumpWidget(_wrap(app, const HomePage()));
+    await tester.pumpAndSettle();
+    expect(find.byType(PosterCard), findsWidgets);
+    for (final search in [true, false]) {
+      await app.updateViewerMember(
+        ViewerMemberRecord(
+          id: member.id,
+          displayName: member.displayName,
+          allowSearch: search,
+          allowDownloads: !search,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(app.familyAllowsVod(_film, surface: 'search'), search);
+      expect(app.familyAllowsVod(_film, surface: 'download'), !search);
+      expect(find.byType(PosterCard), findsWidgets);
+      expect(find.textContaining('屏蔽词'), findsNothing);
+    }
+    await app.setContentFilter(
+      const ContentFilterSettings(enabled: true, keywords: ['远山']),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(PosterCard), findsNothing);
+    expect(find.textContaining('20 条内容命中了屏蔽词'), findsOneWidget);
+    await app.setContentFilter(
+      const ContentFilterSettings(enabled: false, keywords: ['远山']),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(PosterCard), findsWidgets);
+    await app.setContentFilter(
+      const ContentFilterSettings(enabled: true, keywords: []),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('电影'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PosterCard), findsOneWidget);
+    expect(find.textContaining('屏蔽词'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('#117 同一档案仅改变分级时刷新首页，区分分级与屏蔽词', (tester) async {
+    final app = await _app();
+    app.viewerRuntime = await ViewerMemberRuntime.bootstrap(app.store);
+    final member = app.activeViewerMember!;
+    Future<void> setRating(int rating) async {
+      await app.updateViewerMember(
+        ViewerMemberRecord(
+          id: member.id,
+          displayName: member.displayName,
+          maxRating: rating,
+          allowSearch: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await setRating(12);
+    await tester.pumpWidget(_wrap(app, const HomePage()));
+    await tester.pumpAndSettle();
+    expect(find.byType(PosterCard), findsNothing);
+    expect(find.textContaining('家庭档案'), findsWidgets);
+    expect(find.textContaining('屏蔽词'), findsNothing);
+    await app.setContentFilter(
+      const ContentFilterSettings(enabled: true, keywords: ['远山']),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 条内容命中了屏蔽词'), findsOneWidget);
+    expect(find.textContaining('家庭档案'), findsWidgets);
+    await setRating(18);
+    expect(find.byType(PosterCard), findsNWidgets(2));
+    await setRating(12);
+    expect(find.byType(PosterCard), findsNothing);
+  });
+
+  testWidgets('#117 儿童同档案授权后自动展示，撤回许可立即隐藏', (tester) async {
+    final app = await _app();
+    app.viewerRuntime = await ViewerMemberRuntime.bootstrap(app.store);
+    app.activeProfileId = 'sub1';
+    const child = ViewerId('kid');
+    await app.createViewerMember(
+      id: child.value,
+      displayName: '小童',
+      kind: ViewerKind.child,
+    );
+    await app.switchViewerMember(child);
+    await tester.pumpWidget(_wrap(app, const HomePage()));
+    await tester.pumpAndSettle();
+    expect(find.byType(PosterCard), findsNothing);
+    Future<void> update(FamilyAllowanceBook book) async {
+      await app.store.writeRawMeta(
+        AppState.kFamilyAllowanceStoreKey,
+        jsonEncode(book.toJson()),
+      );
+      app.refreshFamilyVisibility();
+      await tester.pumpAndSettle();
+    }
+
+    await update(
+      FamilyAllowanceBook.empty().grant((
+        memberId: child.value,
+        profileId: 'sub1',
+        workId: AppState.workKeyForVod(_film),
+        grantedAtMs: 1,
+      )),
+    );
+    expect(find.byType(PosterCard), findsOneWidget);
+    expect(find.text('远山'), findsOneWidget);
+    await update(FamilyAllowanceBook.empty());
+    expect(find.byType(PosterCard), findsNothing);
+  });
+
+  testWidgets('#117 档案权限隐藏搜索结果时不提示调整内容过滤', (tester) async {
+    final app = await _app();
+    app.viewerRuntime = await ViewerMemberRuntime.bootstrap(app.store);
+    final member = app.activeViewerMember!;
+    await app.updateViewerMember(
+      ViewerMemberRecord(
+        id: member.id,
+        displayName: member.displayName,
+        allowSearch: false,
+      ),
+    );
+    await tester.pumpWidget(_wrap(app, const SearchPage()));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '远山');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.byType(PosterCard), findsNothing);
+    expect(find.textContaining('当前档案未开启搜索'), findsOneWidget);
+    expect(find.textContaining('内容过滤'), findsNothing);
+  });
+
   testWidgets('成人切换至儿童的首帧不保留旧目录或进度，切回恢复', (tester) async {
     final app = await _app();
     final runtime = await ViewerMemberRuntime.bootstrap(app.store);
@@ -346,6 +492,8 @@ void main() {
     expect(find.text('第二集 · 已看 42%'), findsNothing);
     await tester.pumpAndSettle();
     expect(find.byType(PosterCard), findsNothing);
+    expect(find.textContaining('家庭档案'), findsWidgets);
+    expect(find.textContaining('屏蔽词'), findsNothing);
     expect(await app.switchViewerMember(adult), isTrue);
     await tester.pumpAndSettle();
     expect(find.byType(PosterCard), findsNWidgets(3));
