@@ -6,9 +6,8 @@ import 'package:flutter/services.dart';
 ///
 /// 收养后，主程序以任何方式结束（正常关窗、崩溃、任务管理器强杀）时，
 /// 整棵子进程树都会被系统一并终止——这是 [JarSpiderHost]/[JarServeHost]
-/// 自身 `killNow()` 之外的最后一道兜底。只收养 JVM / Python / aria2 这类
-/// 必须随应用退出的运行时；更新安装器、外部播放器、浏览器等显式脱离的
-/// 进程不能收养。
+/// 自身 `killNow()` 之外的最后一道兜底。只收养必须随应用退出的运行时和
+/// 依赖本机中继的 Yaozhi 子进程。独立播放、更新安装器、浏览器不受影响。
 class ProcessJob {
   const ProcessJob._();
 

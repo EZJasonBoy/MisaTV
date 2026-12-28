@@ -7,6 +7,7 @@ import '../../state/app_state.dart';
 import '../services/mpv_extension.dart';
 import '../services/play_page_unwrap.dart';
 import '../services/player/external_players.dart';
+import '../services/relay/local_relay.dart';
 
 /// 把播放地址交给「默认播放器」的统一入口。
 ///
@@ -38,6 +39,7 @@ class DefaultExternalPlayer {
     bool ephemeral = false,
     bool legacyDirectUrl = false,
     void Function()? onLaunched,
+    MpvExtension? mpv,
     Future<void> Function(String, List<String>) startProcess =
         startExternalPlayerProcess,
     void Function(String message)? onMessage,
@@ -141,7 +143,8 @@ class DefaultExternalPlayer {
     if (!(isAlive?.call() ?? true)) return false;
     try {
       if (isMpv) {
-        final exe = await MpvExtension.instance.executablePath;
+        final player = mpv ?? MpvExtension.instance;
+        final exe = await player.executablePath;
         AppLog.i('external', 'MPV 可执行文件=$exe');
         if (exe.isEmpty) {
           AppLog.w('external', 'MPV 未安装（executablePath 为空），回退内置播放器');
@@ -149,13 +152,17 @@ class DefaultExternalPlayer {
           return false;
         }
         if (!(isAlive?.call() ?? true)) return false;
-        await MpvExtension.instance.open(
+        // 主动重播同一集，解除上一次内置播放切换线路时留下的拦截。
+        LocalRelay.instance.revivePlayTarget(play.url);
+        onMessage?.call('正在等待 Yaozhi MPV 播放窗口…');
+        await player.open(
           playlist ?? source.url,
           playlist: playlist != null,
           headers: playlist == null ? source.headers : const {},
           startSeconds: playlist == null ? seconds : 0,
+          isCurrent: isAlive,
         );
-        AppLog.i('external', 'MPV 已拉起');
+        AppLog.i('external', 'MPV 窗口已显示');
       } else {
         if (customPath.isEmpty) {
           AppLog.w('external', '自定义播放器路径为空，回退内置播放器');
@@ -181,6 +188,12 @@ class DefaultExternalPlayer {
         ]);
         AppLog.i('external', '$playerName 已拉起');
       }
+    } on MpvException catch (e) {
+      AppLog.w('external', e.message);
+      if (isAlive?.call() ?? true) {
+        onMessage?.call('${e.message}，已改用内置播放器');
+      }
+      return false;
     } catch (e) {
       AppLog.e('external', '启动 $playerName 抛异常', e);
       onMessage?.call('启动 $playerName 失败，已改用内置播放器');

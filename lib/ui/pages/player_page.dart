@@ -6713,6 +6713,8 @@ class _PlayerPageState extends State<PlayerPage>
 
   Future<void> _openWithMpv() async {
     if (_openingMpv) return;
+    final seq = _openSeq;
+    bool current() => mounted && !_exiting && seq == _openSeq;
     _openingMpv = true;
     try {
       final cached = _cachedCurrentPlay;
@@ -6739,11 +6741,15 @@ class _PlayerPageState extends State<PlayerPage>
       final playlist = source.headers.isEmpty
           ? await _externalPlaylistPath(currentUrl: source.url)
           : null;
+      if (!current()) return;
+      LocalRelay.instance.revivePlayTarget(play.url);
+      _toast('正在等待 Yaozhi MPV 播放窗口…');
       await MpvExtension.instance.open(
         playlist ?? source.url,
         playlist: playlist != null,
         headers: playlist == null ? source.headers : const {},
         startSeconds: playlist == null ? _position.inSeconds : 0,
+        isCurrent: current,
       );
       // MPV 已在读本机 /chunk：页面 dispose 时保留取流 JVM，否则外部播放器 404。
       _handedToExternalPlayer = true;
@@ -6759,7 +6765,7 @@ class _PlayerPageState extends State<PlayerPage>
       unawaited(_exitPage());
     } catch (e, s) {
       AppLog.e('player', 'Yaozhi MPV 启动失败', e, s);
-      _toast('$e');
+      if (current()) _toast('$e');
     } finally {
       _openingMpv = false;
     }

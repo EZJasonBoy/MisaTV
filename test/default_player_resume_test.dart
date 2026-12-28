@@ -12,10 +12,12 @@ import 'package:kniephos/services/jar_spider_service.dart';
 import 'package:kniephos/services/js_spider_service.dart';
 import 'package:kniephos/services/live_service.dart';
 import 'package:kniephos/services/local_store.dart';
+import 'package:kniephos/services/mpv_extension.dart';
 import 'package:kniephos/services/py_spider_service.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
+import 'package:kniephos/ui/default_external_player.dart';
 import 'package:kniephos/ui/open_player.dart';
 import 'package:kniephos/ui/pages/player_page.dart';
 import 'package:material_ui/material_ui.dart';
@@ -31,6 +33,29 @@ class _Routes extends NavigatorObserver {
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
     top = route;
   }
+}
+
+class _Yaozhi implements MpvExtension {
+  final opening = Completer<void>();
+  final window = Completer<void>();
+
+  @override
+  Future<String> get executablePath async => 'Yaoplayer.exe';
+
+  @override
+  Future<void> open(
+    String url, {
+    Map<String, String> headers = const {},
+    int startSeconds = 0,
+    bool playlist = false,
+    bool Function()? isCurrent,
+  }) async {
+    opening.complete();
+    await window.future;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _Source extends SourceService {
@@ -149,6 +174,47 @@ void main() {
         ),
       ),
     );
+  }
+
+  for (final visible in [true, false]) {
+    test('Yaozhi MPV ${visible ? '显示窗口才确认移交' : '超时后回退且不写历史'}', () async {
+      app.playerSettings = app.playerSettings.copyWith(
+        defaultPlayer: kDefaultPlayerYaozhiMpv,
+      );
+      final session = _session();
+      final player = _Yaozhi();
+      final messages = <String>[];
+      var launched = false;
+      final result = DefaultExternalPlayer.tryOpen(
+        app: app,
+        site: _site,
+        detail: session.detail,
+        flag: session.flag,
+        index: session.episodeIndex,
+        episodes: session.episodes,
+        play: source.play,
+        startMs: session.startPositionMs,
+        mpv: player,
+        onMessage: messages.add,
+        onLaunched: () => launched = true,
+      );
+      await player.opening.future;
+      expect(launched, isFalse);
+      expect(app.historyFor('source', 'series'), isNull);
+      expect(messages.last, contains('等待'));
+      if (visible) {
+        player.window.complete();
+      } else {
+        player.window.completeError(const MpvException('等待窗口超时'));
+      }
+      expect(await result, visible);
+      expect(launched, visible);
+      expect(app.historyFor('source', 'series') != null, visible);
+      expect(
+        messages.last,
+        contains(visible ? '已在 Yaozhi MPV 中打开' : '超时，已改用内置播放器'),
+      );
+    });
   }
 
   testWidgets('历史快开重新取链一次，默认播放器收到断点，保留原始集号与描述符', (tester) async {

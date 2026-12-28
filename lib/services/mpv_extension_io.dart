@@ -9,6 +9,9 @@ import 'package:path_provider/path_provider.dart';
 import '../core/logging/app_log.dart';
 import '../core/logging/log_redact.dart';
 import '../core/net/github_proxy.dart';
+import '../core/platform/process_job.dart';
+import 'player/mpv_sessions.dart';
+import 'relay/local_relay.dart';
 import 'update/update_service.dart';
 
 /// 管理 Yaozhil/mpv-Yaozhi 整合包：按需下载、解压、外部播放。
@@ -23,6 +26,10 @@ class MpvExtension {
   Map<String, String> _meta = const {};
   Map<String, dynamic>? _latest;
   DateTime? _latestAt;
+  final _sessions = MpvSessions();
+
+  Future<void>? get relayPlayback => _sessions.relayPlayback;
+  Future<void> shutdown() => _sessions.shutdown();
 
   /// 拉取最新 release（gh-proxy 优先）。5 分钟内复用缓存，避免进设置页就重复请求。
   Future<Map<String, dynamic>?> latestRelease({bool force = false}) async {
@@ -426,6 +433,7 @@ class MpvExtension {
     Map<String, String> headers = const {},
     int startSeconds = 0,
     bool playlist = false,
+    bool Function()? isCurrent,
   }) async {
     final exe = await executablePath;
     if (exe.isEmpty) {
@@ -439,8 +447,7 @@ class MpvExtension {
           .join(',');
       args.add('--http-header-fields=$fields');
     }
-    // MPV 是分离进程，启动失败/播放失败不会回传到应用；留一份日志好定位
-    // FFmpeg 的 URL / HLS / 解码错误。
+    // 日志仅用于诊断，不能用上一次播放留下的记录判断本次启动成功。
     final support = await getApplicationSupportDirectory();
     final logDir = Directory('${support.path}${Platform.pathSeparator}logs');
     final logFile = File('${logDir.path}${Platform.pathSeparator}mpv-last.log');
@@ -463,13 +470,48 @@ class MpvExtension {
       '启动 exe=$exe url=${redactUrl(url)} urlLen=${url.length} '
           'headers=${headers.length}',
     );
-    final process = await Process.start(
-      exe,
-      args,
-      workingDirectory: File(exe).parent.path,
-      mode: ProcessStartMode.detached,
+    if (!(isCurrent?.call() ?? true)) {
+      throw const MpvException('已取消启动 Yaozhi MPV');
+    }
+    final Process process;
+    try {
+      process = await Process.start(
+        exe,
+        args,
+        workingDirectory: File(exe).parent.path,
+      );
+    } on ProcessException catch (e) {
+      // ProcessException.toString() 包含命令行中的直链和请求头。
+      throw MpvException('无法启动 Yaozhi MPV（系统错误 ${e.errorCode}）');
+    }
+    unawaited(process.stdout.drain<void>());
+    unawaited(process.stderr.drain<void>());
+    unawaited(process.stdin.close());
+    // 自建片单中的下一集和中继地址都依赖本进程。Windows Job 也能覆盖
+    // 独立播放窗口的引擎先于主进程退出、无法再执行 Dart 清理的情况。
+    final needsRelay = needsMpvRelay(
+      url,
+      playlist: playlist,
+      relayPort: LocalRelay.instance.port,
     );
+    if (needsRelay) unawaited(ProcessJob.adopt(process.pid));
     unawaited(_reportMpvLog(logFile, process.pid));
+    final result = await _sessions.waitForWindow(
+      process,
+      needsRelay: needsRelay,
+      isCurrent: isCurrent,
+    );
+    AppLog.i('mpv', 'pid=${process.pid} 窗口启动结果=${result.name}');
+    switch (result) {
+      case MpvStartup.visible:
+        return;
+      case MpvStartup.exited:
+        throw const MpvException('Yaozhi MPV 在显示窗口前已退出');
+      case MpvStartup.timedOut:
+        throw const MpvException('等待 Yaozhi MPV 窗口超时，请检查片源或网络');
+      case MpvStartup.cancelled:
+        throw const MpvException('已取消启动 Yaozhi MPV');
+    }
   }
 
   /// MPV 启动 3 秒后把日志里的错误行回写到应用日志（URL 脱敏）。

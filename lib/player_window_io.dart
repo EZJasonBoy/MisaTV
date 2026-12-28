@@ -25,6 +25,7 @@ import 'services/js_spider_service.dart';
 import 'services/js_spider/node_cat_vod.dart';
 import 'services/live_service.dart';
 import 'services/local_store.dart';
+import 'services/mpv_extension.dart';
 import 'services/player/external_playlist.dart';
 import 'services/player/player_window_session.dart';
 import 'services/py_spider_service.dart';
@@ -149,10 +150,8 @@ Future<void> runStandalonePlayerWindow(String payloadPath) async {
   ProxyRules.relayBase = () => LocalRelay.instance.baseUrl;
   NodeCatVodService.shared.relayBaseUrl = () => LocalRelay.instance.baseUrl;
 
-  var closed = false;
-  Future<void> shutdown() async {
-    if (closed) return;
-    closed = true;
+  Future<void> shutdownServices() async {
+    await MpvExtension.instance.shutdown();
     try {
       await sourceService.shutdown();
     } catch (_) {}
@@ -168,10 +167,17 @@ Future<void> runStandalonePlayerWindow(String payloadPath) async {
     await deletePlayerWindowPayload(payloadPath);
   }
 
-  Future<void> close() async {
+  // 主窗口发来关闭指令时，MPV 的退出回调也可能同时请求关窗。
+  // 两者必须等同一轮清理和成员进度同步完成。
+  Future<void>? pendingShutdown;
+  Future<void> shutdown() => pendingShutdown ??= shutdownServices();
+  Future<void> closeWindow() async {
     await shutdown();
     await closeStandalonePlayerWindowNow();
   }
+
+  Future<void>? pendingClose;
+  Future<void> close() => pendingClose ??= closeWindow();
 
   await registerPlayerWindowControls(onClose: close);
   final title = payload.kind == 'vod'
@@ -225,6 +231,7 @@ class _StandalonePlayerApp extends StatefulWidget {
 class _StandalonePlayerAppState extends State<_StandalonePlayerApp>
     with WindowListener {
   bool _closing = false;
+  bool _servingMpv = false;
   final _navigatorKey = GlobalKey<NavigatorState>();
 
   @override
@@ -260,6 +267,25 @@ class _StandalonePlayerAppState extends State<_StandalonePlayerApp>
     await _close();
   }
 
+  Future<void> _exitVod() async {
+    final playback = MpvExtension.instance.relayPlayback;
+    if (playback != null) {
+      // 子窗口有自己的中继。移交后撤下内置播放器，但保留取流服务和
+      // 主窗口的关闭通道，避免 MPV 刚显示就因端口被关闭而断流。
+      setState(() => _servingMpv = true);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || _closing) return;
+      try {
+        await windowManager.hide();
+      } catch (e) {
+        AppLog.w('window', '隐藏播放窗口失败：$e');
+      }
+      await playback;
+      if (!mounted || _closing) return;
+    }
+    await widget.onExit();
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
@@ -288,6 +314,7 @@ class _StandalonePlayerAppState extends State<_StandalonePlayerApp>
   }
 
   Widget _home() {
+    if (_servingMpv) return const SizedBox.shrink();
     final payload = widget.payload;
     final vod = payload.vod;
     if (vod != null) {
@@ -314,7 +341,7 @@ class _StandalonePlayerAppState extends State<_StandalonePlayerApp>
                 )
               : null,
         ),
-        onExit: widget.onExit,
+        onExit: _exitVod,
         onSwitchSource: _switchSource,
         onVideoAspect: fitAppWindowToVideo,
       );

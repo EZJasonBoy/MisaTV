@@ -8,6 +8,7 @@ import '../../core/logging/log_redact.dart';
 import '../../models/site_config.dart';
 import '../../models/vod.dart';
 import '../parse/parse_service.dart';
+import '../relay/local_relay.dart';
 import '../source_service.dart';
 import 'external_playlist_types.dart';
 
@@ -186,6 +187,7 @@ class ExternalPlaylistService {
         AppLog.w('external', '选集 $index 取流预热失败');
         return null;
       }
+      LocalRelay.instance.revivePlayTarget(play.url);
       holdExternal?.call();
       return prepared.url;
     } catch (e, s) {

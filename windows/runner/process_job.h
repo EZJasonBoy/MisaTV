@@ -15,9 +15,8 @@
 // app exits for any reason - normal close, crash, or being killed - the OS
 // closes the handle and terminates the whole adopted tree.
 //
-// Only long-lived runtimes (spider JVM, Python host, aria2) are adopted.
-// Detached launches such as an update installer or an external player must
-// survive the app and therefore are never adopted.
+// Adopt app-bound runtimes and Yaozhi sessions that need the local relay.
+// Independent external players and update installers must survive the app.
 std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
 RegisterProcessJobChannel(flutter::BinaryMessenger* messenger);
 

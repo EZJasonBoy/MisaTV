@@ -398,7 +398,7 @@ class LocalRelay {
     final first = start + written;
     final last = joinedLength == null
         ? start + length - 1
-        : min(start + requestedLength - 1, first + _biliReadBytes - 1);
+        : min(start + requestedLength - 1, first + _mp4ReadBytes - 1);
     final tag = _responseHeader(original, HttpHeaders.etagHeader);
     final modified = _responseHeader(original, HttpHeaders.lastModifiedHeader);
     final validator = tag.startsWith('"') ? tag : modified;
@@ -417,14 +417,22 @@ class LocalRelay {
     final range = _byteRange.firstMatch(
       _responseHeader(response, HttpHeaders.contentRangeHeader),
     );
+    // 本机代理可能把 8 MiB 请求截成 1 MiB。只在分段拼接时允许连续短片，
+    // 每次必须前进至少一字节，下一段由实际收到的字节数确定起点。
+    final returnedLast = int.tryParse(range?[2] ?? '') ?? -1;
+    final allowShortPiece =
+        joinedLength != null &&
+        RelayAccessPolicy.isLocalProxyMp4(Uri.tryParse(target));
     if (response.statusCode != 206 ||
         (guardPrivate && RelayAccessPolicy.isPrivateTarget(next.finalUrl)) ||
         (validator.isEmpty && next.finalUrl != finalUrl) ||
         range == null ||
         range[1] != '$first' ||
-        range[2] != '$last' ||
+        returnedLast < first ||
+        returnedLast > last ||
+        (!allowShortPiece && returnedLast != last) ||
         range[3] != '$total' ||
-        response.contentLength != last - first + 1 ||
+        response.contentLength != returnedLast - first + 1 ||
         _responseHeader(
           response,
           HttpHeaders.contentEncodingHeader,
@@ -850,11 +858,15 @@ class LocalRelay {
   Future<void> _handlePlay(
     HttpRequest request, {
     bool guardPrivate = false,
+    ({String target, Map<String, String> headers})? jvm,
   }) async {
     final res = request.response;
     final reportStatus = PlayResponseWatch.onRequest(request.uri);
-    final query = request.uri.queryParameters;
-    var target = (query['url'] ?? query['u'] ?? '').trim();
+    // JVM 地址的查询串只属于上游，不能被当成中继的 ck / hk 等参数解析。
+    final query = jvm == null
+        ? request.uri.queryParameters
+        : const <String, String>{};
+    var target = jvm?.target ?? (query['url'] ?? query['u'] ?? '').trim();
     if (target.isEmpty) {
       final token = (query['p'] ?? '').trim();
       if (token.isNotEmpty) target = _playTargets[token] ?? '';
@@ -875,7 +887,8 @@ class LocalRelay {
     //
     //   原生播放器杀不掉（见 _deadPlayTargets 的说明），它会一直发新请求。
     //   这里直接回 410 —— 一条日志、零字节，不占 CDN 连接，也不污染探针。
-    if (isDeadPlayTarget(target)) {
+    final sessionUrl = jvm == null ? target : request.requestedUri.toString();
+    if (isDeadPlayTarget(sessionUrl)) {
       AppLog.i('relay', '/play 拒绝僵尸请求（该地址已换路）${redactUrl(target)}');
       return _text(res, 410, '该地址已切换到壳内取流');
     }
@@ -888,10 +901,11 @@ class LocalRelay {
       return _text(res, 410, '预取会话已失效');
     }
     final provider = guest ? '' : (query['ck'] ?? '').trim();
-    final headers = _headersFromQuery(query, provider);
+    final headers = jvm?.headers ?? _headersFromQuery(query, provider);
     // ★ 百度 dlink 的防盗链按 UA 判定：浏览器 UA 恒定 403 31326/user is not authorized
     //   （winbox 真机实证），必须用网盘客户端 UA。jar 有时只给浏览器 UA，这里强制纠正。
-    final targetHost = Uri.tryParse(target)?.host.toLowerCase() ?? '';
+    final targetUri = Uri.tryParse(target);
+    final targetHost = targetUri?.host.toLowerCase() ?? '';
     final baiduLink =
         provider == 'baidu' ||
         targetHost.contains('baidu.com') ||
@@ -955,6 +969,25 @@ class LocalRelay {
       }
     }
     final range = request.headers.value(HttpHeaders.rangeHeader);
+    final ifRange = request.headers.value(HttpHeaders.ifRangeHeader);
+    final proxyMp4 = RelayAccessPolicy.isLocalProxyMp4(targetUri);
+    final biliMp4 =
+        biliLink && (targetUri?.path.toLowerCase().endsWith('.mp4') ?? false);
+    final segmentedMp4 =
+        (proxyMp4 || biliMp4) &&
+        request.method == 'GET' &&
+        query['hls'] != '1' &&
+        ifRange == null;
+    if (proxyMp4) {
+      // 源返回的旧探测区间不能覆盖本次 seek，也不能影响缓存身份。
+      headers.removeWhere(
+        (key, _) =>
+            key.toLowerCase() == HttpHeaders.rangeHeader ||
+            key.toLowerCase() == HttpHeaders.ifRangeHeader,
+      );
+      if (ifRange != null) headers[HttpHeaders.ifRangeHeader] = ifRange;
+      _setHeader(headers, HttpHeaders.acceptEncodingHeader, 'identity');
+    }
     final cache = _streamCache;
     final owner = cacheOwnerProvider?.call() ?? '';
     final mayCache =
@@ -962,7 +995,7 @@ class LocalRelay {
         cache.enabled() &&
         !guardPrivate &&
         request.method == 'GET' &&
-        request.headers.value(HttpHeaders.ifRangeHeader) == null &&
+        ifRange == null &&
         query['nocache'] != '1' &&
         query['hls'] != '1' &&
         !target.toLowerCase().contains('.m3u8');
@@ -972,19 +1005,13 @@ class LocalRelay {
             jsonEncode([owner, target, guest, provider, headers]),
           )
         : '';
-    final biliMp4 =
-        biliLink &&
-        request.method == 'GET' &&
-        query['hls'] != '1' &&
-        request.headers.value(HttpHeaders.ifRangeHeader) == null &&
-        Uri.parse(target).path.toLowerCase().endsWith('.mp4');
     if (mayCache &&
         await _serveCachedVideo(
           cache,
           cacheKey,
           range,
           res,
-          requireFullRange: biliMp4,
+          requireFullRange: segmentedMp4,
         )) {
       return;
     }
@@ -1013,9 +1040,9 @@ class LocalRelay {
     //   所以网盘线路上没有 Range 时，主动合成首段 `bytes=0-<span-1>`，
     //   让上游回 206 + Content-Range —— 有总长、能 seek、速度也回到正常档。
     final knownTotal = _playTotalSizes[target];
-    final biliRange = biliMp4 ? _biliRange(range, knownTotal) : null;
-    final clamped =
-        biliRange ??
+    final mp4Range = segmentedMp4 ? _mp4Range(range, knownTotal) : null;
+    var clamped =
+        mp4Range ??
         (_shouldClampRange(provider, target)
             ? clampRange(range, totalLength: knownTotal) ??
                   'bytes=0-${(knownTotal != null && knownTotal > 0 && knownTotal < _firstUpstreamRangeBytes ? knownTotal : _firstUpstreamRangeBytes) - 1}'
@@ -1027,13 +1054,38 @@ class LocalRelay {
         '/play Range ${range ?? '(无)'} → $clamped ${redactUrl(target)}',
       );
     }
-    final opened = await _openPlayWithSession(
+    var opened = await _openPlayWithSession(
       target,
       headers: headers,
       method: request.method,
       range: clamped,
       provider: provider,
     );
+    if (proxyMp4 && request.method == 'GET' && query['hls'] != '1') {
+      // 部分源只接受原始区间，或文件尾超出其允许的最大位置。只回退一次，
+      // 立即取消错误响应，不能为了读取 moov 而从零排空几 GB 的视频。
+      if (clamped != range &&
+          (opened.response.statusCode == 416 ||
+              _wrongProxyRange(opened.response, clamped))) {
+        await opened.response.listen(null).cancel();
+        clamped = range;
+        opened = await _openPlayWithSession(
+          target,
+          headers: headers,
+          method: request.method,
+          range: clamped,
+          provider: provider,
+        );
+      }
+      // If-Range 验证失败时允许整片 200，但 206 仍必须对应本次区间。
+      if ((ifRange == null ||
+              opened.response.statusCode == HttpStatus.partialContent) &&
+          _wrongProxyRange(opened.response, clamped)) {
+        await opened.response.listen(null).cancel();
+        reportStatus?.call(HttpStatus.badGateway);
+        return _text(res, HttpStatus.badGateway, '本机取流代理返回的字节区间不匹配');
+      }
+    }
     final upstream = opened.response;
     reportStatus?.call(upstream.statusCode);
     // ★ 把「播放器到底读了哪里」记进 PlaySeekProbe。
@@ -1199,7 +1251,7 @@ class LocalRelay {
     // 长 MP4 先取小块，允许内核立刻另开尾部请求读 moov。对下游仍是
     // 原本请求的完整区间，不能把第一块的长度当成影片长度或提前 EOF。
     int? joinedLength;
-    if (biliRange != null &&
+    if (mp4Range != null &&
         upstream.statusCode == 206 &&
         _cacheableContentType(contentType) &&
         _responseHeader(upstream, HttpHeaders.contentEncodingHeader).isEmpty) {
@@ -1285,7 +1337,7 @@ class LocalRelay {
     await _forwardPlayBody(
       res,
       upstream,
-      target,
+      sessionUrl,
       writer: writer,
       blocks: blocks,
       joinedLength: joinedLength,
@@ -1399,9 +1451,31 @@ class LocalRelay {
     PlaySeekProbe.instance.noteRange(start: start, total: total);
   }
 
-  static const _biliReadBytes = 8 * 1024 * 1024;
+  bool _wrongProxyRange(HttpClientResponse response, String? requested) {
+    if (requested == null || requested.contains(',')) return false;
+    if (response.statusCode == HttpStatus.ok) {
+      // 只有从 0 开始的首段才允许退回整片顺序读取。
+      return !requested.toLowerCase().startsWith('bytes=0-');
+    }
+    if (response.statusCode != HttpStatus.partialContent) return false;
+    final match = _byteRange.firstMatch(
+      _responseHeader(response, HttpHeaders.contentRangeHeader),
+    );
+    final total = int.tryParse(match?[3] ?? '') ?? 0;
+    final first = int.tryParse(match?[1] ?? '') ?? -1;
+    final last = int.tryParse(match?[2] ?? '') ?? -1;
+    final expected = _parseByteRange(requested, total);
+    return expected == null ||
+        first != expected.$1 ||
+        last < first ||
+        last > expected.$2 ||
+        (response.contentLength >= 0 &&
+            response.contentLength != last - first + 1);
+  }
 
-  static String? _biliRange(String? range, int? total) {
+  static const _mp4ReadBytes = 8 * 1024 * 1024;
+
+  static String? _mp4Range(String? range, int? total) {
     final match = RegExp(
       r'^bytes=(\d+)-(\d*)$',
       caseSensitive: false,
@@ -1413,7 +1487,7 @@ class LocalRelay {
         (match[2]!.isNotEmpty && (end == null || end < start))) {
       return null;
     }
-    var last = start + (start == 0 ? 1024 * 1024 : _biliReadBytes) - 1;
+    var last = start + (start == 0 ? 1024 * 1024 : _mp4ReadBytes) - 1;
     if (total != null) last = min(last, total - 1);
     if (end != null) last = min(last, end);
     return last >= start ? 'bytes=$start-$last' : null;
@@ -2284,7 +2358,7 @@ class LocalRelay {
     final jvmPort = port == null || port == _port || port <= 0
         ? _jvmProxyPort()
         : (port >= 19970 && port <= 19999 ? port : 0);
-    if (jvmPort <= 0) {
+    if (jvmPort <= 0 || jvmPort == _port) {
       return _text(request.response, 502, '没有可用的取流 JVM 代理');
     }
     return _forwardJvmProxy(request, jvmPort);
@@ -2331,6 +2405,12 @@ class LocalRelay {
     ]) {
       final value = request.headers.value(name);
       if (value != null && value.isNotEmpty) headers[name] = value;
+    }
+    if (acceptErrorStatus &&
+        request.method == 'GET' &&
+        RelayAccessPolicy.isLocalProxyMp4(Uri.tryParse(target))) {
+      await _handlePlay(request, jvm: (target: target, headers: headers));
+      return true;
     }
     HttpClientResponse upstream;
     try {

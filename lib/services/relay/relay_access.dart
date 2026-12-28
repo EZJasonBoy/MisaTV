@@ -13,6 +13,16 @@
 class RelayAccessPolicy {
   const RelayAccessPolicy._();
 
+  /// 部分蜘蛛的本机 MP4 代理会忽略开放区间。只适配这一类文件请求，
+  /// 不把普通 /proxy、/chunk、清单或远端同名路径误当成本机文件流。
+  static bool isLocalProxyMp4(Uri? uri) =>
+      uri != null &&
+      (uri.host == '127.0.0.1' ||
+          uri.host == 'localhost' ||
+          uri.host == '::1') &&
+      uri.path.startsWith('/proxy/play/') &&
+      uri.path.toLowerCase().endsWith('.mp4');
+
   /// 是否是浏览器发起的请求：浏览器会带上 `Origin` 或 `Sec-Fetch-*`。
   ///
   /// 原生 HTTP 客户端（Dart `HttpClient`、OkHttp、FFmpeg）不会带这些头；
