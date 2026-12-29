@@ -27,7 +27,7 @@ TvGroup aboutGroup(AppState app) => TvGroup(
     TvActionItem(
       icon: Icons.article_outlined,
       title: '本版更新',
-      hint: '拼音首字母搜索、遥控器焦点改进、手机协助匹配弹幕和媒体库续播',
+      hint: '修复遥控器左右选片时跳行的问题，改进直播兼容性和应用内更新',
       run: (context) async {
         await launchUrl(Uri.parse(kVersionNotesUrl));
       },

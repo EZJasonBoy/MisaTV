@@ -2246,7 +2246,7 @@ class SettingsPageState extends State<SettingsPage> {
                         _ActionRow(
                           icon: Icons.article_outlined,
                           title: '本版更新',
-                          subtitle: '手动搜索弹幕、媒体库续播、共享缓存上限和播放器按钮显隐',
+                          subtitle: '恢复线路后的分辨率显示，修复外部播放器续播和首页误隐藏影片的问题',
                           onTap: () => launchUrl(Uri.parse(kVersionNotesUrl)),
                         ),
                         SwitchListTile.adaptive(
