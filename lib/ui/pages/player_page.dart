@@ -7214,15 +7214,6 @@ class _PlayerPageState extends State<PlayerPage>
     final safe = MediaQuery.paddingOf(context);
     final size = MediaQuery.sizeOf(context);
     final compact = mini || size.width < 600 || size.height < 400;
-    // 宽屏底栏已标出清晰度时，标题只保留剧集和来源。
-    final qualityInBar =
-        !mini &&
-        !_tvSemantics &&
-        size.width - safe.horizontal - 48 >= 1000 &&
-        MediaQuery.textScalerOf(context).scale(13) <= 16 &&
-        _chromePrefs.isVisible(ChromeActionId.quality) &&
-        _chromeActionAvailable(ChromeActionId.quality) &&
-        _qualitySummary == _resolutionLabel;
     final subtitle = [
       _live
           ? '直播'
@@ -7231,7 +7222,7 @@ class _PlayerPageState extends State<PlayerPage>
           : _episodeName,
       if (_site.displayName.isNotEmpty) _site.displayName,
       if (_flag.isNotEmpty && _flag != _site.displayName) _flag,
-      if (!qualityInBar && _resolutionLabel.isNotEmpty) _resolutionLabel,
+      if (_resolutionLabel.isNotEmpty) _resolutionLabel,
     ].join(' · ');
     return Positioned(
       left: 0,

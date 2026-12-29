@@ -271,7 +271,7 @@ void main() {
 
   for (final immersive in [false, true]) {
     testWidgets(
-      'Windows 播放操作只在底栏显示，沉浸模式=$immersive',
+      'Windows 顶栏在线路后显示分辨率，播放操作只在底栏显示，沉浸模式=$immersive',
       (tester) async {
         const window = MethodChannel('window_manager');
         final messenger = tester.binding.defaultBinaryMessenger;
@@ -291,16 +291,19 @@ void main() {
         final previous = VideoPlayerPlatform.instance;
         VideoPlayerPlatform.instance = platform;
         addTearDown(() => VideoPlayerPlatform.instance = previous);
-        await tester.binding.setSurfaceSize(const Size(1440, 810));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1440, 810);
+        addTearDown(tester.view.reset);
         await tester.pumpWidget(_wrap(app, _page()));
         await _pump(tester);
         final loading = find.byKey(const ValueKey('player-loading'));
         final center = find.byKey(const ValueKey('player-center-controls'));
         expect(loading, findsOneWidget);
         expect(center, findsNothing);
+        expect(find.text('第1集 · 测试源 · A'), findsOneWidget);
         platform.finishOpen(0);
         await _pump(tester);
+        expect(find.text('第1集 · 测试源 · A · 640×360'), findsOneWidget);
         expect(loading, findsNothing);
         expect(center, findsNothing);
         expect(find.byIcon(Icons.replay_10_rounded), findsNothing);
