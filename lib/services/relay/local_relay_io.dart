@@ -366,16 +366,12 @@ class LocalRelay {
     required Map<String, String> headers,
     required String provider,
     required bool guardPrivate,
+    required bool proxyVideo,
     int? joinedLength,
   }) async {
     final length = original.contentLength;
     final requestedLength = joinedLength ?? length;
-    if (requestedLength <= written ||
-        _responseHeader(
-          original,
-          HttpHeaders.contentEncodingHeader,
-        ).isNotEmpty ||
-        !_cacheableContentType(_responseContentType(original))) {
+    if (requestedLength <= written || !_canResumeMedia(original, proxyVideo)) {
       return null;
     }
     var start = 0;
@@ -398,7 +394,7 @@ class LocalRelay {
     final first = start + written;
     final last = joinedLength == null
         ? start + length - 1
-        : min(start + requestedLength - 1, first + _mp4ReadBytes - 1);
+        : min(start + requestedLength - 1, first + _videoReadBytes - 1);
     final tag = _responseHeader(original, HttpHeaders.etagHeader);
     final modified = _responseHeader(original, HttpHeaders.lastModifiedHeader);
     final validator = tag.startsWith('"') ? tag : modified;
@@ -420,9 +416,7 @@ class LocalRelay {
     // 本机代理可能把 8 MiB 请求截成 1 MiB。只在分段拼接时允许连续短片，
     // 每次必须前进至少一字节，下一段由实际收到的字节数确定起点。
     final returnedLast = int.tryParse(range?[2] ?? '') ?? -1;
-    final allowShortPiece =
-        joinedLength != null &&
-        RelayAccessPolicy.isLocalProxyMp4(Uri.tryParse(target));
+    final allowShortPiece = joinedLength != null && proxyVideo;
     if (response.statusCode != 206 ||
         (guardPrivate && RelayAccessPolicy.isPrivateTarget(next.finalUrl)) ||
         (validator.isEmpty && next.finalUrl != finalUrl) ||
@@ -433,11 +427,7 @@ class LocalRelay {
         (!allowShortPiece && returnedLast != last) ||
         range[3] != '$total' ||
         response.contentLength != returnedLast - first + 1 ||
-        _responseHeader(
-          response,
-          HttpHeaders.contentEncodingHeader,
-        ).isNotEmpty ||
-        !_cacheableContentType(_responseContentType(response)) ||
+        !_canResumeMedia(response, proxyVideo) ||
         (tag.isNotEmpty &&
             tag != _responseHeader(response, HttpHeaders.etagHeader)) ||
         (modified.isNotEmpty &&
@@ -645,6 +635,7 @@ class LocalRelay {
     String provider = '',
     bool guest = false,
     bool hls = false,
+    bool externalMkv = false,
   }) {
     if (!running) return url;
     if (isRelayUrl(url)) return url;
@@ -657,6 +648,7 @@ class LocalRelay {
     // 嗅探确认的 HLS 有时没有后缀，响应也仅标 text/plain。
     // 提示仅用于本地路由，不能修改带签名的源地址或传给分片。
     if (hls) query['hls'] = '1';
+    if (externalMkv) query['externalMkv'] = '1';
     final headerToken = _rememberPlayHeaders(headers);
     if (headerToken.isNotEmpty) query['hk'] = headerToken;
     // ★ 游客（免登录）直链不能带账号 Cookie：只打 `ng` 标记，绝不写 `ck`。
@@ -970,15 +962,21 @@ class LocalRelay {
     }
     final range = request.headers.value(HttpHeaders.rangeHeader);
     final ifRange = request.headers.value(HttpHeaders.ifRangeHeader);
-    final proxyMp4 = RelayAccessPolicy.isLocalProxyMp4(targetUri);
+    // 只对外部播放显式标记的本机 MKV 分段。内置播放器的鉴权中继及
+    // JVM 自有路由保持原行为，不能仅凭文件扩展名或查询参数改道。
+    final externalMkv =
+        query['externalMkv'] == '1' &&
+        RelayAccessPolicy.isLocalProxyMkv(targetUri);
+    final proxyVideo =
+        externalMkv || RelayAccessPolicy.isLocalProxyMp4(targetUri);
     final biliMp4 =
         biliLink && (targetUri?.path.toLowerCase().endsWith('.mp4') ?? false);
-    final segmentedMp4 =
-        (proxyMp4 || biliMp4) &&
+    final segmentedVideo =
+        (proxyVideo || biliMp4) &&
         request.method == 'GET' &&
         query['hls'] != '1' &&
         ifRange == null;
-    if (proxyMp4) {
+    if (proxyVideo) {
       // 源返回的旧探测区间不能覆盖本次 seek，也不能影响缓存身份。
       headers.removeWhere(
         (key, _) =>
@@ -1011,7 +1009,7 @@ class LocalRelay {
           cacheKey,
           range,
           res,
-          requireFullRange: segmentedMp4,
+          requireFullRange: segmentedVideo,
         )) {
       return;
     }
@@ -1040,47 +1038,99 @@ class LocalRelay {
     //   所以网盘线路上没有 Range 时，主动合成首段 `bytes=0-<span-1>`，
     //   让上游回 206 + Content-Range —— 有总长、能 seek、速度也回到正常档。
     final knownTotal = _playTotalSizes[target];
-    final mp4Range = segmentedMp4 ? _mp4Range(range, knownTotal) : null;
+    final videoRange = segmentedVideo ? _videoRange(range, knownTotal) : null;
     var clamped =
-        mp4Range ??
+        videoRange ??
         (_shouldClampRange(provider, target)
             ? clampRange(range, totalLength: knownTotal) ??
                   'bytes=0-${(knownTotal != null && knownTotal > 0 && knownTotal < _firstUpstreamRangeBytes ? knownTotal : _firstUpstreamRangeBytes) - 1}'
             : range);
     final changed = clamped != range;
-    if (changed) {
+    if (changed && !proxyVideo) {
       AppLog.i(
         'relay',
         '/play Range ${range ?? '(无)'} → $clamped ${redactUrl(target)}',
       );
     }
-    var opened = await _openPlayWithSession(
-      target,
-      headers: headers,
-      method: request.method,
-      range: clamped,
-      provider: provider,
-    );
-    if (proxyMp4 && request.method == 'GET' && query['hls'] != '1') {
-      // 部分源只接受原始区间，或文件尾超出其允许的最大位置。只回退一次，
-      // 立即取消错误响应，不能为了读取 moov 而从零排空几 GB 的视频。
-      if (clamped != range &&
-          (opened.response.statusCode == 416 ||
-              _wrongProxyRange(opened.response, clamped))) {
-        await opened.response.listen(null).cancel();
-        clamped = range;
-        opened = await _openPlayWithSession(
+    Future<({HttpClientResponse response, String finalUrl})> openRange({
+      String? retry,
+    }) async {
+      final timer = proxyVideo ? (Stopwatch()..start()) : null;
+      final label = proxyVideo
+          ? '/play ${externalMkv ? 'MKV' : 'MP4'} '
+                '播放器 Range=${_rangeForLog(range)} 上游 Range=${_rangeForLog(clamped)}'
+                '${retry == null ? '' : ' 重试原因=$retry'}'
+          : '';
+      try {
+        final result = await _openPlayWithSession(
           target,
           headers: headers,
           method: request.method,
           range: clamped,
           provider: provider,
         );
+        if (timer != null) {
+          final response = result.response;
+          final returned = _responseHeader(
+            response,
+            HttpHeaders.contentRangeHeader,
+          );
+          AppLog.i(
+            'relay',
+            '$label 状态=${response.statusCode} Content-Range=${_rangeForLog(returned)} '
+                'Content-Length=${response.contentLength} 响应头耗时=${timer.elapsedMilliseconds}ms',
+          );
+        }
+        return result;
+      } catch (e) {
+        if (timer == null) rethrow;
+        AppLog.w(
+          'relay',
+          '$label 失败=${e.runtimeType} 耗时=${timer.elapsedMilliseconds}ms',
+        );
+        // 网络异常的原文可能包含完整片源地址。
+        throw const HttpException('本机取流代理未正常返回响应头');
+      }
+    }
+
+    var opened = await openRange();
+    if (proxyVideo && request.method == 'GET' && query['hls'] != '1') {
+      // 部分源只接受原始区间，或文件尾超出其允许的最大位置。只回退一次，
+      // 立即取消错误响应，不能为了读取索引而从零排空几 GB 的视频。
+      final first = opened.response;
+      String? retry;
+      if (clamped != range) {
+        if (first.statusCode == 416) {
+          retry = '416';
+        } else if (_wrongProxyRange(first, clamped)) {
+          retry = '区间不匹配';
+        } else if (externalMkv &&
+            first.statusCode == HttpStatus.partialContent &&
+            !_canResumeMedia(first, proxyVideo)) {
+          // 例如只有 Transfer-Encoding: chunked，无法安全续拼。
+          // 若尾读已经完整返回，则不必重开可能被代理忽略的开放区间。
+          final match = _byteRange.firstMatch(
+            _responseHeader(first, HttpHeaders.contentRangeHeader),
+          );
+          final total = int.tryParse(match?[3] ?? '') ?? 0;
+          final requested = _parseByteRange(range ?? 'bytes=0-', total);
+          if (range == null ||
+              requested == null ||
+              int.tryParse(match?[2] ?? '') != requested.$2) {
+            retry = '分段无法续拼';
+          }
+        }
+      }
+      if (retry != null) {
+        await first.listen(null).cancel();
+        clamped = range;
+        opened = await openRange(retry: retry);
       }
       // If-Range 验证失败时允许整片 200，但 206 仍必须对应本次区间。
       if ((ifRange == null ||
               opened.response.statusCode == HttpStatus.partialContent) &&
           _wrongProxyRange(opened.response, clamped)) {
+        AppLog.w('relay', '/play 本机代理返回区间不匹配，拒绝转发 (502)');
         await opened.response.listen(null).cancel();
         reportStatus?.call(HttpStatus.badGateway);
         return _text(res, HttpStatus.badGateway, '本机取流代理返回的字节区间不匹配');
@@ -1099,7 +1149,7 @@ class LocalRelay {
     _noteSeekProbe(clamped ?? range, upstream, target);
     // 只在本实例确实改过 Range 时打一行诊断：HLS / DASH 的每个分片都会走
     // 这个函数，无条件打日志会把整份日志淹掉。
-    if (changed) {
+    if (changed && !proxyVideo) {
       final contentRange = _responseHeader(
         upstream,
         HttpHeaders.contentRangeHeader,
@@ -1248,13 +1298,12 @@ class LocalRelay {
       upstream,
       HttpHeaders.contentRangeHeader,
     );
-    // 长 MP4 先取小块，允许内核立刻另开尾部请求读 moov。对下游仍是
+    // 长视频先取小块，允许内核立刻另开尾部请求读 moov / Cues。对下游仍是
     // 原本请求的完整区间，不能把第一块的长度当成影片长度或提前 EOF。
     int? joinedLength;
-    if (mp4Range != null &&
+    if (videoRange != null &&
         upstream.statusCode == 206 &&
-        _cacheableContentType(contentType) &&
-        _responseHeader(upstream, HttpHeaders.contentEncodingHeader).isEmpty) {
+        _canResumeMedia(upstream, proxyVideo)) {
       final m = _byteRange.firstMatch(contentRange);
       final total = int.tryParse(m?[3] ?? '') ?? 0;
       final first = int.tryParse(m?[1] ?? '') ?? -1;
@@ -1350,6 +1399,7 @@ class LocalRelay {
         headers: headers,
         provider: provider,
         guardPrivate: guardPrivate,
+        proxyVideo: proxyVideo,
       ),
     );
   }
@@ -1473,9 +1523,20 @@ class LocalRelay {
             response.contentLength != last - first + 1);
   }
 
-  static const _mp4ReadBytes = 8 * 1024 * 1024;
+  // 两端的头值都不可信。只把单一字节区间写入日志，不记录地址、凭据或任意头内容。
+  static final _logRange = RegExp(
+    r'^bytes(?:=(?:\d{1,19}-\d{0,19}|-\d{1,19})| (?:\d{1,19}-\d{1,19}|\*)/(?:\d{1,19}|\*))$',
+    caseSensitive: false,
+  );
 
-  static String? _mp4Range(String? range, int? total) {
+  static String _rangeForLog(String? value) {
+    if (value == null || value.isEmpty) return '(无)';
+    return _logRange.hasMatch(value) ? value : '(已隐藏)';
+  }
+
+  static const _videoReadBytes = 8 * 1024 * 1024;
+
+  static String? _videoRange(String? range, int? total) {
     final match = RegExp(
       r'^bytes=(\d+)-(\d*)$',
       caseSensitive: false,
@@ -1487,7 +1548,7 @@ class LocalRelay {
         (match[2]!.isNotEmpty && (end == null || end < start))) {
       return null;
     }
-    var last = start + (start == 0 ? 1024 * 1024 : _mp4ReadBytes) - 1;
+    var last = start + (start == 0 ? 1024 * 1024 : _videoReadBytes) - 1;
     if (total != null) last = min(last, total - 1);
     if (end != null) last = min(last, end);
     return last >= start ? 'bytes=$start-$last' : null;
@@ -1571,6 +1632,23 @@ class LocalRelay {
     if (end == null || end < start) return range;
     if (end <= maxEnd) return range;
     return 'bytes=$start-$maxEnd';
+  }
+
+  // 只拼接长度已知、没有压缩的媒体。兼容本机代理的 Matroska 类型，
+  // 不放宽磁盘缓存策略。
+  bool _canResumeMedia(HttpClientResponse response, bool proxyVideo) {
+    if (response.contentLength <= 0) return false;
+    final encoding = _responseHeader(
+      response,
+      HttpHeaders.contentEncodingHeader,
+    );
+    if (encoding.isNotEmpty &&
+        !(proxyVideo && encoding.toLowerCase() == 'identity')) {
+      return false;
+    }
+    final type = _responseContentType(response);
+    return (proxyVideo && type == 'application/x-matroska') ||
+        _cacheableContentType(type);
   }
 
   /// 只把音视频 / 图片 / 二进制当作可缓存内容，避免把 HTML 错误页写进缓存。

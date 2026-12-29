@@ -6727,7 +6727,7 @@ class _PlayerPageState extends State<PlayerPage>
       }
       if (!await _warmUpExternalPlay(play)) return;
       await _saveProgress();
-      final source = _app.preparePlay(play, forceRelay: true);
+      final source = _app.preparePlay(play, forceRelay: true, forYaozhi: true);
       AppLog.i(
         'player',
         '交给 Yaozhi MPV 前${cached != null ? '复用当前播放地址' : '重新取链'} '
@@ -6739,7 +6739,7 @@ class _PlayerPageState extends State<PlayerPage>
         return;
       }
       final playlist = source.headers.isEmpty
-          ? await _externalPlaylistPath(currentUrl: source.url)
+          ? await _externalPlaylistPath(currentUrl: source.url, forYaozhi: true)
           : null;
       if (!current()) return;
       LocalRelay.instance.revivePlayTarget(play.url);

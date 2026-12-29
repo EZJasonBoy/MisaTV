@@ -64,5 +64,6 @@ class LocalRelay {
     String provider = '',
     bool guest = false,
     bool hls = false,
+    bool externalMkv = false,
   }) => url;
 }

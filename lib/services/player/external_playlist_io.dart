@@ -59,6 +59,7 @@ class ExternalPlaylistService {
     required List<Episode> episodes,
     required int currentIndex,
     String? currentUrl,
+    bool forYaozhi = false,
   }) async {
     if (episodes.length < 2) return null;
     final base = relayBaseUrl();
@@ -111,6 +112,7 @@ class ExternalPlaylistService {
         config: snapshot,
         currentIndex: index,
         currentUrl: currentUrl?.trim() ?? '',
+        forYaozhi: forYaozhi,
       );
       _sessionOrder.add(token);
       await _prune();
@@ -181,7 +183,11 @@ class ExternalPlaylistService {
         );
         return null;
       }
-      final prepared = preparePlay(play, forceRelay: true);
+      final prepared = preparePlay(
+        play,
+        forceRelay: true,
+        forYaozhi: session.forYaozhi,
+      );
       if (prepared.url.trim().isEmpty) return null;
       if (!await warmUp(prepared.url)) {
         AppLog.w('external', '选集 $index 取流预热失败');
@@ -243,6 +249,7 @@ class _PlaylistSession {
     required this.config,
     required this.currentIndex,
     required this.currentUrl,
+    required this.forYaozhi,
   });
 
   final SourceBean site;
@@ -253,4 +260,5 @@ class _PlaylistSession {
   /// 当前集已经取好的外部可播地址（UI 预热过的），其余集走按需解析。
   final int currentIndex;
   final String currentUrl;
+  final bool forYaozhi;
 }

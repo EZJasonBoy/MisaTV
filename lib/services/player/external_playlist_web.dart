@@ -25,6 +25,7 @@ class ExternalPlaylistService {
     required List<Episode> episodes,
     required int currentIndex,
     String? currentUrl,
+    bool forYaozhi = false,
   }) async => null;
 
   Future<String?> resolveEpisode(String token, int index) async => null;

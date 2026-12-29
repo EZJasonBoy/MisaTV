@@ -4185,7 +4185,11 @@ class AppState extends ChangeNotifier {
   /// - 网盘直链即使没有 header，也经 `/play` 注入本机登录 Cookie；
   /// - 普通视频直链仅在播放启用磁盘缓存或代理时走中继；
   /// - 中继未启动（Web 版）时原样返回。
-  PlayResult preparePlay(PlayResult play, {bool forceRelay = false}) {
+  PlayResult preparePlay(
+    PlayResult play, {
+    bool forceRelay = false,
+    bool forYaozhi = false,
+  }) {
     if (!play.playable || play.externalLink.isNotEmpty) return play;
     final relay = LocalRelay.instance;
     if (!relay.running) return play;
@@ -4212,6 +4216,14 @@ class AppState extends ChangeNotifier {
         );
       }
     }
+    final uri = Uri.tryParse(url);
+    // Yaozhi 会跨数 GB 读取 Cues。内置也传 forceRelay，且独立播放窗口
+    // 只为 Yaozhi 保活中继，不能让其他播放器的本机 MKV 一起改道。
+    final externalMkv =
+        forYaozhi &&
+        play.webMediaKind != WebMediaKind.hls &&
+        RelayAccessPolicy.isLocalProxyMkv(uri) &&
+        uri?.port != relay.port;
     // 网盘直链可能不带 header，但依赖本机登录的 Cookie；同样必须经中继注入。
     // ★ 免登录（游客）直链是另一套口径：必须经中继补 UA，但**绝不能带账号
     //   Cookie**（夸克连 Referer 都不能带），所以走 `guest` 标记、不写 provider。
@@ -4221,6 +4233,7 @@ class AppState extends ChangeNotifier {
         headers: play.headers,
         guest: true,
         hls: play.webMediaKind == WebMediaKind.hls,
+        externalMkv: externalMkv,
       );
       if (wrapped == url) return play;
       return PlayResult(
@@ -4234,14 +4247,14 @@ class AppState extends ChangeNotifier {
         guest: true,
       );
     }
-    final uri = Uri.tryParse(url);
     final host = uri?.host.toLowerCase();
     final localProxy =
         host == '127.0.0.1' || host == 'localhost' || host == '::1';
-    // 外部播放器会直接请求尾部索引。本机 /proxy/play 的 MP4 经中继校验区间，
-    // 但绝不能根据线路名向蜘蛛的本机端口追加账号 Cookie。
+    // 本机文件代理自行鉴权，绝不能根据线路名向蜘蛛的本机端口追加账号 Cookie。
     final proxyMp4 = RelayAccessPolicy.isLocalProxyMp4(uri);
-    final provider = proxyMp4 ? '' : _providerForPlay(url, play.flag);
+    final provider = proxyMp4 || externalMkv
+        ? ''
+        : _providerForPlay(url, play.flag);
     final cacheVideo =
         playerSettings.streamCache &&
         relay.caching &&
@@ -4250,6 +4263,7 @@ class AppState extends ChangeNotifier {
           caseSensitive: false,
         ).hasMatch(uri?.path ?? '');
     final needsRelay =
+        externalMkv ||
         (forceRelay && proxyMp4 && uri?.port != relay.port) ||
         (forceRelay &&
             (ProxyRuntime.instance.enabled || cacheVideo) &&
@@ -4261,6 +4275,7 @@ class AppState extends ChangeNotifier {
       headers: play.headers,
       provider: provider,
       hls: play.webMediaKind == WebMediaKind.hls,
+      externalMkv: externalMkv,
     );
     if (wrapped == url) return play;
     return PlayResult(

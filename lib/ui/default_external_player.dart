@@ -90,7 +90,8 @@ class DefaultExternalPlayer {
     final skip = private ? null : app.skipFor(resource, episodeKey);
     final effectiveStart = startMs > 0 ? startMs : (skip?.intro ?? 0) * 1000;
     final seconds = effectiveStart ~/ 1000;
-    final source = app.preparePlay(play, forceRelay: true);
+    final isMpv = normalized == kDefaultPlayerYaozhiMpv;
+    final source = app.preparePlay(play, forceRelay: true, forYaozhi: isMpv);
     if (serverMedia && source.headers.isNotEmpty) return false;
     AppLog.i(
       'external',
@@ -111,7 +112,6 @@ class DefaultExternalPlayer {
       return false;
     }
 
-    final isMpv = normalized == kDefaultPlayerYaozhiMpv;
     final customPath = defaultCustomPlayerPath(normalized);
     final seekArgs = externalSeekArgs(externalPlayerKind(customPath), seconds);
     var playerName = isMpv
@@ -133,6 +133,7 @@ class DefaultExternalPlayer {
             episodes: episodes,
             currentIndex: index,
             currentUrl: source.url,
+            forYaozhi: isMpv,
           );
     final playlistLabel = playlist ?? '未生成（单集或中继未就绪）';
     AppLog.i(

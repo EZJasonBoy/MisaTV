@@ -14,6 +14,7 @@ import 'package:kniephos/services/live_service.dart';
 import 'package:kniephos/services/local_store.dart';
 import 'package:kniephos/services/mpv_extension.dart';
 import 'package:kniephos/services/py_spider_service.dart';
+import 'package:kniephos/services/relay/local_relay.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
@@ -38,6 +39,7 @@ class _Routes extends NavigatorObserver {
 class _Yaozhi implements MpvExtension {
   final opening = Completer<void>();
   final window = Completer<void>();
+  late String openedUrl;
 
   @override
   Future<String> get executablePath async => 'Yaoplayer.exe';
@@ -50,6 +52,7 @@ class _Yaozhi implements MpvExtension {
     bool playlist = false,
     bool Function()? isCurrent,
   }) async {
+    openedUrl = url;
     opening.complete();
     await window.future;
   }
@@ -175,6 +178,48 @@ void main() {
       ),
     );
   }
+
+  test('默认 Yaozhi MPV 收到本机 MKV 中继地址，超时后内置仍可使用原地址', () async {
+    final relay = LocalRelay.instance;
+    await relay.start(
+      fileRoot: dir.path,
+      driveTokens: () => const {},
+      rules: () => const [],
+      purifyEnabled: () => false,
+    );
+    addTearDown(relay.stop);
+    app.playerSettings = app.playerSettings.copyWith(
+      defaultPlayer: kDefaultPlayerYaozhiMpv,
+    );
+    const play = PlayResult(
+      url: 'http://127.0.0.1:6677/proxy/play/site/E17.mkv',
+      flag: '夸克网盘',
+    );
+    final session = _session();
+    final player = _Yaozhi();
+    final result = DefaultExternalPlayer.tryOpen(
+      app: app,
+      site: _site,
+      detail: session.detail,
+      flag: session.flag,
+      index: session.episodeIndex,
+      episodes: session.episodes,
+      play: play,
+      startMs: session.startPositionMs,
+      mpv: player,
+    );
+    await player.opening.future;
+    final sent = Uri.parse(player.openedUrl);
+    expect(sent.port, relay.port);
+    expect(sent.path, '/play');
+    expect(sent.queryParameters['url'], play.url);
+    expect(sent.queryParameters['externalMkv'], '1');
+    expect(sent.queryParameters.containsKey('ck'), isFalse);
+    player.window.completeError(const MpvException('等待窗口超时'));
+    expect(await result, isFalse);
+    expect(app.preparePlay(play, forceRelay: true).url, play.url);
+    expect(app.historyFor('source', 'series'), isNull);
+  });
 
   for (final visible in [true, false]) {
     test('Yaozhi MPV ${visible ? '显示窗口才确认移交' : '超时后回退且不写历史'}', () async {

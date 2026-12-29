@@ -4,6 +4,7 @@ import '../../models/vod.dart';
 typedef ExternalPreparePlayFn = PlayResult Function(
   PlayResult play, {
   bool forceRelay,
+  bool forYaozhi,
 });
 
 /// 云播播放页（`/play/<id>`、`/share/<hash>`）解成直链。

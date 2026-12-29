@@ -13,15 +13,18 @@
 class RelayAccessPolicy {
   const RelayAccessPolicy._();
 
-  /// 部分蜘蛛的本机 MP4 代理会忽略开放区间。只适配这一类文件请求，
-  /// 不把普通 /proxy、/chunk、清单或远端同名路径误当成本机文件流。
-  static bool isLocalProxyMp4(Uri? uri) =>
+  /// 只适配蜘蛛的本机文件代理，排除普通 /proxy、/chunk、清单和远端同名路径。
+  static bool _isLocalProxyFile(Uri? uri, String extension) =>
       uri != null &&
       (uri.host == '127.0.0.1' ||
           uri.host == 'localhost' ||
           uri.host == '::1') &&
       uri.path.startsWith('/proxy/play/') &&
-      uri.path.toLowerCase().endsWith('.mp4');
+      uri.path.toLowerCase().endsWith(extension);
+
+  static bool isLocalProxyMp4(Uri? uri) => _isLocalProxyFile(uri, '.mp4');
+
+  static bool isLocalProxyMkv(Uri? uri) => _isLocalProxyFile(uri, '.mkv');
 
   /// 是否是浏览器发起的请求：浏览器会带上 `Origin` 或 `Sec-Fetch-*`。
   ///
