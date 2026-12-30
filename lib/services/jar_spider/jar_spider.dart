@@ -5,7 +5,8 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart' as crypto;
-import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, ValueNotifier, visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -2770,24 +2771,12 @@ class JarSpiderService {
   }
 
   /// 含 classes*.dex 的包必须转换；已是 class 的 jar 直接可用。
-  Future<bool> _hasDex(File jar) async {
-    final raf = await jar.open();
-    try {
-      final length = await jar.length();
-      const chunk = 512 * 1024;
-      var offset = 0;
-      while (offset < length) {
-        await raf.setPosition(offset);
-        final bytes = await raf.read(chunk);
-        if (bytes.isEmpty) break;
-        final text = latin1.decode(bytes, allowInvalid: true);
-        if (text.contains('classes.dex')) return true;
-        offset += bytes.length - 8;
-      }
-      return false;
-    } finally {
-      await raf.close();
-    }
+  @visibleForTesting
+  Future<bool> jarHasDex(File jar) async {
+    // _jarHasSo 已缓存 ZIP 条目。只检查根目录文件名，避免把资源内容误判为 DEX。
+    final names = await _zipNames(jar);
+    final dex = RegExp(r'^classes(?:[1-9][0-9]*)?\.dex$');
+    return names.any(dex.hasMatch);
   }
 
   /// payload 版本指纹：同名 class 集合的多次 dex2jar 产物内容一致，用「文件数 + 解压总字节」
@@ -3031,7 +3020,7 @@ class JarSpiderService {
         target.deleteSync();
       } catch (_) {}
     }
-    if (!await _hasDex(raw)) {
+    if (!await jarHasDex(raw)) {
       _converted[key] = raw.path;
       return raw.path;
     }
