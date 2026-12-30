@@ -15,7 +15,8 @@ import 'package:video_player/video_player.dart';
 
 import '../../app.dart';
 import '../../core/app_variant.dart';
-import '../../core/platform/player_engine.dart' show activeWindowsRender;
+import '../../core/platform/player_engine.dart'
+    show activeWindowsRender, attachPlayerMetadata;
 import '../../services/diagnostics/windows_render_stats.dart';
 import '../../core/utils/text_utils.dart' show splitUrlHeadersClean;
 import '../../services/player/local_media_open_path.dart';
@@ -2547,6 +2548,7 @@ class _PlayerPageState extends State<PlayerPage>
         deathWatch.cancel();
       }
       _diagStageEnd(diag, PlayStage.init);
+      attachPlayerMetadata(controller);
       attemptInitialized = true;
       // 没有真实首帧事件：只记录初始化完成，不用播放标志冒充首帧。
       diag?.firstFrameUnavailable();

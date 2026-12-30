@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 CACHE_DIR="${CACHE_DIR:-$ROOT/.rtcache/linux}"
-RUNTIME_DIR="$ROOT/runtime"
+OUTPUT="$ROOT/runtime"
 
 fail() {
   echo "ERROR: $*" >&2
@@ -13,9 +13,13 @@ fail() {
 [[ "$(uname -s)" == "Linux" ]] || fail "only Linux can prepare Linux runtimes"
 [[ "$(uname -m)" == "x86_64" ]] || fail "only x86_64 is supported for now"
 
+[[ -f "$ROOT/pubspec.yaml" && -d "$ROOT/linux/runner" ]] || fail "invalid project root"
+[[ ! -e "$OUTPUT" && ! -L "$OUTPUT" ]] || fail "runtime/ already exists; move it aside before preparing a new runtime"
 mkdir -p "$CACHE_DIR"
-rm -rf "$RUNTIME_DIR"
-mkdir -p "$RUNTIME_DIR"
+WORK="$(mktemp -d "$ROOT/.linux-runtime.XXXXXX")"
+trap 'rm -rf -- "$WORK"' EXIT
+RUNTIME_DIR="$WORK/runtime"
+mkdir "$RUNTIME_DIR"
 
 fetch_verified() {
   local url="$1"
@@ -46,8 +50,7 @@ JRE_SHA="5a092a0bc21de4c3d855480edd7945be9cfe157b38cdb84dac280511893bb009"
 fetch_verified \
   "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-${JRE_VERSION}%2B2/OpenJDK17U-jre_x64_linux_hotspot_${JRE_VERSION}_2.tar.gz" \
   "$JRE_ARCHIVE" "$JRE_SHA"
-JRE_STAGE="$CACHE_DIR/jre-stage"
-rm -rf "$JRE_STAGE"
+JRE_STAGE="$WORK/jre-stage"
 mkdir -p "$JRE_STAGE"
 tar -xzf "$JRE_ARCHIVE" -C "$JRE_STAGE"
 JRE_ROOT="$(find "$JRE_STAGE" -type f -path '*/bin/java' -print -quit)"
@@ -61,10 +64,9 @@ assert_x86_64 "$RUNTIME_DIR/jre/bin/java"
 DEX_ARCHIVE="$CACHE_DIR/dex-tools-v2.4.zip"
 DEX_SHA="ee7c45eb3c1d2474a6145d8d447e651a736a22d9664b6d3d3be5a5a817dda23a"
 fetch_verified \
-  "https://gh-proxy.com/https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip" \
+  "https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip" \
   "$DEX_ARCHIVE" "$DEX_SHA"
-DEX_STAGE="$CACHE_DIR/dex-stage"
-rm -rf "$DEX_STAGE"
+DEX_STAGE="$WORK/dex-stage"
 mkdir -p "$DEX_STAGE"
 unzip -q "$DEX_ARCHIVE" -d "$DEX_STAGE"
 DEX_JAR="$(find "$DEX_STAGE" -type f -name 'dex-tools-v2.4.jar' -print -quit)"
@@ -126,8 +128,7 @@ PYTHON_SHA="d873f435e58d396a18858d4f52a335f1abe8cea385cb9d411ec511f958249d54"
 fetch_verified \
   "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-${PYTHON_VERSION}%2B20261124-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" \
   "$PYTHON_ARCHIVE" "$PYTHON_SHA"
-PYTHON_STAGE="$CACHE_DIR/python-stage"
-rm -rf "$PYTHON_STAGE"
+PYTHON_STAGE="$WORK/python-stage"
 mkdir -p "$PYTHON_STAGE"
 tar -xzf "$PYTHON_ARCHIVE" -C "$PYTHON_STAGE"
 cp -R "$PYTHON_STAGE/python" "$RUNTIME_DIR/python"
@@ -148,8 +149,7 @@ NODE_VERSION="22.22.2"
 NODE_ARCHIVE="$CACHE_DIR/node-v${NODE_VERSION}-linux-x64.tar.xz"
 NODE_SHA="88fd1ce767091fd8d4a99fdb2356e98c819f93f3b1f8663853a2dee9b438068a"
 fetch_verified "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" "$NODE_ARCHIVE" "$NODE_SHA"
-NODE_STAGE="$CACHE_DIR/node-stage"
-rm -rf "$NODE_STAGE"
+NODE_STAGE="$WORK/node-stage"
 mkdir -p "$NODE_STAGE"
 tar -xJf "$NODE_ARCHIVE" -C "$NODE_STAGE"
 NODE_ROOT="$(find "$NODE_STAGE" -type f -path '*/bin/node' -print -quit)"
@@ -231,4 +231,5 @@ with open(os.path.join(runtime, "manifest.json"), "w", encoding="utf-8") as hand
     handle.write("\n")
 PY
 
-echo "[+] Linux x64 runtime ready: $RUNTIME_DIR"
+mv -T "$RUNTIME_DIR" "$OUTPUT"
+echo "[+] Linux x64 runtime ready: $OUTPUT"

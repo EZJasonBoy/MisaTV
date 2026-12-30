@@ -15,6 +15,9 @@ migration:
     - platform: root
       create_revision: 737ba8f885dc774b53b442759999a312c9461e4e
       base_revision: 737ba8f885dc774b53b442759999a312c9461e4e
+    - platform: linux
+      create_revision: 493b58a7f990b9f69491a0116208c713946ece77
+      base_revision: 493b58a7f990b9f69491a0116208c713946ece77
     - platform: web
       create_revision: 737ba8f885dc774b53b442759999a312c9461e4e
       base_revision: 737ba8f885dc774b53b442759999a312c9461e4e

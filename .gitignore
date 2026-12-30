@@ -67,6 +67,7 @@ app.*.map.json
 # Local scratch / editor directories
 /.trae-html-share-packages/
 /.screenshots/
+/.linux-runtime.*/
 /.linux-debs/
 /.linux-deps/
 /.linux-bin/

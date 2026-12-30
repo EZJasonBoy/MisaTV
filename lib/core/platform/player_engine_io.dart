@@ -9,20 +9,34 @@ import 'package:fvp/src/fvp_method_channel.dart';
 // ignore: implementation_imports
 import 'package:fvp/src/fvp_platform_interface.dart';
 
+import 'package:video_player/video_player.dart' show VideoPlayerController;
+import 'package:video_player_platform_interface/video_player_platform_interface.dart';
+
 import '../../models/windows_render.dart';
+import 'libmpv_player_io.dart';
+
+void attachPlayerMetadata(VideoPlayerController controller) {
+  if (!Platform.isLinux) return;
+  final platform = VideoPlayerPlatform.instance;
+  if (platform is LibMpvVideoPlayerPlatform) platform.attach(controller);
+}
 
 WindowsRender activeWindowsRender = const WindowsRender();
 
 /// 每个引擎仅在启动时注册。播放中重新注册会丢失现有控制器的映射。
 void setupPlayerEngine([WindowsRender settings = const WindowsRender()]) {
   if (!Platform.isWindows && !Platform.isLinux && !Platform.isMacOS) return;
+  if (Platform.isLinux) {
+    VideoPlayerPlatform.instance = LibMpvVideoPlayerPlatform();
+    return;
+  }
   if (Platform.isWindows) {
     activeWindowsRender = settings;
     FvpPlatform.instance = _WindowsTextures(settings);
   }
   fvp.registerWith(
     options: <String, dynamic>{
-      'platforms': <String>['windows', 'linux', 'macos'],
+      'platforms': <String>['windows', 'macos'],
       if (Platform.isWindows && settings.decoder.order != null)
         'video.decoders': settings.decoder.order,
     },

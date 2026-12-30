@@ -3,132 +3,160 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show Texture, Widget;
+import 'package:video_player/video_player.dart' show VideoPlayerController;
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
-import '../../services/player/external_players.dart';
-import '../logging/app_log.dart';
+/// Player IDs are independent of texture handles. A late message after a
+/// dispose must never be delivered to a new user of the same texture address.
+class _Session {
+  final events = StreamController<VideoEvent>();
+  int? texture;
+  bool initialized = false;
+  Size size = Size.zero;
+  Duration duration = Duration.zero;
+  VideoPlayerController? controller;
 
-/// Linux 内置 libmpv 播放器：`video_player` 的平台实现。
-///
-/// 由 `linux/runner/libmpv_player.cc` 提供 FlTextureGL 纹理与 mpv 控制；
-/// 走回 `PlayerPage` 后，画面比例、历史记录、续播、弹幕、字幕全部复用原逻辑。
+  // video_player 2.14 only accepts one initialized event. Publish later
+  // dimension/duration changes on the current controller without reopening it.
+  void syncMetadata() {
+    final active = controller;
+    if (active == null || !active.value.isInitialized) return;
+    if (active.value.size != size || active.value.duration != duration) {
+      active.value = active.value.copyWith(size: size, duration: duration);
+    }
+  }
+}
+
 class LibMpvVideoPlayerPlatform extends VideoPlayerPlatform {
-  LibMpvVideoPlayerPlatform();
-
-  static const MethodChannel _channel = MethodChannel('misa/libmpv');
-  static const EventChannel _events = EventChannel('misa/libmpv/events');
-
-  final Map<int, StreamController<VideoEvent>> _eventsByPlayer = {};
-  bool _initialized = false;
+  static const _channel = MethodChannel('misa/libmpv');
+  final _sessions = <int, _Session>{};
+  int _nextId = DateTime.now().microsecondsSinceEpoch;
+  bool _ready = false;
 
   @override
   Future<void> init() async {
-    if (_initialized) return;
-    _initialized = true;
-    _events.receiveBroadcastStream().listen(_onNativeEvent);
-    AppLog.i('libmpv', '平台初始化完成');
+    if (_ready) return;
+    _ready = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method != 'event') throw MissingPluginException();
+      _onNativeEvent(call.arguments);
+    });
+  }
+
+  void attach(VideoPlayerController controller) {
+    // video_player 2.14 has no resize event or public controller-to-session
+    // lookup. Isolate the ID read here, and check ownership before updating.
+    // ignore: invalid_use_of_visible_for_testing_member
+    final session = _sessions[controller.playerId];
+    if (session == null) return;
+    session.controller = controller;
+    session.syncMetadata();
   }
 
   void _onNativeEvent(dynamic raw) {
     if (raw is! Map) return;
-    final id = raw['playerId'];
-    if (id is! int) return;
-    final controller = _eventsByPlayer[id];
-    if (controller == null || controller.isClosed) return;
-    final type = raw['type']?.toString();
-    switch (type) {
+    final session = _sessions[raw['playerId']];
+    if (session == null) return;
+    final events = session.events;
+    switch (raw['type']) {
       case 'initialized':
-        final w = (raw['width'] as int?) ?? 1280;
-        final h = (raw['height'] as int?) ?? 720;
-        final durationMs = (raw['duration'] as int?) ?? 0;
-        controller.add(
+      case 'metadata':
+        session.size = Size(
+          (raw['width'] as int).toDouble(),
+          (raw['height'] as int).toDouble(),
+        );
+        session.duration = Duration(milliseconds: raw['duration'] as int);
+        if (session.initialized) {
+          session.syncMetadata();
+          return;
+        }
+        if (raw['type'] != 'initialized') return;
+        session.initialized = true;
+        events.add(
           VideoEvent(
             eventType: VideoEventType.initialized,
-            size: Size(w.toDouble(), h.toDouble()),
-            duration: Duration(milliseconds: durationMs),
+            size: session.size,
+            duration: session.duration,
           ),
         );
-        break;
+      case 'paused':
       case 'playing':
-        controller.add(
+        events.add(
           VideoEvent(
             eventType: VideoEventType.isPlayingStateUpdate,
-            isPlaying: true,
+            isPlaying: raw['type'] == 'playing',
           ),
         );
-        break;
-      case 'pause':
-        controller.add(
+      case 'bufferingStart':
+      case 'bufferingEnd':
+        events.add(
           VideoEvent(
-            eventType: VideoEventType.isPlayingStateUpdate,
-            isPlaying: raw['paused'] != true,
+            eventType: raw['type'] == 'bufferingStart'
+                ? VideoEventType.bufferingStart
+                : VideoEventType.bufferingEnd,
           ),
         );
-        break;
       case 'completed':
-        controller.add(VideoEvent(eventType: VideoEventType.completed));
-        break;
+        events.add(VideoEvent(eventType: VideoEventType.completed));
+      case 'error':
+        events.addError(
+          PlatformException(
+            code: 'VideoError',
+            message: 'libmpv 播放失败（错误码 ${raw['code']}）',
+          ),
+        );
     }
-  }
-
-  Map<String, dynamic> _envArgs() {
-    final env = linuxMpvEnvironment(Platform.environment);
-    return {'gpuApi': env['gpuApi'], 'hwdec': env['hwdec']};
   }
 
   @override
-  Future<int?> create(DataSource dataSource) async {
+  Future<int> create(DataSource dataSource) async {
     await init();
-    String uri;
-    switch (dataSource.sourceType) {
-      case DataSourceType.network:
-      case DataSourceType.file:
-      case DataSourceType.contentUri:
-        uri = dataSource.uri?.toString() ?? '';
-        break;
-      case DataSourceType.asset:
-        final assetKey = dataSource.package != null
-            ? 'packages/${dataSource.package}/${dataSource.asset}'
-            : dataSource.asset ?? '';
-        uri = 'asset://$assetKey';
-        break;
+    var uri = dataSource.uri ?? '';
+    if (dataSource.sourceType == DataSourceType.asset) {
+      final key = dataSource.package == null
+          ? dataSource.asset!
+          : 'packages/${dataSource.package}/${dataSource.asset}';
+      uri = File(Platform.resolvedExecutable).parent.uri
+          .resolve('data/flutter_assets/$key')
+          .toFilePath();
+    } else if (dataSource.sourceType == DataSourceType.file &&
+        uri.startsWith('file:')) {
+      uri = Uri.parse(uri).toFilePath();
     }
-    if (uri.isEmpty) {
-      throw ArgumentError('libmpv: empty data source URI');
-    }
+    if (uri.isEmpty) throw ArgumentError('libmpv: empty data source URI');
+    final id = ++_nextId;
+    final session = _sessions[id] = _Session();
     try {
-      final id = await _channel.invokeMethod<int>('create', {
+      session.texture = await _channel.invokeMethod<int>('create', {
+        'playerId': id,
         'uri': uri,
         'headers': dataSource.httpHeaders,
-        ..._envArgs(),
       });
-      if (id == null) return null;
-      _eventsByPlayer[id] = StreamController<VideoEvent>.broadcast();
-      AppLog.i('libmpv', '创建播放器 id=$id gpuApi=${_envArgs()['gpuApi']}');
+      if (session.texture == null) throw PlatformException(code: 'VideoError');
       return id;
-    } on PlatformException catch (e) {
-      AppLog.e('libmpv', '创建播放器失败', e);
-      return null;
+    } catch (_) {
+      _sessions.remove(id);
+      unawaited(session.events.close());
+      rethrow;
     }
   }
 
   @override
   Future<void> dispose(int playerId) async {
-    _eventsByPlayer.remove(playerId)?.close();
+    final session = _sessions.remove(playerId);
+    if (session == null) return;
+    session.controller = null;
+    unawaited(session.events.close());
     await _channel.invokeMethod<void>('dispose', {'playerId': playerId});
   }
 
   @override
-  Widget buildView(int playerId) {
-    AppLog.i('libmpv', 'buildView textureId=$playerId');
-    return Texture(textureId: playerId);
-  }
+  Widget buildView(int playerId) =>
+      Texture(textureId: _sessions[playerId]!.texture!);
 
   @override
-  Stream<VideoEvent> videoEventsFor(int playerId) {
-    return _eventsByPlayer[playerId]?.stream ??
-        const Stream<VideoEvent>.empty();
-  }
+  Stream<VideoEvent> videoEventsFor(int playerId) =>
+      _sessions[playerId]!.events.stream;
 
   @override
   Future<void> play(int playerId) async {
@@ -205,12 +233,4 @@ class LibMpvVideoPlayerPlatform extends VideoPlayerPlatform {
 
   @override
   Future<void> selectVideoTrack(int playerId, VideoTrack? track) async {}
-
-  Future<void> setMpvProperty(int playerId, String name, String value) async {
-    await _channel.invokeMethod<void>('setProperty', {
-      'playerId': playerId,
-      'name': name,
-      'value': value,
-    });
-  }
 }

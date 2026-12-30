@@ -1,8 +1,6 @@
 #include "my_application.h"
 #include "libmpv_player.h"
 
-#include <cstdio>
-
 #include <flutter_linux/flutter_linux.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
@@ -10,12 +8,9 @@
 
 #include "flutter/generated_plugin_registrant.h"
 
-#include "desktop_multi_window/desktop_multi_window_plugin.h"
-
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
-  bool player_window;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -33,34 +28,10 @@ static void my_application_activate(GApplication* application) {
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
   gtk_window_set_default_size(window, 1280, 720);
 
-  // Keep the GTK application alive for the lifetime of the main window.
-  // Without this explicit hold, closing a desktop_multi_window child window
-  // can drop the last GApplication reference and terminate the whole process.
-  g_application_hold(application);
-  g_signal_connect_swapped(
-      window, "destroy",
-      G_CALLBACK(+[](GApplication* app) {
-        std::fprintf(stderr, "[linux-multi-window] main window destroyed\n");
-        g_application_release(app);
-      }),
-      application);
-
-  // If you want to use a header bar, uncomment the following lines.
-  // Header bars are commonly used in GNOME based desktop environments and
-  // allow additional widgets to be added to the title bar.
-  // See https://docs.gtk.org/gtk3/class.HeaderBar.html
-  // GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
-  // gtk_widget_show(GTK_WIDGET(header_bar));
-  // gtk_header_bar_set_show_close_button(header_bar, TRUE);
-  // gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
-
   gtk_window_set_title(window, "MisaTV");
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
-  // Main window keeps Skia to avoid the GTK3/EGL conflict seen with Impeller.
-  // Standalone player runs in its own process, where Impeller is safe and
-  // gives cheaper UI/video texture compositing.
-  fl_dart_project_set_enable_impeller(project, self->player_window ? TRUE : FALSE);
+  fl_dart_project_set_enable_impeller(project, FALSE);
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 
@@ -95,13 +66,6 @@ static gboolean my_application_local_command_line(GApplication* application,
   MyApplication* self = MY_APPLICATION(application);
   // Strip out the first argument as it is the binary name.
   self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
-  self->player_window = false;
-  for (gchar** arg = self->dart_entrypoint_arguments; arg != nullptr && *arg != nullptr; ++arg) {
-    if (g_strcmp0(*arg, "--misa-player-window") == 0) {
-      self->player_window = true;
-      break;
-    }
-  }
 
   g_autoptr(GError) error = nullptr;
   if (!g_application_register(application, nullptr, &error)) {

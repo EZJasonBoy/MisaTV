@@ -24,6 +24,7 @@ dependencies:
   # 字幕解码用：常量映射 GBK 解码器，替代 gbk_codec 那套惰性构造的重量级映射表。
   charset: ^2.0.1
   video_player: ^2.14.1
+  video_player_platform_interface: ^6.9.0
   fvp: ^0.39.1
   path_provider: ^2.1.6
   flutter_js: ^0.8.7
@@ -55,7 +56,6 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^6.0.0
 
-  video_player_platform_interface: ^6.9.0
 flutter:
   uses-material-design: true
   fonts:

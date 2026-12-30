@@ -6,7 +6,8 @@ shift || true
 OUT="${1:-$ROOT/dist/misatv_$(awk '/^version:/ {print $2; exit}' "$ROOT/pubspec.yaml")_amd64.deb}"
 
 BUNDLE="$ROOT/build/linux/x64/release/bundle"
-STAGE="$ROOT/.debpkg/misatv"
+STAGE="$(mktemp -d)"
+trap 'rm -rf -- "$STAGE"' EXIT
 PKG_NAME="misatv"
 VERSION="$(awk '/^version:/ {print $2; exit}' "$ROOT/pubspec.yaml")"
 ARCH="amd64"
@@ -19,7 +20,7 @@ fail() {
 [[ -x "$BUNDLE/MisaTV" ]] || fail "missing $BUNDLE/MisaTV; run flutter build linux --release first"
 command -v dpkg-deb >/dev/null || fail "dpkg-deb not found"
 
-rm -rf "$STAGE"
+chmod 755 "$STAGE"
 mkdir -p \
   "$STAGE/DEBIAN" \
   "$STAGE/opt/MisaTV" \
@@ -31,12 +32,7 @@ mkdir -p \
   "$STAGE/usr/share/icons/hicolor/512x512/apps"
 
 cp -a "$BUNDLE/." "$STAGE/opt/MisaTV/"
-if [[ -d "$ROOT/runtime" ]]; then
-  cp -a "$ROOT/runtime" "$STAGE/opt/MisaTV/runtime"
-  echo "[+] bundled runtime included"
-else
-  echo "[!] no runtime/ directory; packaged app will use system Node/JRE/aria2 where available"
-fi
+# CMake already copied the Linux runtime into the bundle, when prepared.
 
 cat > "$STAGE/usr/bin/misatv" <<'EOF'
 #!/bin/sh
@@ -88,8 +84,8 @@ Section: video
 Priority: optional
 Architecture: $ARCH
 Installed-Size: $INSTALLED_SIZE
-Depends: libc6, libstdc++6, libmpv2, libegl1, libgl1, libgtk-3-0, libglib2.0-0, libpango-1.0-0, libcairo2, libcairo-gobject2, libgdk-pixbuf-2.0-0, libatk1.0-0, libatk-bridge2.0-0, libatspi2.0-0, libharfbuzz0b, libepoxy0, libwayland-client0, libwayland-egl1, libfontconfig1, libx11-6, libxi6, libasound2, libpulse0, default-jre-headless, xdg-utils
-Recommends: aria2
+Depends: libc6, libstdc++6, libmpv2, libegl1, libgl1, libgtk-3-0, libglib2.0-0, libpango-1.0-0, libcairo2, libcairo-gobject2, libgdk-pixbuf-2.0-0, libatk1.0-0, libatk-bridge2.0-0, libatspi2.0-0, libharfbuzz0b, libepoxy0, libwayland-client0, libwayland-egl1, libfontconfig1, libx11-6, libxi6, libasound2, libpulse0, xdg-utils
+Recommends: aria2, default-jre-headless, mpv
 Maintainer: MisaTV Maintainers <misatv@example.invalid>
 Homepage: https://github.com/yagami-hue/MisaTV
 Description: Flutter desktop media player for TVBox-style sources
