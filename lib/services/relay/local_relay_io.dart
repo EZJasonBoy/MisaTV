@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -27,6 +28,8 @@ import 'playback_start.dart';
 import 'relay_access.dart';
 import 'relay_origin.dart';
 import 'stream_cache_io.dart';
+
+part 'http_range_buffer.dart';
 
 /// 本地 9978 中继：`/play` / `/file` / `/pkg` / `/img` / `/bt` / `/proxy?do=live`。
 ///
@@ -575,7 +578,67 @@ class LocalRelay {
     await _streamCache?.clear();
   }
 
+  // 仅由内置点播控制器注册，浏览器和嵌套清单不能通过查询参数开启预读。
+  final _vod = <String, _HttpRangeBuffer>{};
+
+  String bindVod(
+    String url, {
+    Map<String, String> headers = const {},
+    bool ephemeral = false,
+  }) {
+    if (!running || _liveOnly || ephemeral) return url;
+    final original = Uri.tryParse(url);
+    if (original == null || !['http', 'https'].contains(original.scheme)) {
+      return url;
+    }
+    final wrapped = isRelayUrl(url) ? url : playUrl(url, headers: headers);
+    final u = Uri.parse(wrapped);
+    if (u.origin != baseUrl ||
+        u.path != '/play' ||
+        u.queryParameters.containsKey('warm') ||
+        u.queryParameters['hls'] == '1' ||
+        u.queryParameters['nocache'] == '1' ||
+        u.queryParameters.containsKey('externalMkv') ||
+        u.queryParameters.containsKey('vod')) {
+      return url;
+    }
+    final query = u.queryParameters;
+    final owner = cacheOwnerProvider?.call() ?? '';
+    final server = _server;
+    final provider = query['ck'] ?? '';
+    final credential = provider.isEmpty ? '' : _driveTokens()[provider];
+    final key = _newAccessToken();
+    final buffer = _HttpRangeBuffer(
+      this,
+      query,
+      owner,
+      () =>
+          server == _server &&
+          owner == (cacheOwnerProvider?.call() ?? '') &&
+          (provider.isEmpty || _driveTokens()[provider] == credential),
+    );
+    while (_vod.length >= 4) {
+      _vod.remove(_vod.keys.first)?.close();
+    }
+    _vod[key] = buffer;
+    return '$baseUrl/play?vod=$key';
+  }
+
+  void releaseVod(String? url) {
+    final prefix = '$baseUrl/play?vod=';
+    if (url == null || !url.startsWith(prefix)) return;
+    _vod.remove(url.substring(prefix.length))?.close();
+  }
+
+  void _clearVod() {
+    for (final buffer in _vod.values) {
+      buffer.close();
+    }
+    _vod.clear();
+  }
+
   Future<void> stop() async {
+    _clearVod();
     final server = _server;
     _server = null;
     _port = 0;
@@ -622,6 +685,13 @@ class LocalRelay {
   /// 换账号 / 重新扫码后旧账号的 `__puus` 仍在 jar 里，会覆盖新账号刚注入的
   /// Cookie；清掉后由新会话重新学习。
   void clearPlaySession([String? provider]) {
+    _vod.removeWhere((_, b) {
+      if (provider != null && provider.isNotEmpty && b.provider != provider) {
+        return false;
+      }
+      b.close();
+      return true;
+    });
     if (provider == null || provider.isEmpty) {
       _playCookieJar.clear();
     } else {
@@ -855,9 +925,19 @@ class LocalRelay {
     final res = request.response;
     final reportStatus = PlayResponseWatch.onRequest(request.uri);
     // JVM 地址的查询串只属于上游，不能被当成中继的 ck / hk 等参数解析。
-    final query = jvm == null
-        ? request.uri.queryParameters
-        : const <String, String>{};
+    final key = jvm == null ? request.uri.queryParameters['vod'] : null;
+    final vod = _vod[key];
+    if (key != null) {
+      if (guardPrivate || vod == null || !vod.valid) {
+        return _text(res, 403, '播放会话已失效');
+      }
+      if (!['GET', 'HEAD'].contains(request.method)) {
+        return _text(res, 405, '仅支持读取');
+      }
+    }
+    final query =
+        vod?.query ??
+        (jvm == null ? request.uri.queryParameters : const <String, String>{});
     var target = jvm?.target ?? (query['url'] ?? query['u'] ?? '').trim();
     if (target.isEmpty) {
       final token = (query['p'] ?? '').trim();
@@ -986,11 +1066,40 @@ class LocalRelay {
       if (ifRange != null) headers[HttpHeaders.ifRangeHeader] = ifRange;
       _setHeader(headers, HttpHeaders.acceptEncodingHeader, 'identity');
     }
+    var conditional = vod != null && (range?.contains(',') ?? false);
+    if (vod != null) {
+      for (final name in const [
+        'if-range',
+        'if-match',
+        'if-none-match',
+        'if-modified-since',
+        'if-unmodified-since',
+      ]) {
+        final values = request.headers[name];
+        if (values == null) continue;
+        conditional = true;
+        _setHeader(headers, name, values.join(', '));
+      }
+    }
+    if (vod != null &&
+        !conditional &&
+        (request.method == 'GET' || (request.method == 'HEAD' && vod.ready)) &&
+        !proxyVideo &&
+        !biliMp4) {
+      if (request.method == 'GET') await vod.probe(target, headers);
+      if (vod.ready && await vod.tryServe(request, reportStatus)) return;
+      if (!vod.valid) return _text(res, 403, '播放会话已失效');
+    }
+    final probedResponse = !conditional && request.method == 'GET'
+        ? vod?.takeFullResponse()
+        : null;
     final cache = _streamCache;
     final owner = cacheOwnerProvider?.call() ?? '';
     final mayCache =
         cache != null &&
         cache.enabled() &&
+        !conditional &&
+        (vod?.persist ?? true) &&
         !guardPrivate &&
         request.method == 'GET' &&
         ifRange == null &&
@@ -1003,7 +1112,8 @@ class LocalRelay {
             jsonEncode([owner, target, guest, provider, headers]),
           )
         : '';
-    if (mayCache &&
+    if (probedResponse == null &&
+        mayCache &&
         await _serveCachedVideo(
           cache,
           cacheKey,
@@ -1039,12 +1149,13 @@ class LocalRelay {
     //   让上游回 206 + Content-Range —— 有总长、能 seek、速度也回到正常档。
     final knownTotal = _playTotalSizes[target];
     final videoRange = segmentedVideo ? _videoRange(range, knownTotal) : null;
-    var clamped =
-        videoRange ??
-        (_shouldClampRange(provider, target)
-            ? clampRange(range, totalLength: knownTotal) ??
-                  'bytes=0-${(knownTotal != null && knownTotal > 0 && knownTotal < _firstUpstreamRangeBytes ? knownTotal : _firstUpstreamRangeBytes) - 1}'
-            : range);
+    var clamped = vod != null && (conditional || request.method == 'HEAD')
+        ? range
+        : videoRange ??
+              (_shouldClampRange(provider, target)
+                  ? clampRange(range, totalLength: knownTotal) ??
+                        'bytes=0-${(knownTotal != null && knownTotal > 0 && knownTotal < _firstUpstreamRangeBytes ? knownTotal : _firstUpstreamRangeBytes) - 1}'
+                  : range);
     final changed = clamped != range;
     if (changed && !proxyVideo) {
       AppLog.i(
@@ -1093,7 +1204,7 @@ class LocalRelay {
       }
     }
 
-    var opened = await openRange();
+    var opened = probedResponse ?? await openRange();
     if (proxyVideo && request.method == 'GET' && query['hls'] != '1') {
       // 部分源只接受原始区间，或文件尾超出其允许的最大位置。只回退一次，
       // 立即取消错误响应，不能为了读取索引而从零排空几 GB 的视频。
@@ -1195,6 +1306,9 @@ class LocalRelay {
         contentType.contains('dash+xml') ||
         finalUrl.toLowerCase().contains('.mpd');
 
+    if (vod != null && !vod.ready && request.method == 'GET') {
+      vod._policy(upstream);
+    }
     if (looksM3u8 || looksDash) {
       AppLog.i(
         'relay',
@@ -1287,6 +1401,7 @@ class LocalRelay {
     // 未命中缓存：一边转发给播放器，一边把分片写进本地。
     final cacheable =
         mayCache &&
+        (vod?.persist ?? true) &&
         upstream.contentLength > 0 &&
         !_responseHeader(
           upstream,
@@ -3214,9 +3329,11 @@ class LocalRelay {
     required String method,
     String? range,
     required String provider,
+    HttpClient? client,
   }) async {
     var opened = await _open(
       url,
+      client: client,
       headers: headers,
       method: method,
       range: range,
@@ -3250,7 +3367,13 @@ class LocalRelay {
       '/play ${opened.response.statusCode} → 用刷新后的 Cookie 重试一次 '
           'provider=$provider',
     );
-    opened = await _open(url, headers: headers, method: method, range: range);
+    opened = await _open(
+      url,
+      client: client,
+      headers: headers,
+      method: method,
+      range: range,
+    );
     _rememberPlayCookies(provider, opened.response);
     return opened;
   }

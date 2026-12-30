@@ -2470,7 +2470,7 @@ class _PlayerPageState extends State<PlayerPage>
       // 本地文件必须走 DataSourceType.file：fvp 只在该类型下解码百分号编码，
       // 否则中文目录/文件名的 file URI 会被当成不可播放的网络地址。
       final localPath = localMediaFilePath(source.url);
-      final playbackUrl =
+      final preparedUrl =
           !bypassRelay &&
               !_viewerBlocked &&
               app.preloadEnabled &&
@@ -2483,6 +2483,18 @@ class _PlayerPageState extends State<PlayerPage>
               sourceUrl: source.url,
             )
           : source.url;
+      final playbackUrl =
+          localPath != null ||
+              bypassRelay ||
+              _viewerBlocked ||
+              target.webMediaKind == WebMediaKind.hls ||
+              target.webMediaKind == WebMediaKind.dash
+          ? preparedUrl
+          : LocalRelay.instance.bindVod(
+              preparedUrl,
+              headers: source.headers,
+              ephemeral: _ephemeral,
+            );
       final controller = localPath != null
           ? VideoPlayerController.file(
               File(localPath),
@@ -2492,7 +2504,9 @@ class _PlayerPageState extends State<PlayerPage>
             )
           : VideoPlayerController.networkUrl(
               Uri.parse(playbackUrl),
-              httpHeaders: source.headers,
+              httpHeaders: playbackUrl == preparedUrl
+                  ? source.headers
+                  : const {},
               // 安卓走 SurfaceView：独立显示层，帧率与屏幕刷新同步、不撕裂。
               viewType: _useSurfaceView
                   ? VideoViewType.platformView
@@ -2536,6 +2550,7 @@ class _PlayerPageState extends State<PlayerPage>
           //   日志里 14:00:47 / 14:00:49 / 14:00:52 三条 `bytes=...` 就是它。
           //   这 8 秒的带宽全是浪费，而且会和壳内取流抢同一个 CDN 名额。
           AppLog.i('player', '判死的直链连接立刻释放');
+          LocalRelay.instance.releaseVod(controller.dataSource);
           LocalRelay.instance.releasePlaySessions();
           throw TimeoutException(
             '顺序读 ${PlaySeekProbe.instance}',
@@ -3929,6 +3944,7 @@ class _PlayerPageState extends State<PlayerPage>
     } else {
       _controller = null;
     }
+    LocalRelay.instance.releaseVod(old.dataSource);
     old.removeListener(_onPlayerValue);
     final tracker = _viewingTracker;
     if (tracker != null) {
@@ -5588,6 +5604,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
     if (_phoneFullscreenRoute) {
       final controller = _controller;
+      LocalRelay.instance.releaseVod(controller?.dataSource);
       controller?.removeListener(_onPlayerValue);
       _saveTimer?.cancel();
       _cancelBufferTimeout();
@@ -5951,6 +5968,7 @@ class _PlayerPageState extends State<PlayerPage>
     _volumeWheelTimer?.cancel();
     _shortcutHudTimer?.cancel();
     _fsAnim.dispose();
+    LocalRelay.instance.releaseVod(_controller?.dataSource);
     _controller?.removeListener(_onPlayerValue);
     if (_isAndroid) {
       final keepLandscape = _immersiveMode || kMisaTv;
