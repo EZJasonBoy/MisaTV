@@ -569,12 +569,33 @@ class LocalRelay {
 
   bool get caching => _streamCache?.enabled() ?? false;
 
+  // 即使播放会话已释放，已校验的分块也可能仍在落盘。维护缓存前等它们结束。
+  Future<void>? _vodWrites;
+  int _vodWriteCount = 0;
+
+  void _queueVodWrite(Future<bool> Function() write) {
+    // 串行落盘，避免多块同时计算校验和。积压超过一个内存窗口时优先播放。
+    if (_vodWriteCount >= _HttpRangeBuffer.maxBlocks) return;
+    _vodWriteCount++;
+    _vodWrites = (_vodWrites ?? Future<void>.value()).then((_) async {
+      try {
+        await write();
+      } catch (_) {
+        // 磁盘故障不影响播放和后续分块的写入。
+      } finally {
+        if (--_vodWriteCount == 0) _vodWrites = null;
+      }
+    });
+  }
+
   Future<void> trimStreamCache({bool rescan = false}) async {
+    await _vodWrites;
     await _streamCache?.trim(rescan: rescan);
   }
 
   /// 清空边播缓存目录。
   Future<void> clearStreamCache() async {
+    await _vodWrites;
     await _streamCache?.clear();
   }
 
@@ -649,6 +670,7 @@ class LocalRelay {
     _playCookieJar.clear();
     final cache = _streamCache;
     _streamCache = null;
+    await _vodWrites;
     await cache?.trim();
     if (!_liveOnly) PlaybackStart.clear();
     _imgCacheDir = null;

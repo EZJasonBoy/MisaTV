@@ -10,8 +10,17 @@ class _HttpRangeBuffer {
   String get provider => query['ng'] == '1' ? '' : query['ck'] ?? '';
   StreamDiskCache? get cache => relay._streamCache;
   static const unit = 1024 * 1024;
+  static const probeBytes = 64 * 1024;
   static const maxParallel = 3;
   static const maxBlocks = 12;
+  // 首个 MiB 拆成探测段和余段。其余分块仍按 MiB 对齐，保留原 seek 和缓存偏移。
+  static int _index(int offset) => offset < probeBytes ? 0 : 1 + offset ~/ unit;
+  static int _offset(int index) => switch (index) {
+    0 => 0,
+    1 => probeBytes,
+    _ => (index - 1) * unit,
+  };
+
   final _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 8)
     ..autoUncompress = false
@@ -80,26 +89,12 @@ class _HttpRangeBuffer {
     return null;
   }
 
-  void ahead(int index, int end) {
-    for (
-      var i = index + 1;
-      i <= index + maxParallel &&
-          i * unit <= end &&
-          pending.length < maxParallel;
-      i++
-    ) {
-      if (!pending.containsKey(i) && !memory.containsKey(i)) {
-        unawaited(block(i));
-      }
-    }
-  }
-
   Future<Uint8List?> _load(int index) async {
-    final start = unit * index;
+    final start = _offset(index);
+    final end = (total == 0 ? probeBytes : min(total, _offset(index + 1))) - 1;
     final disk = cache;
     Uint8List? bytes;
     if (total > 0 && persist && disk != null && disk.enabled()) {
-      final end = min(total, start + unit) - 1;
       try {
         final hit = await disk.lookupBlock(resource, start, end);
         if (hit != null &&
@@ -119,7 +114,7 @@ class _HttpRangeBuffer {
       // 网络中断重试一次。协议不匹配时直接交还原中继。
       for (var attempt = 0; attempt < 2 && valid && persist; attempt++) {
         try {
-          bytes = await _fetch(start);
+          bytes = await _fetch(start, end);
           break;
         } on IOException {
           continue;
@@ -138,18 +133,17 @@ class _HttpRangeBuffer {
         return null;
       }
       if (disk != null && disk.enabled()) {
-        try {
-          await disk.storeBlock(
+        final data = bytes;
+        relay._queueVodWrite(
+          () => disk.storeBlock(
             resource,
-            bytes,
+            data,
             offset: start,
             total: total,
             type: type,
             owner: owner,
-          );
-        } catch (_) {
-          // 写盘失败不阻断播放。
-        }
+          ),
+        );
       }
     }
     if (!valid || !persist) return null;
@@ -158,8 +152,7 @@ class _HttpRangeBuffer {
     return bytes;
   }
 
-  Future<Uint8List?> _fetch(int start) async {
-    final end = total == 0 ? unit - 1 : min(total, start + unit) - 1;
+  Future<Uint8List?> _fetch(int start, int end) async {
     final headers = Map.of(_headers);
     headers.removeWhere(
       (k, _) =>
@@ -288,7 +281,7 @@ class _HttpRangeBuffer {
     }
     Uint8List? first;
     if (request.method == 'GET') {
-      first = await block(start ~/ unit);
+      first = await block(_index(start));
       if (first == null) return false;
     }
     if (!ready || !valid) return false;
@@ -311,14 +304,33 @@ class _HttpRangeBuffer {
     var cancelled = false;
     void cancel() => cancelled = true;
     unawaited(res.done.then<void>((_) => cancel(), onError: (_) => cancel()));
+    // 下载完成即补位，即使较早的块还在等待。窗口跟随消费位置，避免暂停或
+    // 单块卡住时继续预读整个文件。多个请求共用 pending，不突破会话并发上限。
+    var next = _index(start) + 1;
+    final last = _index(end);
+    void refill() {
+      final limit = min(last, _index(start) + 2 * maxParallel);
+      while (!cancelled &&
+          valid &&
+          ready &&
+          persist &&
+          next <= limit &&
+          pending.length < maxParallel) {
+        final i = next++;
+        if (memory.containsKey(i)) continue;
+        unawaited(block(i).then<void>((_) => refill()));
+      }
+    }
+
     Stream<List<int>> body() async* {
       while (!cancelled && start <= end && valid && ready) {
-        final i = start ~/ unit;
+        final i = _index(start);
         final bytes = first ?? await block(i);
         first = null;
         if (cancelled || bytes == null || !valid || !ready) break;
-        ahead(i, end);
-        final offset = start % unit;
+        next = max(next, i + 1);
+        refill();
+        final offset = start - _offset(i);
         final n = min(bytes.length - offset, end - start + 1);
         yield Uint8List.sublistView(bytes, offset, offset + n);
         start += n;
@@ -330,6 +342,7 @@ class _HttpRangeBuffer {
     } on IOException {
       // 播放器拖动或切集可能主动断开。
     } finally {
+      cancel();
       relay._unregisterPlaySession(id);
       try {
         await res.close();
