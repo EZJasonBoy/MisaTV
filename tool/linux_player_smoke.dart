@@ -58,18 +58,54 @@ Future<void> checkExternalPlayer(File file) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   final bytes = await file.readAsBytes();
   final requested = Completer<void>();
+  final diagnostic = File('${file.path}.mpv.log');
   server.listen((req) async {
-    req.response.headers.contentType = ContentType('video', 'mp4');
-    req.response.contentLength = bytes.length;
-    req.response.add(bytes);
-    await req.response.close();
-    if (!requested.isCompleted) requested.complete();
+    // A player can probe the tail for the MP4 index before reading media.
+    // Honor byte requests rather than always returning the entire file.
+    final range = req.headers.value(HttpHeaders.rangeHeader);
+    final match = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(range ?? '');
+    final start = match == null ? 0 : int.parse(match[1]!);
+    final end = match == null
+        ? bytes.length - 1
+        : (int.tryParse(match[2]!) ?? bytes.length - 1).clamp(
+            0,
+            bytes.length - 1,
+          );
+    final response = req.response;
+    response.headers.contentType = ContentType('video', 'mp4');
+    response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    if (start > end) {
+      response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+      response.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes */${bytes.length}',
+      );
+    } else {
+      if (match != null) {
+        response.statusCode = HttpStatus.partialContent;
+        response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/${bytes.length}',
+        );
+      }
+      response.contentLength = end - start + 1;
+      if (req.method == 'GET') {
+        response.add(bytes.sublist(start, end + 1));
+        if (!requested.isCompleted) requested.complete();
+      }
+    }
+    try {
+      await response.close();
+    } on SocketException {
+      // A probe can be abandoned once mpv has read enough.
+    }
   });
   try {
     final url = 'http://127.0.0.1:${server.port}/sample.mp4';
     await startExternalPlayerProcess(mpv, [
       '--no-config',
-      '--vo=null',
+      '--log-file=${diagnostic.path}',
+      '--vo=x11',
       '--ao=null',
       '--frames=8',
       url,
@@ -84,6 +120,20 @@ Future<void> checkExternalPlayer(File file) async {
       return;
     }
     throw StateError('mpv startup failure was missed');
+  } catch (_) {
+    // This tool only plays the generated loopback fixture. Do not print
+    // general mpv logs, command arguments or request headers.
+    stderr.writeln('Synthetic media requested: ${requested.isCompleted}');
+    if (await diagnostic.exists()) {
+      for (final line in await diagnostic.readAsLines()) {
+        if ((line.contains('[e]') || line.contains('[f]')) &&
+            !line.contains('://') &&
+            !line.toLowerCase().contains('header')) {
+          stderr.writeln(line);
+        }
+      }
+    }
+    rethrow;
   } finally {
     await server.close(force: true);
   }

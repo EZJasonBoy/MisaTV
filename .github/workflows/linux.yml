@@ -30,9 +30,15 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.47.9
+          cache: true
       - run: flutter pub get
+      - name: Exercise libmpv with a local synthetic video
+        run: |
+          ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=24 -t 4 -c:v mpeg4 -movflags +faststart "$RUNNER_TEMP/sample.mp4"
+          flutter build linux --debug --target tool/linux_player_smoke.dart
+          LIBGL_ALWAYS_SOFTWARE=1 timeout 60s xvfb-run -a build/linux/x64/debug/bundle/MisaTV "$RUNNER_TEMP/sample.mp4"
       - name: Check session isolation, resume and per-episode headers
-        run: flutter test test/linux_libmpv_test.dart test/archive_extract_test.dart test/default_player_resume_test.dart test/external_playlist_test.dart
+        run: flutter test test/linux_libmpv_test.dart test/bundled_runtime_test.dart test/archive_extract_test.dart test/default_player_resume_test.dart test/external_playlist_test.dart
       - name: Build GTK runner and check package layout
         run: |
           bash tool/prepare_linux_runtimes.sh
@@ -45,8 +51,3 @@ jobs:
           test -x "$RUNNER_TEMP/install/opt/MisaTV/runtime/node/bin/node"
           test -x "$RUNNER_TEMP/install/opt/MisaTV/runtime/python/bin/python"
           test -f "$RUNNER_TEMP/install/opt/MisaTV/runtime/d2j/dex-tools-v2.4.jar"
-      - name: Exercise libmpv with a local synthetic video
-        run: |
-          ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=24 -t 4 -c:v mpeg4 "$RUNNER_TEMP/sample.mp4"
-          flutter build linux --debug --target tool/linux_player_smoke.dart
-          LIBGL_ALWAYS_SOFTWARE=1 timeout 60s xvfb-run -a build/linux/x64/debug/bundle/MisaTV "$RUNNER_TEMP/sample.mp4"

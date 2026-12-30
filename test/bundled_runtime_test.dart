@@ -85,7 +85,7 @@ void main() {
       final target = Directory(p.join(tmp.path, 'out', 'node'));
       expect(BundledRuntime.seed('node', target, exeDir: tmp.path), isTrue);
       final copied = File(p.join(target.path, 'bin', 'node'));
-      expect(copied.statSync().mode & 0x111, isNot(0));
+      expect(copied.statSync().mode & 0x1ff, int.parse('755', radix: 8));
     }, skip: Platform.isWindows);
 
     test('目标已存在时保留已有文件并补齐缺失文件', () {
