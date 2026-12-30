@@ -168,21 +168,29 @@ void main() {
       'MisaTV-windows-x64.zip',
     );
     expect(
-      UpdateService.pickAsset(assets, platform: TargetPlatform.macOS)?.name,
+      UpdateService.pickAsset(
+        assets,
+        platform: TargetPlatform.macOS,
+        macosIntel: false,
+      )?.name,
       'MisaTV-macos-arm64.zip',
     );
   });
 
   test('macOS 选择 macOS 资产并直接下载对应 ZIP', () {
-    final release = UpdateService.parseGithubRelease({
-      'tag_name': 'v1.4.1',
-      'html_url': 'https://github.com/yagami-hue/MisaTV/releases/tag/v1.4.1',
-      'assets': [
-        asset('MisaTV-windows-x64.zip'),
-        asset('MisaTV-macos-arm64.zip', url: 'https://x/macos.zip'),
-        asset('MisaTV-TV-arm64.apk'),
-      ],
-    }, platform: TargetPlatform.macOS);
+    final release = UpdateService.parseGithubRelease(
+      {
+        'tag_name': 'v1.4.1',
+        'html_url': 'https://github.com/yagami-hue/MisaTV/releases/tag/v1.4.1',
+        'assets': [
+          asset('MisaTV-windows-x64.zip'),
+          asset('MisaTV-macos-arm64.zip', url: 'https://x/macos.zip'),
+          asset('MisaTV-TV-arm64.apk'),
+        ],
+      },
+      platform: TargetPlatform.macOS,
+      macosIntel: false,
+    );
 
     expect(release.assetName, 'MisaTV-macos-arm64.zip');
     expect(release.downloadUrl, 'https://x/macos.zip');
@@ -191,27 +199,94 @@ void main() {
 
   test('macOS 也支持 DMG / PKG 安装包', () {
     expect(
-      UpdateService.pickAsset([
-        asset('MisaTV-windows-x64.zip'),
-        asset('MisaTV-arm64.dmg'),
-      ], platform: TargetPlatform.macOS)?.name,
+      UpdateService.pickAsset(
+        [asset('MisaTV-windows-x64.zip'), asset('MisaTV-arm64.dmg')],
+        platform: TargetPlatform.macOS,
+        macosIntel: false,
+      )?.name,
       'MisaTV-arm64.dmg',
     );
     expect(
-      UpdateService.pickAsset([
-        asset('MisaTV-windows-x64.zip'),
-        asset('MisaTV-arm64.pkg'),
-      ], platform: TargetPlatform.macOS)?.name,
+      UpdateService.pickAsset(
+        [asset('MisaTV-windows-x64.zip'), asset('MisaTV-arm64.pkg')],
+        platform: TargetPlatform.macOS,
+        macosIntel: false,
+      )?.name,
       'MisaTV-arm64.pkg',
     );
   });
 
+  test('macOS 按进程架构选择更新，优先级更高的异构安装包也要忽略', () {
+    for (final intel in [false, true]) {
+      final target = intel ? 'x86_64' : 'arm64';
+      final other = intel ? 'aarch64' : 'intel';
+      final picked = UpdateService.pickAsset(
+        [
+          asset('MisaTV-$other.dmg'),
+          asset('MisaTV-macos-$other.zip'),
+          asset('MisaTV-macos-$target.zip'),
+        ],
+        platform: TargetPlatform.macOS,
+        macosIntel: intel,
+      );
+      expect(picked?.name, 'MisaTV-macos-$target.zip');
+    }
+  });
+
+  test('Intel Mac 遇到仅有 ARM 或无架构标记的包时回到发布页', () {
+    final release = UpdateService.parseGithubRelease(
+      {
+        'tag_name': 'v1.7.4',
+        'html_url': 'https://example.org/release',
+        'assets': [
+          asset('MisaTV-macos-arm64.zip'),
+          asset('MisaTV-macos.zip'),
+          asset('MisaTV.pkg'),
+          asset('MisaTV-windows-x64.zip'),
+        ],
+      },
+      platform: TargetPlatform.macOS,
+      macosIntel: true,
+    );
+    expect(release.downloadUrl, isEmpty);
+    expect(release.openUrl, 'https://example.org/release');
+  });
+
+  test('Intel Mac 支持 x64 和通用包，Apple Silicon 仍支持旧命名', () {
+    for (final name in [
+      'MisaTV-macos-x64.zip',
+      'MisaTV-intel.pkg',
+      'MisaTV-universal2.dmg',
+    ]) {
+      expect(
+        UpdateService.pickAsset(
+          [asset(name)],
+          platform: TargetPlatform.macOS,
+          macosIntel: true,
+        )?.name,
+        name,
+      );
+    }
+    expect(
+      UpdateService.pickAsset(
+        [asset('MisaTV-macos.zip')],
+        platform: TargetPlatform.macOS,
+        macosIntel: false,
+      )?.name,
+      'MisaTV-macos.zip',
+    );
+  });
+
   test('macOS 缺少本平台资产时打开发布页，不下载 Windows 包', () {
-    final release = UpdateService.parseGithubRelease({
-      'tag_name': 'v1.4.1',
-      'html_url': 'https://github.com/yagami-hue/MisaTV/releases/tag/v1.4.1',
-      'assets': [asset('MisaTV-windows-x64.zip')],
-    }, platform: TargetPlatform.macOS);
+    final release = UpdateService.parseGithubRelease(
+      {
+        'tag_name': 'v1.4.1',
+        'html_url': 'https://github.com/yagami-hue/MisaTV/releases/tag/v1.4.1',
+        'assets': [asset('MisaTV-windows-x64.zip')],
+      },
+      platform: TargetPlatform.macOS,
+      macosIntel: false,
+    );
 
     expect(release.assetName, isEmpty);
     expect(release.downloadUrl, isEmpty);

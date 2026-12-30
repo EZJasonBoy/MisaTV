@@ -14,6 +14,7 @@ import '../../core/logging/app_log.dart';
 import '../../core/net/download_mirrors.dart';
 import '../../core/net/runtime_fetch.dart';
 import '../../core/platform/archive_extract.dart';
+import '../../core/platform/macos_abi.dart';
 
 /// JVM 运行时安装进度。
 class JvmProgress {
@@ -64,12 +65,14 @@ class JvmRuntime {
 
   /// JRE 压缩包；解压后取「含 bin/java」的那层目录。
   /// 多个镜像：非 GitHub 镜像保留，GitHub 资产统一走 gh-proxy。
+  static String get _macJreArch => isIntelMac ? 'x64' : 'aarch64';
+
   static List<String> get _jreUrls => Platform.isMacOS
-      ? const [
+      ? [
           'https://github.com/adoptium/temurin17-binaries/releases/download/'
-              'jdk-17.0.21.1%2B2/OpenJDK17U-jre_aarch64_mac_hotspot_17.0.21.1_2.tar.gz',
+              'jdk-17.0.21.1%2B2/OpenJDK17U-jre_${_macJreArch}_mac_hotspot_17.0.21.1_2.tar.gz',
           'https://gh-proxy.com/https://github.com/adoptium/temurin17-binaries/releases/download/'
-              'jdk-17.0.21.1%2B2/OpenJDK17U-jre_aarch64_mac_hotspot_17.0.21.1_2.tar.gz',
+              'jdk-17.0.21.1%2B2/OpenJDK17U-jre_${_macJreArch}_mac_hotspot_17.0.21.1_2.tar.gz',
         ]
       : const [
           'https://mirrors.huaweicloud.com/openjdk/17.0.2/openjdk-17.0.2_windows-x64_bin.zip',
@@ -175,7 +178,7 @@ class JvmRuntime {
     if (cached != null) return cached;
     final dir = await _dir();
     final ok =
-        File(p.join(dir.path, 'jre', javaRelativePath)).existsSync() &&
+        (await javaExecutable()).isNotEmpty &&
         Directory(p.join(dir.path, 'd2j')).existsSync() &&
         Directory(p.join(dir.path, 'libs')).existsSync() &&
         Directory(p.join(dir.path, 'shims')).existsSync();
@@ -187,6 +190,14 @@ class JvmRuntime {
 
   /// Java 可执行文件路径（未安装时为空串）。
   Future<String> javaExecutable() async {
+    // macOS 从已签名的 .app 直接启动 Java，避免复制 JRE 丢失链接或执行位。
+    if (Platform.isMacOS) {
+      final jre = BundledRuntime.locate('jre');
+      if (jre != null) {
+        final java = File(p.join(jre.path, javaRelativePath));
+        if (java.existsSync()) return java.path;
+      }
+    }
     final dir = await _dir();
     final exe = File(p.join(dir.path, 'jre', javaRelativePath));
     return exe.existsSync() ? exe.path : '';
@@ -329,8 +340,10 @@ class JvmRuntime {
       // 先试随包运行时（<exe>/runtime/*），命中就只是本地复制，不再下载。
       // 缺失时仍走原来的下载逻辑，保证旧包/第三方打包也能用。
       _setProgress('准备随包运行时…', 0.03);
-      BundledRuntime.seed('jre', Directory(p.join(dir.path, 'jre')));
-      if (!File(p.join(dir.path, 'jre', javaRelativePath)).existsSync()) {
+      if (!Platform.isMacOS) {
+        BundledRuntime.seed('jre', Directory(p.join(dir.path, 'jre')));
+      }
+      if ((await javaExecutable()).isEmpty) {
         await _installJre(dir, http);
       }
       BundledRuntime.seed('d2j', Directory(p.join(dir.path, 'd2j')));
@@ -346,7 +359,10 @@ class JvmRuntime {
         throw StateError('JVM 运行时安装不完整（缺少 jre 或 dex2jar）');
       }
       // 直连模式下 dir 是随包根目录，_removeOldVersions 会扫到安装目录并误删。
-      if (!BundledRuntime.directMode) _removeOldVersions(dir);
+      // macOS 的 jvm/native 是共用依赖目录，不能按旧 JRE 版本清理。
+      if (Platform.isWindows && !BundledRuntime.directMode) {
+        _removeOldVersions(dir);
+      }
       AppLog.i('jvm', 'JVM 运行时安装完成');
       _setProgress('JVM 运行时已就绪', 1);
       if (BundledRuntime.directMode) await _purgeCopy();

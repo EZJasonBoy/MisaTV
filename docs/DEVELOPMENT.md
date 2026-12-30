@@ -702,6 +702,16 @@ Yaozhi MPV：设置项初始化时静默请求 latest release，只有已安装�
 时才显示「更新」按钮；不弹窗、不强制、不在启动时提醒。更新先下载/解压到
 `mpv-yaozhi.new`，全部成功后才替换旧目录，失败保留旧版本。
 
+## Intel Mac
+
+目标为 macOS 12.0 及以上的 x86_64 进程。构建机需要 Intel Mac、Xcode 26（已用 26.3）和 Git，运行应用的机器无需安装 Xcode。签名为 ad-hoc，未做公证。
+
+- 本地在仓库根目录执行 `bash tool/build_macos_intel.sh`。脚本使用 `git archive HEAD`，测试本地改动前先提交到自己的分支。产物为 `build/MisaTV-<版本>-macos-x86_64.zip`。
+- 在 Actions 的 **Build macOS APP** 手动勾选 `intel`，固定使用 `macos-15-intel`，忽略 runner 和 release_tag。仅保留一天 artifact。默认手动构建和 Release 事件仍走 Apple Silicon 流程。
+- 脚本下载并校验独立的 Flutter 3.47.9，在临时 SDK 内将原生资源的最低系统版本从 13 调为 12，并在临时 Xcode 工程中限定 x86_64，关闭 Impeller 以避免老款 Intel GPU 启动卡住。退出时清理临时目录。升级 SDK 时需复核原生构建钩子。
+- 随包提供 x64 Temurin 17、dex2jar 2.4、JVM 宿主依赖和 Node 22。Java 直接从签名包运行，可写内容放在 Application Support。Python 按需下载，未预装 unidbg、aria2 或额外的 JavaScript 引擎。
+- 打包时检查 Mach-O 架构和最低部署版本、Java 宿主加载与签名。实机验收时请从 Finder 启动，确认首帧和窗口响应，再使用本地样本验证 CMS、普通 JAR 和 DEX。没有匹配架构的更新包时，应打开发布页。
+
 ## macOS arm64 运行时支持（发布 CI 尚未接入）
 
 macOS 的运行时加载层和准备脚本已经接入，但 `.github/workflows/build-macos.yml` 当前仍只执行 Flutter 构建与压缩，**不会**准备或复制 `runtime/`。因此正式 macOS 包目前不保证 JRE、Python、Node.js、dex2jar、unidbg 与 aria2 随包，文档和发布说明不能宣称已内置。

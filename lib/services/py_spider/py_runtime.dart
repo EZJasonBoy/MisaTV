@@ -13,6 +13,7 @@ import '../../core/logging/app_log.dart';
 import '../../core/net/download_mirrors.dart';
 import '../../core/net/runtime_fetch.dart';
 import '../../core/platform/archive_extract.dart';
+import '../../core/platform/macos_abi.dart';
 
 class PyRuntimeProgress {
   const PyRuntimeProgress(this.message, {this.value});
@@ -43,12 +44,13 @@ class PyRuntime {
 
   /// runner.py / base/spider.py 的资源版本：升级后强制重写旧运行时里的这两个文件。
   static const assetsVersion = 9;
+  static String get _macPythonArch => isIntelMac ? 'x86_64' : 'aarch64';
   static List<String> get _embedUrls => Platform.isMacOS
-      ? const [
+      ? [
           'https://github.com/astral-sh/python-build-standalone/releases/download/'
-              '20261124/cpython-3.11.18%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz',
+              '20261124/cpython-3.11.18%2B20261124-$_macPythonArch-apple-darwin-install_only_stripped.tar.gz',
           'https://gh-proxy.com/https://github.com/astral-sh/python-build-standalone/releases/download/'
-              '20261124/cpython-3.11.18%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz',
+              '20261124/cpython-3.11.18%2B20261124-$_macPythonArch-apple-darwin-install_only_stripped.tar.gz',
         ]
       : [
           'https://mirrors.huaweicloud.com/python/$version/python-$version-embed-amd64.zip',
@@ -65,7 +67,10 @@ class PyRuntime {
   ];
 
   /// 项目名 / 导入名 / 平台标签 / 是否必需
-  static const _wheels = <_WheelSpec>[
+  static final _macWheel = isIntelMac
+      ? 'macosx_10_9_x86_64'
+      : 'macosx_11_0_arm64';
+  static final _wheels = <_WheelSpec>[
     _WheelSpec('requests', 'requests', ['py3-none-any'], true),
     _WheelSpec('urllib3', 'urllib3', [
       'py3-none-any',
@@ -78,7 +83,7 @@ class PyRuntime {
     _WheelSpec('idna', 'idna', ['py3-none-any'], true),
     _WheelSpec('lxml', 'lxml', [
       'cp311-cp311-win_amd64',
-      'cp311-cp311-macosx_11_0_arm64',
+      'cp311-cp311-$_macWheel',
       'cp311-cp311-macosx_10_9_universal2',
     ], false),
     _WheelSpec('beautifulsoup4', 'bs4', ['py3-none-any'], false),
@@ -86,8 +91,8 @@ class PyRuntime {
     _WheelSpec('pycryptodome', 'Crypto', [
       'cp311-cp311-win_amd64',
       'cp35-abi3-win_amd64',
-      'cp311-cp311-macosx_11_0_arm64',
-      'cp35-abi3-macosx_11_0_arm64',
+      'cp311-cp311-$_macWheel',
+      'cp35-abi3-$_macWheel',
       'cp311-cp311-macosx_10_9_universal2',
       'cp35-abi3-macosx_10_9_universal2',
     ], false),
@@ -144,7 +149,11 @@ class PyRuntime {
   Future<Directory> _copyDir() async {
     final support = await getApplicationSupportDirectory();
     return Directory(
-      p.join(support.path, 'python', _isAndroid ? 'android' : version),
+      p.join(
+        support.path,
+        'python',
+        _isAndroid ? 'android' : (isIntelMac ? '$version-x64' : version),
+      ),
     );
   }
 

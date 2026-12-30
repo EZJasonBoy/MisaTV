@@ -156,6 +156,9 @@ String driveShareKey(String provider, String id) {
 }
 
 class JarSpiderService {
+  // 只用于 JVM classpath。shellShimClasses 等宿主协议仍然使用分号。
+  static final _cpSep = Platform.isWindows ? ';' : ':';
+
   JarSpiderService({
     JvmRuntime? runtime,
     this.driveTokens,
@@ -3032,7 +3035,7 @@ class JarSpiderService {
         .whereType<File>()
         .where((f) => f.path.toLowerCase().endsWith('.jar'))
         .map((f) => f.path)
-        .join(';');
+        .join(_cpSep);
     if (d2jJars.isEmpty) throw SourceException('dex2jar 工具缺失，请重新安装 JVM 运行时');
 
     final part = File('${target.path}.part');
@@ -3165,7 +3168,7 @@ class JarSpiderService {
         '-XX:TieredStopAtLevel=1',
         '-Dfile.encoding=UTF-8',
         '-cp',
-        '${tool.path};$d2jJars',
+        [tool.path, d2jJars].join(_cpSep),
         'com.kniephos.jarfix.BigStrRepair',
         sidecar.path,
         product.path,
@@ -3206,7 +3209,7 @@ class JarSpiderService {
         '-XX:TieredStopAtLevel=1',
         '-Dfile.encoding=UTF-8',
         '-cp',
-        '${bridge.path};$d2jJars',
+        [bridge.path, d2jJars].join(_cpSep),
         'com.winbox.nativebridge.DexJarRepair',
         raw.path,
         work.path,
@@ -3651,10 +3654,7 @@ class JarSpiderService {
                   '-XX:TieredStopAtLevel=1',
                   '-Dfile.encoding=UTF-8',
                   '-cp',
-                  [
-                    host.path,
-                    p.join(jvmDir, 'd2j', '*'),
-                  ].join(Platform.isWindows ? ';' : ':'),
+                  [host.path, p.join(jvmDir, 'd2j', '*')].join(_cpSep),
                   'DexArrayCopyRepair',
                   input.path,
                   fixed.path,
@@ -4995,7 +4995,7 @@ class JarSpiderService {
       ...extraProps,
       ...ProxyRuntime.instance.jvmProps,
       '-cp',
-      classpath.join(';'),
+      classpath.join(_cpSep),
       'SpiderHost',
       '--hold',
       jar,
@@ -5271,7 +5271,7 @@ class JarSpiderService {
             '-Dtvbox.proxy.entry=http://127.0.0.1:$port/proxy',
           ],
           '-cp',
-          classpath.join(';'),
+          classpath.join(_cpSep),
           'SpiderHost',
           '--serve',
           jar,
@@ -5488,7 +5488,7 @@ class JarSpiderService {
       ...extraProps,
       ...ProxyRuntime.instance.jvmProps,
       '-cp',
-      classpath.join(';'),
+      classpath.join(_cpSep),
       useHost ? 'SpiderHost' : 'SpiderRunner',
       jar,
       className,
@@ -5587,7 +5587,7 @@ class JarSpiderService {
         .whereType<File>()
         .where((f) => f.path.toLowerCase().endsWith('.jar'))
         .map((f) => f.path)
-        .join(';');
+        .join(_cpSep);
   }
 
   Future<_ProcResult> _runProcess(
