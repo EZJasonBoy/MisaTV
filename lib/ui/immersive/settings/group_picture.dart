@@ -21,7 +21,9 @@ TvGroup pictureNetworkGroup(AppState app) => TvGroup(
         for (final fit in playerFits) (label: fit.label, value: fit.name),
       ],
     ),
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows)
+    if (!kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.windows ||
+            defaultTargetPlatform == TargetPlatform.linux))
       TvChoiceItem<String>(
         icon: Icons.play_circle_outline_rounded,
         title: '默认播放器',
@@ -32,7 +34,10 @@ TvGroup pictureNetworkGroup(AppState app) => TvGroup(
         ),
         options: [
           (label: '内置播放器', value: kDefaultPlayerBuiltin),
-          (label: 'Yaozhi MPV', value: kDefaultPlayerYaozhiMpv),
+          if (defaultTargetPlatform == TargetPlatform.linux)
+            (label: '系统 mpv', value: kDefaultPlayerSystemMpv)
+          else
+            (label: 'Yaozhi MPV', value: kDefaultPlayerYaozhiMpv),
           for (final entry in app.playerSettings.externalPlayers)
             (label: entry.name, value: kDefaultPlayerCustomPrefix + entry.path),
         ],

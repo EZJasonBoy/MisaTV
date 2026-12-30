@@ -1,8 +1,10 @@
 // Linux CI only. Exercise the real GTK plugin with a local synthetic file.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 import 'package:kniephos/core/platform/player_engine.dart';
+import 'package:kniephos/services/player/external_players.dart';
 import 'package:video_player/video_player.dart';
 
 Future<void> main(List<String> args) async {
@@ -42,9 +44,47 @@ Future<void> main(List<String> args) async {
       await missing.dispose();
     }
     stdout.writeln('Linux libmpv playback checks passed');
+    await checkExternalPlayer(file);
     exit(0);
   } catch (error, stack) {
     stderr.writeln('$error\n$stack');
     exit(1);
+  }
+}
+
+Future<void> checkExternalPlayer(File file) async {
+  final mpv = systemMpvPath();
+  if (mpv == null) throw StateError('System mpv not found');
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final bytes = await file.readAsBytes();
+  final requested = Completer<void>();
+  server.listen((req) async {
+    req.response.headers.contentType = ContentType('video', 'mp4');
+    req.response.contentLength = bytes.length;
+    req.response.add(bytes);
+    await req.response.close();
+    if (!requested.isCompleted) requested.complete();
+  });
+  try {
+    final url = 'http://127.0.0.1:${server.port}/sample.mp4';
+    await startExternalPlayerProcess(mpv, [
+      '--no-config',
+      '--vo=null',
+      '--ao=null',
+      '--frames=8',
+      url,
+    ]);
+    await requested.future.timeout(const Duration(seconds: 8));
+    try {
+      await startExternalPlayerProcess(mpv, ['--misa-invalid-option', url]);
+    } on StateError {
+      stdout.writeln(
+        'System mpv opened the sample and reported launch failure correctly',
+      );
+      return;
+    }
+    throw StateError('mpv startup failure was missed');
+  } finally {
+    await server.close(force: true);
   }
 }

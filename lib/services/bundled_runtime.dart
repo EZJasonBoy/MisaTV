@@ -114,8 +114,8 @@ class BundledRuntime {
         if (!File(dest).existsSync()) {
           entity.copySync(dest);
           if (!Platform.isWindows) {
-            final mode = entity.statSync().mode & 0x777;
-            if (mode & 0x111 != 0) {
+            final mode = entity.statSync().mode & 0x1ff;
+            if (mode & 0x49 != 0) {
               Process.runSync('/bin/chmod', [mode.toRadixString(8), dest]);
             }
           }

@@ -33,7 +33,7 @@ extension _PlayerCastExt on _PlayerPageState {
       if (_mpvReady) {
         await _openWithMpv();
       } else {
-        _toast('未检测到外部播放器；可在 设置 → 播放 → 自定义第三方播放器 选择任意播放器 exe');
+        _toast('未检测到外部播放器；可在 设置 → 播放 → 自定义第三方播放器 选择播放器可执行文件');
       }
       return;
     }
@@ -112,32 +112,30 @@ extension _PlayerCastExt on _PlayerPageState {
     try {
       await _saveProgress();
       final source = _app.preparePlay(play, forceRelay: true);
-      // 多集时把整份选集列表交给外部播放器（M3U 每项回指本机中继）。
-      final playlist = await _externalPlaylistPath(currentUrl: source.url);
-      final ok = launchExternalPlayer(
-        player.path,
-        playlist ?? source.url,
-        extraArgs: playlist == null
-            ? externalSeekArgs(player.id, _position.inSeconds)
-            : const [],
-      );
-      if (ok) {
-        // 外部播放器拿到的是本机 /chunk 地址：之后离开本页也不能回收取流 JVM。
-        _handedToExternalPlayer = true;
-        _app.sourceService.jar.holdPlaybackForExternal();
-        if (!mounted) return;
-        _toast(
-          playlist == null
-              ? '已在 ${player.name} 中打开'
-              : '已在 ${player.name} 中打开（共 ${_episodes.length} 集选集）',
-        );
-        // 外部播放器已经接手：关闭内置播放器页，避免原视频继续在后台播放/占解码器。
-        unawaited(_exitPage());
+      final url = externalMediaUrl(source);
+      if (url == null) {
+        _toast('当前请求头无法安全交给外部播放器');
         return;
       }
-      _toast('启动 ${player.name} 失败');
-    } catch (e) {
-      _toast('$e');
+      final seek = externalSeekArgs(player.id, _position.inSeconds);
+      final playlist = seek.isEmpty
+          ? await _externalPlaylistPath(currentUrl: url)
+          : null;
+      if (!mounted) return;
+      await startExternalPlayerProcess(player.path, [...seek, playlist ?? url]);
+      // 外部播放器拿到的是本机 /chunk 地址：之后离开本页也不能回收取流 JVM。
+      _handedToExternalPlayer = true;
+      _app.sourceService.jar.holdPlaybackForExternal();
+      if (!mounted) return;
+      _toast(
+        playlist == null
+            ? '已在 ${player.name} 中打开'
+            : '已在 ${player.name} 中打开（共 ${_episodes.length} 集选集）',
+      );
+      // 外部播放器已经接手：关闭内置播放器页，避免原视频继续在后台播放/占解码器。
+      unawaited(_exitPage());
+    } catch (_) {
+      if (mounted) _toast('启动 ${player.name} 失败');
     }
   }
 

@@ -1658,8 +1658,9 @@ class SettingsPageState extends State<SettingsPage> {
                           onTap: () => _pickPlayerFit(context, app),
                         ),
                         if (!kIsWeb &&
-                            defaultTargetPlatform ==
-                                TargetPlatform.windows) ...[
+                            (defaultTargetPlatform == TargetPlatform.windows ||
+                                defaultTargetPlatform ==
+                                    TargetPlatform.linux)) ...[
                           _ActionRow(
                             icon: Icons.play_circle_outline_rounded,
                             title: '默认播放器',
@@ -1670,7 +1671,7 @@ class SettingsPageState extends State<SettingsPage> {
                             icon: Icons.open_in_new_rounded,
                             title: '自定义第三方播放器',
                             subtitle: app.playerSettings.externalPlayers.isEmpty
-                                ? '未添加；可直接选择播放器 exe，无需安装识别'
+                                ? '未添加，可直接选择播放器可执行文件'
                                 : '已添加 ${app.playerSettings.externalPlayers.length} 个播放器',
                             onTap: () => _editExternalPlayers(context),
                           ),

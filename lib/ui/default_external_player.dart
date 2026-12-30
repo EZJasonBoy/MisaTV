@@ -40,6 +40,7 @@ class DefaultExternalPlayer {
     bool legacyDirectUrl = false,
     void Function()? onLaunched,
     MpvExtension? mpv,
+    String? Function() findSystemMpv = systemMpvPath,
     Future<void> Function(String, List<String>) startProcess =
         startExternalPlayerProcess,
     void Function(String message)? onMessage,
@@ -112,7 +113,16 @@ class DefaultExternalPlayer {
       return false;
     }
 
-    final customPath = defaultCustomPlayerPath(normalized);
+    final systemMpv = normalized == kDefaultPlayerSystemMpv;
+    final customPath = systemMpv
+        ? (findSystemMpv() ?? '')
+        : defaultCustomPlayerPath(normalized);
+    if (systemMpv && customPath.isEmpty) {
+      onMessage?.call('未找到系统 mpv，已改用内置播放器');
+      return false;
+    }
+    final handoffUrl = isMpv ? source.url : externalMediaUrl(source);
+    if (handoffUrl == null) return false;
     final seekArgs = externalSeekArgs(externalPlayerKind(customPath), seconds);
     var playerName = isMpv
         ? 'Yaozhi MPV'
@@ -122,17 +132,17 @@ class DefaultExternalPlayer {
     final service = app.externalPlaylist;
     final playlist =
         service == null ||
-            (startMs > 0 && (isMpv || seekArgs.isNotEmpty)) ||
+            (effectiveStart > 0 && (isMpv || seekArgs.isNotEmpty)) ||
             episodes.length < 2 ||
             serverMedia ||
-            source.headers.isNotEmpty
+            (isMpv && source.headers.isNotEmpty)
         ? null
         : await service.createPlaylist(
             site: site,
             flag: flag,
             episodes: episodes,
             currentIndex: index,
-            currentUrl: source.url,
+            currentUrl: handoffUrl,
             forYaozhi: isMpv,
           );
     final playlistLabel = playlist ?? '未生成（单集或中继未就绪）';
@@ -183,9 +193,11 @@ class DefaultExternalPlayer {
             break;
           }
         }
+        if (!(isAlive?.call() ?? true)) return false;
+        LocalRelay.instance.revivePlayTarget(play.url);
         await startProcess(customPath, [
           if (playlist == null) ...seekArgs,
-          playlist ?? source.url,
+          playlist ?? handoffUrl,
         ]);
         AppLog.i('external', '$playerName 已拉起');
       }
@@ -196,7 +208,7 @@ class DefaultExternalPlayer {
       }
       return false;
     } catch (e) {
-      AppLog.e('external', '启动 $playerName 抛异常', e);
+      AppLog.e('external', '启动 $playerName 失败 ${e.runtimeType}');
       onMessage?.call('启动 $playerName 失败，已改用内置播放器');
       return false;
     }

@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import '../../core/logging/app_log.dart';
+import '../../models/vod.dart';
+import '../relay/local_relay.dart';
 
 /// 桌面端可用的第三方播放器（自动探测或用户手动选择）。
 class ExternalPlayer {
@@ -106,11 +109,11 @@ List<ExternalPlayer> pickPlayers(
 /// 运行时探测；用户手动添加的播放器排在自动探测结果前面。
 ///
 /// [custom] 只要求可执行文件路径（无需注册或安装记录）；同路径只保留第一个。
-/// 非 Windows 返回空。
+/// Windows 和 Linux 支持系统播放器。
 List<ExternalPlayer> detectExternalPlayers({
   List<ExternalPlayer> custom = const [],
 }) {
-  if (!Platform.isWindows) return const [];
+  if (!Platform.isWindows && !Platform.isLinux) return const [];
   final merged = <ExternalPlayer>[];
   final seen = <String>{};
   for (final player in custom) {
@@ -129,7 +132,10 @@ List<ExternalPlayer> detectExternalPlayers({
       ),
     );
   }
-  final installed = pickPlayers(playerCandidates(Platform.environment), (path) {
+  final candidates = Platform.isLinux
+      ? linuxPlayerCandidates()
+      : playerCandidates(Platform.environment);
+  final installed = pickPlayers(candidates, (path) {
     try {
       return File(path).existsSync();
     } catch (_) {
@@ -141,6 +147,35 @@ List<ExternalPlayer> detectExternalPlayers({
     merged.add(player);
   }
   return merged;
+}
+
+List<ExternalPlayer> linuxPlayerCandidates() => [
+  for (final dir in ['/usr/local/bin', '/usr/bin'])
+    ExternalPlayer(id: 'mpv', name: '系统 mpv', path: '$dir/mpv'),
+  for (final dir in ['/usr/local/bin', '/usr/bin'])
+    ExternalPlayer(id: 'vlc', name: 'VLC', path: '$dir/vlc'),
+];
+
+String? systemMpvPath() {
+  if (!Platform.isLinux) return null;
+  return detectExternalPlayers()
+      .where((item) => item.id == 'mpv')
+      .firstOrNull
+      ?.path;
+}
+
+/// 外部播放器及 M3U 只接收中继地址，请求头保留在对应集的本机会话里。
+String? externalMediaUrl(PlayResult source) {
+  final url = source.url.trim();
+  if (url.isEmpty || url.contains(RegExp(r'[\r\n]'))) return null;
+  if (source.headers.isEmpty) return url;
+  if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(url)) return null;
+  final wrapped = LocalRelay.instance.playUrl(
+    url,
+    headers: source.headers,
+    guest: source.guest,
+  );
+  return wrapped == url ? null : wrapped;
 }
 
 /// 「从第 N 秒起播」的命令行参数（各播放器语法不兼容，未知播放器不传）。
@@ -165,13 +200,38 @@ List<String> externalSeekArgs(String playerId, int seconds) {
 
 /// 等待系统确认进程已创建，以便默认播放器启动失败时能退回内置播放。
 Future<void> startExternalPlayerProcess(String path, List<String> args) async {
+  if (Platform.isLinux) {
+    final mpv = externalPlayerKind(path) == 'mpv';
+    final process = await Process.start(path, [
+      if (mpv) ...[
+        '--no-terminal',
+        '--hwdec=auto-copy',
+        if ((Platform.environment['WAYLAND_DISPLAY'] ?? '').isEmpty)
+          '--gpu-api=opengl',
+        ...args.take(args.length - 1),
+        '--',
+        args.last,
+      ] else
+        ...args,
+    ]);
+    unawaited(process.stdout.drain<void>());
+    unawaited(process.stderr.drain<void>());
+    await process.stdin.close();
+    // 进程创建后仍可能因参数、显示环境或依赖缺失而立即退出。
+    final exit = await process.exitCode.timeout(
+      const Duration(milliseconds: 450),
+      onTimeout: () => 0,
+    );
+    if (exit != 0) throw StateError('播放器启动失败（退出码 $exit）');
+    return;
+  }
   if (!Platform.isWindows) throw UnsupportedError('当前平台不支持外部播放器');
   await Process.start(path, args, mode: ProcessStartMode.detached);
 }
 
 /// 拉起外部播放器（分离进程：应用退出不带走播放器）。
 ///
-/// 返回 false 只代表「参数层面就没法启动」（非 Windows / 文件不存在 / 同步抛错）。
+/// 返回 false 只代表「参数层面就没法启动」（平台不支持 / 文件不存在 / 同步抛错）。
 /// 进程真正能否起来是异步的，这里通过 [onLaunchError] 回调把失败原因交出去，
 /// 调用方可以据此提示用户并写日志——见 `_tryDefaultExternalPlayer`。
 bool launchExternalPlayer(
@@ -182,12 +242,9 @@ bool launchExternalPlayer(
 }) {
   // 每次启动都记一行：外部播放器最容易「点了没反应」，没有这条日志就完全
   // 无法判断是没发起、发起失败、还是播放器自己起来了但不显示窗口。
-  AppLog.i(
-    'external',
-    '启动外部播放器 path=$path args=${[...extraArgs, url].join(' ')}',
-  );
-  if (!Platform.isWindows) {
-    AppLog.w('external', '非 Windows 平台，不支持外部播放器');
+  AppLog.i('external', '启动外部播放器 path=$path 选项数量=${extraArgs.length}');
+  if (!Platform.isWindows && !Platform.isLinux) {
+    AppLog.w('external', '当前平台不支持外部播放器');
     return false;
   }
   if (!externalPlayerExists(path)) {
@@ -200,13 +257,13 @@ bool launchExternalPlayer(
       onError: (Object e) {
         // 以前这里把错误整个吞掉，函数还会返回 true —— UI 认为成功、不回退、
         // 也不提示，用户看到的就是「点了没反应」。现在交回调用方处理。
-        AppLog.e('external', '外部播放器启动失败 path=$path', e);
+        AppLog.e('external', '外部播放器启动失败 path=$path ${e.runtimeType}');
         onLaunchError?.call(e);
       },
     );
     return true;
   } catch (e) {
-    AppLog.e('external', '外部播放器启动抛错 path=$path', e);
+    AppLog.e('external', '外部播放器启动抛错 path=$path ${e.runtimeType}');
     return false;
   }
 }

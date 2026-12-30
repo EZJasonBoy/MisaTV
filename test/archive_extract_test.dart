@@ -5,6 +5,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/core/platform/archive_extract.dart';
 
 void main() {
+  test('Python install_only 去掉一层 python/，保留解释器和依赖布局', () async {
+    final dir = await Directory.systemTemp.createTemp('misa_python_');
+    addTearDown(() => dir.delete(recursive: true));
+    final archive = Archive()
+      ..add(ArchiveFile('python/bin/python', 1, [1]))
+      ..add(ArchiveFile('python/lib/python3.11/os.py', 1, [2]));
+    final file = File('${dir.path}/python.tar.gz');
+    await file.writeAsBytes(GZipEncoder().encode(TarEncoder().encode(archive)));
+    final out = '${dir.path}/out';
+    await extractStandalonePython(file.path, out);
+    expect(File('$out/bin/python').readAsBytesSync(), [1]);
+    expect(File('$out/lib/python3.11/os.py').readAsBytesSync(), [2]);
+    expect(Directory('$out/python').existsSync(), isFalse);
+  });
   test('extractZipArchive 用内置解压（.whl 这类 zip 也支持）', () async {
     final dir = await Directory.systemTemp.createTemp('misa_zip_');
     addTearDown(() async {

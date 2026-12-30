@@ -11,6 +11,7 @@ import '../parse/parse_service.dart';
 import '../relay/local_relay.dart';
 import '../source_service.dart';
 import 'external_playlist_types.dart';
+import 'external_players.dart';
 
 /// 第三方播放器的选集播放列表。
 ///
@@ -188,14 +189,15 @@ class ExternalPlaylistService {
         forceRelay: true,
         forYaozhi: session.forYaozhi,
       );
-      if (prepared.url.trim().isEmpty) return null;
+      final url = externalMediaUrl(prepared);
+      if (url == null) return null;
       if (!await warmUp(prepared.url)) {
         AppLog.w('external', '选集 $index 取流预热失败');
         return null;
       }
       LocalRelay.instance.revivePlayTarget(play.url);
       holdExternal?.call();
-      return prepared.url;
+      return url;
     } catch (e, s) {
       AppLog.e('external', '选集 $index 解析失败', e, s);
       return null;

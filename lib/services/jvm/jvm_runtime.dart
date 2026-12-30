@@ -35,10 +35,49 @@ class JvmRuntime {
   JvmRuntime._();
   static final instance = JvmRuntime._();
 
-  static String get version => Platform.isMacOS ? '17.0.21.1' : '17.0.20.1';
+  static String get version =>
+      Platform.isMacOS || Platform.isLinux ? '17.0.21.1' : '17.0.20.1';
 
   static String get javaRelativePath =>
       p.join('bin', Platform.isWindows ? 'java.exe' : 'java');
+
+  static Future<String>? _linuxJava;
+
+  @visibleForTesting
+  static bool supportsJavaVersion(String output) {
+    final match = RegExp(r'(?:openjdk|java) version "(\d+)').firstMatch(output);
+    return (int.tryParse(match?.group(1) ?? '') ?? 0) >= 17;
+  }
+
+  // Return the executable directly. Do not write links or wrapper scripts
+  // into an installation shared by multiple users.
+  static Future<String> _probeLinuxJava() async {
+    final home = Platform.environment['JAVA_HOME'];
+    for (final dir in {
+      if (home != null && p.isAbsolute(home)) p.join(home, 'bin'),
+      '/usr/bin',
+      '/usr/lib/jvm/default-java/bin',
+      '/usr/lib/jvm/java-17-openjdk-amd64/bin',
+      ...?Platform.environment['PATH']?.split(':').where(p.isAbsolute),
+    }) {
+      final exe = p.join(dir, 'java');
+      if (!File(exe).existsSync()) continue;
+      try {
+        final result = await Process.run(exe, const [
+          '-version',
+        ]).timeout(const Duration(seconds: 3));
+        if (result.exitCode == 0 &&
+            supportsJavaVersion(
+              result.stderr.toString() + result.stdout.toString(),
+            )) {
+          return exe;
+        }
+      } catch (_) {
+        // Try the next candidate, then the packaged runtime fallback.
+      }
+    }
+    return '';
+  }
 
   /// JAR / DEX 蜘蛛运行时是否就绪。
   ///
@@ -47,6 +86,10 @@ class JvmRuntime {
   /// 桌面端的「JRE 17 + dex2jar」。只有桌面端才要求 JRE + dex2jar 已安装。
   static Future<bool> jarSpiderReady() async {
     if (Platform.isAndroid) return true;
+    if (Platform.isLinux && (await instance.javaExecutable()).isNotEmpty) {
+      // First use prepares dex2jar and the host libraries.
+      return true;
+    }
     if (Platform.isWindows || Platform.isMacOS) {
       final jre = BundledRuntime.locate('jre');
       final d2j = BundledRuntime.locate('d2j');
@@ -67,7 +110,12 @@ class JvmRuntime {
   /// 多个镜像：非 GitHub 镜像保留，GitHub 资产统一走 gh-proxy。
   static String get _macJreArch => isIntelMac ? 'x64' : 'aarch64';
 
-  static List<String> get _jreUrls => Platform.isMacOS
+  static List<String> get _jreUrls => Platform.isLinux
+      ? const [
+          'https://github.com/adoptium/temurin17-binaries/releases/download/'
+              'jdk-17.0.21.1%2B2/OpenJDK17U-jre_x64_linux_hotspot_17.0.21.1_2.tar.gz',
+        ]
+      : Platform.isMacOS
       ? [
           'https://github.com/adoptium/temurin17-binaries/releases/download/'
               'jdk-17.0.21.1%2B2/OpenJDK17U-jre_${_macJreArch}_mac_hotspot_17.0.21.1_2.tar.gz',
@@ -200,7 +248,9 @@ class JvmRuntime {
     }
     final dir = await _dir();
     final exe = File(p.join(dir.path, 'jre', javaRelativePath));
-    return exe.existsSync() ? exe.path : '';
+    if (exe.existsSync()) return exe.path;
+    if (Platform.isLinux) return _linuxJava ??= _probeLinuxJava();
+    return '';
   }
 
   /// 确保内置的 native-bridge.jar 已写入 shims（旧安装目录可能缺少）。
@@ -311,6 +361,7 @@ class JvmRuntime {
 
   @visibleForTesting
   void debugReset() {
+    _linuxJava = null;
     _cachedDir = null;
     _cachedInstalled = null;
     _installing = null;
@@ -329,8 +380,8 @@ class JvmRuntime {
   }
 
   Future<Directory> _install() async {
-    if (!Platform.isWindows && !Platform.isMacOS) {
-      throw StateError('JVM 运行时目前仅支持 Windows 与 macOS');
+    if (!Platform.isWindows && !Platform.isMacOS && !Platform.isLinux) {
+      throw StateError('JVM 运行时目前仅支持 Windows、macOS 与 Linux');
     }
     final dir = await _dir();
     dir.createSync(recursive: true);
@@ -414,7 +465,7 @@ class JvmRuntime {
         if (stage.existsSync()) stage.deleteSync(recursive: true);
         stage.createSync(recursive: true);
         try {
-          if (Platform.isMacOS) {
+          if (Platform.isMacOS || Platform.isLinux) {
             await extractTarGzArchive(tmp.path, stage.path);
           } else {
             await extractZipArchive(tmp.path, stage.path);
@@ -427,7 +478,7 @@ class JvmRuntime {
         final target = Directory(p.join(dir.path, 'jre'));
         if (target.existsSync()) target.deleteSync(recursive: true);
         jreRoot.renameSync(target.path);
-        stage.deleteSync(recursive: true);
+        if (stage.existsSync()) stage.deleteSync(recursive: true);
         return;
       } catch (e) {
         lastError = '$e';

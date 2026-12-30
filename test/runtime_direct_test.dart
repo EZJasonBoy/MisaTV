@@ -24,6 +24,14 @@ const _libNames = [
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('Linux 只采用系统 Java 17 及以上版本', () {
+    expect(JvmRuntime.supportsJavaVersion('openjdk version "17.0.12"'), isTrue);
+    expect(JvmRuntime.supportsJavaVersion('java version "21"'), isTrue);
+    expect(JvmRuntime.supportsJavaVersion('java version "1.8.0_401"'), isFalse);
+    expect(JvmRuntime.supportsJavaVersion('openjdk version "11.0.2"'), isFalse);
+    expect(JvmRuntime.supportsJavaVersion('not installed'), isFalse);
+  });
+
   late Directory install;
   late Directory support;
   const pathProvider = MethodChannel('plugins.flutter.io/path_provider');

@@ -920,6 +920,7 @@ Future<void> _editAssrtToken(BuildContext context) async {
 String _defaultPlayerLabel(AppState app) {
   final id = app.playerSettings.defaultPlayer;
   if (id == kDefaultPlayerYaozhiMpv) return 'Yaozhi MPV';
+  if (id == kDefaultPlayerSystemMpv) return '系统 mpv';
   final path = app.playerSettings.defaultCustomPlayerPathValue;
   if (path.isNotEmpty) {
     for (final entry in app.playerSettings.externalPlayers) {
@@ -935,7 +936,12 @@ String _defaultPlayerLabel(AppState app) {
 }
 
 Future<void> _pickDefaultPlayer(BuildContext context, AppState app) async {
-  final mpvInstalled = await MpvExtension.instance.isInstalled;
+  final linux = !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+  final systemPath = linux ? systemMpvPath() : null;
+  final mpvInstalled = linux
+      ? systemPath != null
+      : await MpvExtension.instance.isInstalled;
+  final mpvId = linux ? kDefaultPlayerSystemMpv : kDefaultPlayerYaozhiMpv;
   if (!context.mounted) return;
   final current = app.playerSettings.defaultPlayer;
   final picked = await showDialog<String>(
@@ -951,19 +957,19 @@ Future<void> _pickDefaultPlayer(BuildContext context, AppState app) async {
               _DefaultPlayerTile(
                 icon: Icons.desktop_windows_outlined,
                 title: '内置播放器',
-                subtitle: 'MisaTV 内置 fvp 内核',
+                subtitle: linux ? 'MisaTV 内置 libmpv 播放器' : 'MisaTV 内置 fvp 内核',
                 selected:
                     normalizeDefaultPlayer(current) == kDefaultPlayerBuiltin,
                 onTap: () => Navigator.of(ctx).pop(kDefaultPlayerBuiltin),
               ),
               _DefaultPlayerTile(
                 icon: Icons.play_circle_outline_rounded,
-                title: 'Yaozhi MPV',
+                title: linux ? '系统 mpv' : 'Yaozhi MPV',
                 subtitle: mpvInstalled
-                    ? '已安装 · 独立 MPV 窗口'
+                    ? systemPath ?? '已安装 · 独立 MPV 窗口'
                     : '未安装 · 播放时会回退到内置播放器',
-                selected: current == kDefaultPlayerYaozhiMpv,
-                onTap: () => Navigator.of(ctx).pop(kDefaultPlayerYaozhiMpv),
+                selected: current == mpvId,
+                onTap: () => Navigator.of(ctx).pop(mpvId),
               ),
               for (final entry in app.playerSettings.externalPlayers)
                 _DefaultPlayerTile(
@@ -1069,7 +1075,7 @@ Future<void> _editExternalPlayers(BuildContext context) async {
                 final entries = app.playerSettings.externalPlayers;
                 if (entries.isEmpty) {
                   return Text(
-                    '还没有添加播放器。点击下方「添加播放器」选择任意播放器 exe，'
+                    '还没有添加播放器。点击下方「添加播放器」选择播放器可执行文件，'
                     '无需安装或在系统中注册；添加后会出现在播放器的「外部播放器」列表最前面。',
                     style: Theme.of(ctx).textTheme.bodySmall
                         ?.copyWith(height: 1.6),
@@ -1127,7 +1133,9 @@ Future<void> _addExternalPlayers(BuildContext context, AppState app) async {
   List<String>? paths;
   try {
     paths = await FileDialogService.pickFiles(
-      types: const [FileDialogService.exeType],
+      types: defaultTargetPlatform == TargetPlatform.linux
+          ? const []
+          : const [FileDialogService.exeType],
       confirmButtonText: '添加播放器',
     );
   } catch (e) {

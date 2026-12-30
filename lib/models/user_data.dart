@@ -338,6 +338,7 @@ const kDefaultLivePlayerOverlayMetrics = <String>[
 /// 默认播放器：内置 / Yaozhi MPV / 用户自定义第三方播放器（`custom:<exe路径>`）。
 const kDefaultPlayerBuiltin = 'builtin';
 const kDefaultPlayerYaozhiMpv = 'mpv';
+const kDefaultPlayerSystemMpv = 'system-mpv';
 const kDefaultPlayerCustomPrefix = 'custom:';
 
 String defaultCustomPlayerId(String path) =>
@@ -350,7 +351,9 @@ String defaultCustomPlayerPath(String id) =>
 
 String normalizeDefaultPlayer(String raw) {
   final value = raw.trim();
-  if (value == kDefaultPlayerYaozhiMpv) return value;
+  if (value == kDefaultPlayerYaozhiMpv || value == kDefaultPlayerSystemMpv) {
+    return value;
+  }
   if (value.startsWith(kDefaultPlayerCustomPrefix) &&
       defaultCustomPlayerPath(value).isNotEmpty) {
     return value;

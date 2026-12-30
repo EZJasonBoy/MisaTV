@@ -76,6 +76,7 @@ find "$(dirname "$DEX_JAR")" -maxdepth 1 -type f -name '*.jar' -exec cp {} "$RUN
 [[ "$(find "$RUNTIME_DIR/d2j" -type f -name '*.jar' | wc -l | tr -d ' ')" -ge 10 ]] || fail "dex2jar jar count too small"
 
 MAVEN_BASES=(
+  "https://repo.maven.apache.org/maven2/"
   "https://maven.aliyun.com/repository/public/"
   "https://mirrors.huaweicloud.com/repository/maven/"
   "https://repo1.maven.org/maven2/"
@@ -187,22 +188,8 @@ done
 unzip -l "$RUNTIME_DIR/unidbg/unidbg-unicorn2-0.9.9.jar" | grep -q 'natives/linux_64/' || fail "unidbg unicorn2 lacks linux_64 natives"
 unzip -l "$RUNTIME_DIR/unidbg/unidbg-dynarmic-0.9.9.jar" | grep -q 'natives/linux_64/' || fail "unidbg dynarmic lacks linux_64 natives"
 
-ARIA2_SOURCE="$(command -v aria2c || true)"
-ARIA2_KIND="not-bundled"
-if [[ -n "$ARIA2_SOURCE" ]]; then
-  ARIA2_DIR="$RUNTIME_DIR/aria2"
-  mkdir -p "$ARIA2_DIR/bin" "$ARIA2_DIR/lib" "$ARIA2_DIR/licenses"
-  cp "$ARIA2_SOURCE" "$ARIA2_DIR/bin/aria2c"
-  chmod 755 "$ARIA2_DIR/bin/aria2c"
-  assert_x86_64 "$ARIA2_DIR/bin/aria2c"
-  if ldd "$ARIA2_DIR/bin/aria2c" | grep -q 'not found'; then
-    fail "aria2c has unresolved shared libraries"
-  fi
-  "$ARIA2_DIR/bin/aria2c" --version >/dev/null
-  ARIA2_KIND="system-x86_64"
-else
-  echo "[!] aria2c not found; BT/magnet support will fall back to system PATH"
-fi
+# Use the distribution package so its shared libraries match the target.
+ARIA2_KIND="system-path"
 
 "$PYTHON_BIN" - "$RUNTIME_DIR" "$JRE_VERSION" "$PYTHON_VERSION" "$NODE_VERSION" "$ARIA2_KIND" <<'PY'
 import json

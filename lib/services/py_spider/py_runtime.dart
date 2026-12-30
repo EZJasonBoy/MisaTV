@@ -33,7 +33,8 @@ class PyRuntime {
   PyRuntime._();
   static final instance = PyRuntime._();
 
-  static String get version => Platform.isMacOS ? '3.11.18' : '3.11.6';
+  static String get version =>
+      Platform.isMacOS || Platform.isLinux ? '3.11.18' : '3.11.6';
 
   static String get executableRelativePath =>
       Platform.isWindows ? 'python.exe' : p.join('bin', 'python');
@@ -45,7 +46,12 @@ class PyRuntime {
   /// runner.py / base/spider.py 的资源版本：升级后强制重写旧运行时里的这两个文件。
   static const assetsVersion = 9;
   static String get _macPythonArch => isIntelMac ? 'x86_64' : 'aarch64';
-  static List<String> get _embedUrls => Platform.isMacOS
+  static List<String> get _embedUrls => Platform.isLinux
+      ? const [
+          'https://github.com/astral-sh/python-build-standalone/releases/download/'
+              '20261124/cpython-3.11.18%2B20261124-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz',
+        ]
+      : Platform.isMacOS
       ? [
           'https://github.com/astral-sh/python-build-standalone/releases/download/'
               '20261124/cpython-3.11.18%2B20261124-$_macPythonArch-apple-darwin-install_only_stripped.tar.gz',
@@ -82,6 +88,8 @@ class PyRuntime {
     ], true),
     _WheelSpec('idna', 'idna', ['py3-none-any'], true),
     _WheelSpec('lxml', 'lxml', [
+      'cp311-cp311-manylinux_2_17_x86_64',
+      'cp311-cp311-manylinux2014_x86_64',
       'cp311-cp311-win_amd64',
       'cp311-cp311-$_macWheel',
       'cp311-cp311-macosx_10_9_universal2',
@@ -89,7 +97,11 @@ class PyRuntime {
     _WheelSpec('beautifulsoup4', 'bs4', ['py3-none-any'], false),
     _WheelSpec('soupsieve', 'soupsieve', ['py3-none-any'], false),
     _WheelSpec('pycryptodome', 'Crypto', [
+      'cp311-cp311-manylinux_2_17_x86_64',
+      'cp311-cp311-manylinux2014_x86_64',
       'cp311-cp311-win_amd64',
+      'cp35-abi3-manylinux_2_17_x86_64',
+      'cp35-abi3-manylinux2014_x86_64',
       'cp35-abi3-win_amd64',
       'cp311-cp311-$_macWheel',
       'cp35-abi3-$_macWheel',
@@ -306,7 +318,8 @@ class PyRuntime {
       final tmp = File(
         p.join(
           dir.parent.path,
-          'python-embed-${DateTime.now().millisecondsSinceEpoch}.zip',
+          'python-embed-${DateTime.now().millisecondsSinceEpoch}.'
+          '${Platform.isWindows ? 'zip' : 'tar.gz'}',
         ),
       );
       try {
@@ -322,8 +335,8 @@ class PyRuntime {
         if (size < 1024 * 1024) throw StateError('下载内容过小（$size 字节）');
         _setProgress('解压 Python 运行时…', 0.58);
         try {
-          if (Platform.isMacOS) {
-            await extractTarGzArchive(tmp.path, dir.path);
+          if (Platform.isMacOS || Platform.isLinux) {
+            await extractStandalonePython(tmp.path, dir.path);
           } else {
             await extractZipArchive(tmp.path, dir.path);
           }
@@ -515,6 +528,12 @@ class PyRuntime {
 
   bool _wheelPlatformAllowed(String href) {
     final name = href.toLowerCase();
+    if (Platform.isLinux) {
+      return !name.contains('win_') &&
+          !name.contains('macosx') &&
+          !name.contains('musllinux') &&
+          !name.contains('aarch64');
+    }
     if (Platform.isWindows) {
       return !name.contains('macosx') &&
           !name.contains('manylinux') &&

@@ -3759,7 +3759,7 @@ class JarSpiderService {
         ready: true,
         classpath: [bridge.path, ...await ArmBridgeRuntime.instance.jarPaths()],
         props: [
-          '-Dtvbox.native.backend=dynarmic',
+          '-Dtvbox.native.backend=${Platform.isLinux ? 'unicorn2' : 'dynarmic'}',
           '-Dtvbox.native.work=${p.join(cache, 'native', 'work')}',
           '-Dtvbox.native.patch=${p.join(cache, 'native', 'patch')}',
           '-Dtvbox.d2j.java=$java',
@@ -4718,7 +4718,7 @@ class JarSpiderService {
       if (uniJars.isEmpty) throw SourceException('加固壳支持不完整，请重新安装应用后重试');
       final startedAt = DateTime.now().millisecondsSinceEpoch;
       final nativeProps = [
-        '-Dtvbox.native.backend=dynarmic',
+        '-Dtvbox.native.backend=${Platform.isLinux ? 'unicorn2' : 'dynarmic'}',
         '-Dtvbox.native.work=${p.join((await _cacheDir()).path, 'native', 'work')}',
         '-Dtvbox.native.patch=${p.join((await _cacheDir()).path, 'native', 'patch')}',
         '-Dtvbox.d2j.java=$java',

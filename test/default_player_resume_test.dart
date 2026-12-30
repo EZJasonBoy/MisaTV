@@ -13,6 +13,9 @@ import 'package:kniephos/services/js_spider_service.dart';
 import 'package:kniephos/services/live_service.dart';
 import 'package:kniephos/services/local_store.dart';
 import 'package:kniephos/services/mpv_extension.dart';
+import 'package:kniephos/services/parse/parse_service.dart';
+import 'package:kniephos/services/player/external_players.dart';
+import 'package:kniephos/services/player/external_playlist_io.dart';
 import 'package:kniephos/services/py_spider_service.dart';
 import 'package:kniephos/services/relay/local_relay.dart';
 import 'package:kniephos/services/search_service.dart';
@@ -158,6 +161,118 @@ void main() {
 
   tearDown(() {
     dir.deleteSync(recursive: true);
+  });
+
+  Future<bool> systemOpen({
+    bool fail = false,
+    bool missing = false,
+    bool private = false,
+    int startMs = 0,
+    PlayResult play = const PlayResult(url: _stream),
+  }) {
+    app.playerSettings = app.playerSettings.copyWith(
+      defaultPlayer: kDefaultPlayerSystemMpv,
+      incognito: private,
+    );
+    final session = _session(follow: true);
+    return DefaultExternalPlayer.tryOpen(
+      app: app,
+      site: _site,
+      detail: session.detail,
+      flag: session.flag,
+      index: session.episodeIndex,
+      episodes: session.episodes,
+      play: play,
+      startMs: startMs,
+      findSystemMpv: () => missing ? null : path,
+      startProcess: (exe, args) async {
+        await launch(exe, args);
+        if (fail) throw const ProcessException('mpv', []);
+      },
+    );
+  }
+
+  test('Linux mpv 使用探测到的路径，成功后记录实际断点', () async {
+    final installed = pickPlayers(
+      linuxPlayerCandidates(),
+      (s) => s == '/usr/local/bin/mpv',
+    );
+    expect(installed.single.path, '/usr/local/bin/mpv');
+    expect(await systemOpen(startMs: 75300), isTrue);
+    expect(executables, [path]);
+    expect(launches.single, ['--start=75', _stream]);
+    expect(app.historyFor('source', 'series')?.positionMs, 75300);
+  });
+
+  test('Linux mpv 缺失或进程失败时回退，不写历史，无痕成功也不写', () async {
+    expect(await systemOpen(missing: true), isFalse);
+    expect(executables, isEmpty);
+    expect(await systemOpen(fail: true), isFalse);
+    expect(executables, [path]);
+    expect(app.historyFor('source', 'series'), isNull);
+    expect(await systemOpen(private: true), isTrue);
+    expect(app.historyFor('source', 'series'), isNull);
+  });
+
+  test('Linux mpv 两集分别中继自己的请求头，断点仅交给当前集', () async {
+    // TestWidgetsFlutterBinding 的默认客户端对所有请求直接返回 400。
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previous);
+    final received = <String>[];
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    upstream.listen((req) {
+      received.add(req.headers.value('x-episode') ?? 'missing');
+      req.response.headers.contentType = ContentType('video', 'mp4');
+      req.response.contentLength = 3;
+      req.response.add([1, 2, 3]);
+      req.response.close();
+    });
+    final relay = LocalRelay.instance;
+    await relay.start(
+      fileRoot: dir.path,
+      driveTokens: () => const {},
+      rules: () => const [],
+      purifyEnabled: () => false,
+    );
+    addTearDown(relay.stop);
+    final http = AppHttp();
+    addTearDown(http.close);
+    final service = app.externalPlaylist = ExternalPlaylistService(
+      sourceService: source,
+      parseService: ParseService(http),
+      config: () => const SiteConfig(sites: [_site]),
+      jarReady: () => false,
+      preparePlay: app.preparePlay,
+      unwrapPlayPage: (p) async => p,
+      warmUp: (_) async => true,
+      holdExternal: null,
+      supportDir: dir.path,
+      relayBaseUrl: () => relay.baseUrl,
+    );
+    PlayResult episode(String name) => PlayResult(
+      url: 'http://127.0.0.1:${upstream.port}/$name.mp4',
+      headers: {'X-Episode': 'test-$name'},
+    );
+    source.play = episode('next');
+    expect(await systemOpen(play: episode('first')), isTrue);
+    final lines = File(launches.single.single).readAsLinesSync();
+    expect(lines.join(), isNot(contains('test-first')));
+    final next = Uri.parse(lines[4]);
+    final resolved = await service.resolveEpisode(next.pathSegments[1], 0);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    addTearDown(() => client.close(force: true));
+    for (final url in [lines[2], resolved!]) {
+      final request = await client.getUrl(Uri.parse(url));
+      final response = await request.close();
+      await response.drain<void>();
+      expect(response.statusCode, 200);
+    }
+    expect(received, ['test-first', 'test-next']);
+    expect(await systemOpen(play: episode('first'), startMs: 75000), isTrue);
+    expect(launches.last.first, '--start=75');
+    expect(Uri.parse(launches.last.last).path, '/play');
   });
 
   Future<void> pump(WidgetTester tester) async {
