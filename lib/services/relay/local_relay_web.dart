@@ -58,6 +58,12 @@ class LocalRelay {
 
   void markDeadPlayTarget(String url) {}
 
+  String bindVod(
+    String url, {
+    Map<String, String> headers = const {},
+    bool ephemeral = false,
+  }) => url;
+  void releaseVod(String? url) {}
   String playUrl(
     String url, {
     Map<String, String> headers = const {},

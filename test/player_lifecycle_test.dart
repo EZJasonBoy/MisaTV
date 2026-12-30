@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show HttpOverrides;
 import 'dart:ui' show ImageByteFormat, PointerDeviceKind;
 
 import 'package:material_ui/material_ui.dart';
@@ -19,6 +20,7 @@ import 'package:kniephos/services/js_spider_service.dart';
 import 'package:kniephos/services/live_service.dart';
 import 'package:kniephos/services/local_store.dart';
 import 'package:kniephos/services/py_spider_service.dart';
+import 'package:kniephos/services/relay/local_relay.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/services/viewer/member_runtime.dart';
@@ -268,8 +270,84 @@ Future<int> _blendedEdgePixels(
   }
 }
 
+// Widget 测试默认拦截 HTTP。这里只向测试启动的回环中继发请求。
+class _LoopbackOverrides extends HttpOverrides {}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('macOS 点播点击进入播放器，初始化、暂停、继续、返回释放取流会话', (tester) async {
+    final http = AppHttp();
+    addTearDown(http.close);
+    final source = _LifecycleSource(
+      http,
+      (raw) async => PlayResult(url: 'https://example.invalid/$raw.mp4'),
+    );
+    final app = await _app(source, http);
+    final platform = _LifecycleVideoPlatform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    final relay = LocalRelay.instance;
+    await tester.runAsync(() async {
+      await relay.start(
+        fileRoot: '',
+        driveTokens: () => {},
+        rules: () => [],
+        purifyEnabled: () => false,
+      );
+    });
+    addTearDown(relay.stop);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1440, 810);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      _wrap(
+        app,
+        Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () =>
+                  Navigator.of(context)
+                      .push(MaterialPageRoute<void>(builder: (_) => _page())),
+              child: const Text('点播样片'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('点播样片'));
+    await _pump(tester, 25);
+    expect(platform.openedUris, hasLength(1));
+    final url = platform.openedUris.single!;
+    expect(Uri.parse(url).path, '/play');
+    expect(Uri.parse(url).queryParameters['vod'], isNotEmpty);
+    platform.finishOpen(0);
+    await _pump(tester);
+    expect(platform.playing, contains(0));
+    await tester.tap(find.byTooltip('暂停'));
+    await _pump(tester, 22);
+    expect(platform.playing, isEmpty);
+    await tester.tap(find.byTooltip('播放'));
+    await _pump(tester, 22);
+    expect(platform.playing, contains(0));
+    await tester.binding.handlePopRoute();
+    await _pump(tester, 60);
+    expect(find.text('点播样片'), findsOneWidget);
+    final status = await tester.runAsync(() async {
+      final client = _LoopbackOverrides().createHttpClient(null);
+      try {
+        final response = await (await client.getUrl(Uri.parse(url))).close();
+        await response.drain<void>();
+        return response.statusCode;
+      } finally {
+        client.close(force: true);
+      }
+    });
+    expect(status, 403);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 4));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   for (final immersive in [false, true]) {
     testWidgets(
