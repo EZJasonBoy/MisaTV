@@ -7,6 +7,8 @@ import '../../core/app_version.dart';
 import '../../core/logging/app_log.dart';
 import '../../core/net/app_http.dart';
 import '../../core/net/github_proxy.dart';
+import '../../core/platform/macos_abi_stub.dart'
+    if (dart.library.ffi) '../../core/platform/macos_abi.dart';
 import 'android_abi_stub.dart' if (dart.library.ffi) 'android_abi_io.dart';
 
 /// 一次 GitHub release 的解析结果。
@@ -161,6 +163,7 @@ class UpdateService {
     TargetPlatform? platform,
     bool? isTv,
     bool? androidArm32,
+    bool? macosIntel,
   }) {
     final tag = (json['tag_name'] ?? json['name'] ?? '').toString();
     final assets = json['assets'];
@@ -173,6 +176,7 @@ class UpdateService {
             platform: platform,
             isTv: isTv,
             androidArm32: androidArm32,
+            macosIntel: macosIntel,
           )
         : null;
     return AppRelease(
@@ -197,6 +201,7 @@ class UpdateService {
     TargetPlatform? platform,
     bool? isTv,
     bool? androidArm32,
+    bool? macosIntel,
   }) {
     final usable = [
       for (final item in assets)
@@ -221,7 +226,7 @@ class UpdateService {
       case TargetPlatform.windows:
         return _pickWindowsAsset(usable);
       case TargetPlatform.macOS:
-        return _pickMacAsset(usable);
+        return _pickMacAsset(usable, intel: macosIntel ?? isIntelMac);
       case TargetPlatform.linux:
         return _pickLinuxAsset(usable);
       default:
@@ -272,19 +277,29 @@ class UpdateService {
   }
 
   static ({String name, String url, int size, String digest})? _pickMacAsset(
-    List<({String name, String url, int size, String digest})> assets,
-  ) {
+    List<({String name, String url, int size, String digest})> assets, {
+    required bool intel,
+  }) {
+    // 旧版无架构标记的包仅面向 Apple Silicon。Intel 需明确标记或通用包。
+    bool compatible(String name) {
+      if (_hasPlatformToken(name, ['universal', 'universal2'])) return true;
+      final x64 = _hasPlatformToken(name, ['x86_64', 'x64', 'intel', 'amd64']);
+      final arm = _hasPlatformToken(name, ['arm64', 'aarch64']);
+      return intel ? x64 && !arm : !x64;
+    }
+
     final matches = [
       for (final asset in assets)
-        if (asset.name.toLowerCase().endsWith('.dmg') ||
-            asset.name.toLowerCase().endsWith('.pkg') ||
-            (asset.name.toLowerCase().endsWith('.zip') &&
-                _hasPlatformToken(asset.name, [
-                  'mac',
-                  'macos',
-                  'osx',
-                  'darwin',
-                ])))
+        if (compatible(asset.name) &&
+            (asset.name.toLowerCase().endsWith('.dmg') ||
+                asset.name.toLowerCase().endsWith('.pkg') ||
+                (asset.name.toLowerCase().endsWith('.zip') &&
+                    _hasPlatformToken(asset.name, [
+                      'mac',
+                      'macos',
+                      'osx',
+                      'darwin',
+                    ]))))
           asset,
     ];
     for (final asset in matches) {

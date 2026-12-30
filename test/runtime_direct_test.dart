@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kniephos/core/platform/macos_abi.dart';
 import 'package:kniephos/services/bundled_runtime.dart';
 import 'package:kniephos/services/jvm/arm_bridge_runtime.dart';
 import 'package:kniephos/services/jvm/jvm_runtime.dart';
@@ -123,11 +124,19 @@ void main() {
       ..parent.createSync(recursive: true)
       ..writeAsStringSync('x');
 
+    final native = Directory(p.join(support.path, 'jvm', 'native'));
+    if (Platform.isMacOS) native.createSync(recursive: true);
     await JvmRuntime.instance.ensureInstalled();
 
+    if (Platform.isMacOS) {
+      expect(native.existsSync(), isTrue);
+      expect(Directory(p.join(copy.path, 'jre')).existsSync(), isFalse);
+    }
     expect(
       await JvmRuntime.instance.javaExecutable(),
-      p.join(copy.path, 'jre', JvmRuntime.javaRelativePath),
+      Platform.isMacOS
+          ? p.join(install.path, 'runtime', 'jre', JvmRuntime.javaRelativePath)
+          : p.join(copy.path, 'jre', JvmRuntime.javaRelativePath),
     );
     expect(
       File(p.join(copy.path, 'libs', _libNames.first)).existsSync(),
@@ -169,7 +178,11 @@ void main() {
 
     expect(
       (await PyRuntime.instance.directory()).path,
-      p.join(support.path, 'python', PyRuntime.version),
+      p.join(
+        support.path,
+        'python',
+        isIntelMac ? '${PyRuntime.version}-x64' : PyRuntime.version,
+      ),
     );
   });
 

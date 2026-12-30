@@ -269,6 +269,10 @@ flutter build macos --release
 
 macOS 正式 CI 当前构建并压缩 `.app`，尚未接入上述运行时准备及复制流程。参见 [macOS CI](.github/workflows/build-macos.yml)。
 
+**Intel Mac**（实验性，macOS 12+）
+
+在装有 Xcode 26 的 Intel Mac 上运行 `bash tool/build_macos_intel.sh`，或手动运行 macOS 工作流并勾选 `intel`。只生成测试包，不自动发布。依赖和验证步骤见[开发文档](docs/DEVELOPMENT.md#intel-mac)。
+
 Android 两个版本都需要在 Android SDK 中安装 NDK 28.2.13676358 和 CMake 3.22.1。请按目标架构准备 curl，再构建对应的 APK。
 
 **Android 全功能版**（Android SDK、JDK 17、Python 3.12）
