@@ -54,6 +54,7 @@ Future<bool> tryHandleSpiderAction(BuildContext context, VodItem item) async {
 
   // Windows can present JAR configuration dialogs through its JVM bridge.
   if (Platform.isMacOS ||
+      Platform.isLinux ||
       (Platform.isWindows &&
           !(site.isJarSpider && isDriveConfigSource(site)))) {
     return false;

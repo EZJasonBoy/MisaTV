@@ -11,6 +11,7 @@ import '../../app.dart';
 import '../../core/app_variant.dart';
 import '../../core/logging/app_log.dart';
 import '../../core/logging/log_redact.dart';
+import '../../core/platform/player_engine.dart' show attachPlayerMetadata;
 import '../../core/platform/sleep_inhibitor.dart';
 import '../../core/platform/window_service.dart';
 import '../../core/utils/text_utils.dart';
@@ -241,8 +242,10 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     if (defaultTargetPlatform == TargetPlatform.android) {
       return PlayKernel.exoPlayer;
     }
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {
+      return PlayKernel.libmpv;
+    }
     if (defaultTargetPlatform == TargetPlatform.windows ||
-        defaultTargetPlatform == TargetPlatform.linux ||
         defaultTargetPlatform == TargetPlatform.macOS) {
       return PlayKernel.fvpLibmdk;
     }
@@ -626,6 +629,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         cancelStale();
         return;
       }
+      attachPlayerMetadata(controller);
       diag?.stageEnd(PlayStage.init);
       diag?.firstFrameUnavailable();
       attemptInitialized = true;
@@ -810,7 +814,6 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   bool get _mdkEnabled =>
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.windows ||
-          defaultTargetPlatform == TargetPlatform.linux ||
           defaultTargetPlatform == TargetPlatform.macOS);
 
   /// 详情开关与点播播放器共用 `overlayVisible`，指标和字号各自独立。

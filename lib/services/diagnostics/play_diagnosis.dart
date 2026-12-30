@@ -32,7 +32,7 @@ enum PlayKind { vod, live }
 enum PlayPlatform { windows, android, ios, macos, linux, web, unknown }
 
 /// 实际播放内核（未知保留 unknown）。
-enum PlayKernel { fvpLibmdk, exoPlayer, mpvExternal, unknown }
+enum PlayKernel { fvpLibmdk, exoPlayer, mpvExternal, unknown, libmpv }
 
 /// 冷启动 / 热启动分组。
 enum PlayStartKind { cold, warm, unknown }

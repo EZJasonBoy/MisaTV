@@ -1167,13 +1167,12 @@ class _PlayerPageState extends State<PlayerPage>
   /// 正在刷新取流（防止连点重复起播放器）。
   bool _refreshing = false;
 
-  /// fvp（libmdk）在桌面端始终接管 video_player；移动端默认不接管，
+  /// Windows / macOS 使用 fvp（libmdk），Linux 使用 libmpv。移动端默认不接管，
   /// 安卓端需用户开启 FFmpeg 内核并显式 registerWith 后才走 libmdk/FFmpeg。
   /// 该 getter 只表达「平台是否支持 fvp」，是否真正启用另由 useFfmpeg 决定。
   bool get _mdkEnabled =>
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.windows ||
-          defaultTargetPlatform == TargetPlatform.linux ||
           defaultTargetPlatform == TargetPlatform.macOS ||
           defaultTargetPlatform == TargetPlatform.android);
 
@@ -6333,6 +6332,9 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   PlayKernel _diagKernel() {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {
+      return PlayKernel.libmpv;
+    }
     if (_mdkEnabled && (!_isAndroid || _app.playerSettings.useFfmpeg)) {
       return PlayKernel.fvpLibmdk;
     }

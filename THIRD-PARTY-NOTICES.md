@@ -34,6 +34,7 @@ MisaTV 本体代码以 GPL-3.0 发布（见 [LICENSE](LICENSE)）。仓库里还
 | unidbg 0.9.9 + dynarmic | Windows 随包；macOS 准备脚本支持，发布 CI 未启用 | Apache-2.0，<https://github.com/zhkl0228/unidbg> |
 | okhttp / okio / gson / jsoup / slf4j / bcprov / sqlite-jdbc | 蜘蛛支持库 | Apache-2.0 / MIT / EPL-1.0，取自 Maven 镜像 |
 | aria2 | Windows 使用专用 `aria2c.exe`；macOS 准备脚本支持，发布 CI 未启用 | GPL-2.0，<https://github.com/aria2/aria2>；macOS 动态库依赖随各自许可打包 |
+| libmpv / mpv | Linux 内置播放器动态链接系统 libmpv，外部播放器可选系统 mpv | 使用发行版提供的构建，许可见对应系统软件包及 [mpv 项目](https://github.com/mpv-player/mpv/blob/master/Copyright) |
 | Yaozhi MPV 整合包 | 可选外部播放器 | GPL-2.0+，<https://github.com/Yaozhil/mpv-Yaozhi> |
 
 ## 三、不随仓库分发（需自行准备，见 README「运行前准备」）

@@ -67,7 +67,9 @@ MisaTV 不内置影视源、直播源或解析接口。首次启动阅读使用�
 
 ### 音量与静音键
 
-点播和直播时，键盘上的专用音量键和静音键交给系统处理。感谢 [cola-prince](https://github.com/cola-prince) 在 [#114](https://github.com/yagami-hue/MisaTV/pull/114) 中提交这项改进。
+点播和直播时，键盘上的专用音量键和静音键交给系统处理。感谢 [ZhangCharlie](https://github.com/ZhangCharlie) 在 [#109](https://github.com/yagami-hue/MisaTV/pull/109) 中贡献 Linux x64 桌面适配、播放器原型、运行时准备与 deb 打包脚本，并提供实机测试反馈。
+
+感谢 [cola-prince](https://github.com/cola-prince) 在 [#114](https://github.com/yagami-hue/MisaTV/pull/114) 中提交这项改进。
 
 [查看 1.7.4 完整更新记录](https://github.com/yagami-hue/MisaTV/releases/tag/v1.7.4) · [与 1.7.3 对比](https://github.com/yagami-hue/MisaTV/compare/v1.7.3...v1.7.4)
 
@@ -168,7 +170,7 @@ MisaTV 不内置影视源、直播源或解析接口。首次启动阅读使用�
 
 电视版按安卓系统架构选择。部分电视虽然使用 64 位芯片，却运行 32 位系统，请安装 [TV32 兼容版][tv32]。该版本支持普通直播和点播，依赖 ARM64 原生库的 TVBus 线路不可用。
 
-Web 仅用于界面预览，暂无 Linux 或 Intel Mac 官方包。
+Web 仅用于界面预览。Linux x64 和 Intel Mac 已提供实验性源码构建方式，暂无官方安装包。
 
 </details>
 
@@ -203,7 +205,7 @@ Windows 发行版会随包准备 JRE、dex2jar、Python、Node.js 和加固壳�
 <details>
 <summary>为什么有些播放功能在不同设备上表现不同？</summary>
 
-桌面端主要使用 fvp（libmdk / FFmpeg），Android 支持官方播放器及可选 fvp 路径，Web 受浏览器能力限制。截图、内嵌字幕、字幕偏移、预览图及部分倍速存在内核、媒体格式和设备差异。Windows 渲染已采用 Skia 并对图片缓存做了限制，实际内存占用随界面、播放分辨率、蜘蛛运行时及缓存变化。
+Windows 和 macOS 主要使用 fvp（libmdk / FFmpeg），Linux 使用系统 libmpv，Android 支持官方播放器及可选 fvp 路径，Web 受浏览器能力限制。截图、内嵌字幕、字幕偏移、预览图及部分倍速存在内核、媒体格式和设备差异。Windows 渲染已采用 Skia 并对图片缓存做了限制，实际内存占用随界面、播放分辨率、蜘蛛运行时及缓存变化。
 
 </details>
 
@@ -257,6 +259,21 @@ flutter build windows --release
 ```
 
 正式 Windows 包包含 Release 目录、必要的 VC++ DLL 和准备好的 `runtime/`，排除本地 `userdata`。完整流程见 [Windows CI](.github/workflows/build.yml)。
+
+**Linux x64**（实验性，Ubuntu 24.04）
+
+安装 [Flutter Linux 桌面开发环境](https://docs.flutter.dev/platform-integration/linux/setup)，以及 `libmpv-dev`、`libx11-dev`、`libegl1-mesa-dev` 和 `libglu1-mesa-dev`。内置播放使用系统 `libmpv2`，如需外部播放器，可另装 `mpv`，在「设置 → 播放 → 默认播放器」中选择。
+
+```bash
+flutter pub get
+# 可选，首次构建前准备随包运行时
+bash tool/prepare_linux_runtimes.sh
+flutter build linux --release
+# 可选，生成本地 deb
+bash tool/package_linux_deb.sh
+```
+
+可直接运行 `build/linux/x64/release/bundle/MisaTV`。准备好的 Linux 运行时会同时进入 bundle 和 deb。依赖、验证方法和已知限制见[开发说明](docs/DEVELOPMENT.md#linux-x64)。
 
 **macOS**（Apple Silicon、Xcode）
 

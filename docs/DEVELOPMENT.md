@@ -702,6 +702,17 @@ Yaozhi MPV：设置项初始化时静默请求 latest release，只有已安装�
 时才显示「更新」按钮；不弹窗、不强制、不在启动时提醒。更新先下载/解压到
 `mpv-yaozhi.new`，全部成功后才替换旧目录，失败保留旧版本。
 
+## Linux x64
+
+从 [#109](https://github.com/yagami-hue/MisaTV/pull/109) 中选取 ZhangCharlie 的 GTK 桌面入口、缩放处理、播放器适配层和运行时脚本，基于当前主干接入。目标环境为 Ubuntu 24.04 x86_64，依赖清单和完整检查命令见 [Linux desktop](../.github/workflows/linux.yml)。
+
+- 安装 Flutter、C++ 工具链、GTK 3、X11、libmpv 开发包、FFmpeg、Xvfb 和系统 mpv。准备运行时还需 curl、binutils、unzip、xz-utils。桌面启动时尊重已有的 `GDK_SCALE`，也可通过 `MISA_UI_SCALE=1` 到 `3` 指定缩放。
+- 在干净的工作区运行 `flutter pub get`。可选的 `bash tool/prepare_linux_runtimes.sh` 会准备 JRE 17、dex2jar 2.4、宿主库、unidbg 0.9.9、Python 3.11 和 Node.js。已有的 `runtime/` 不会被覆盖。普通构建读取 Linux 清单，自动把该目录复制到 bundle。应使用新准备的目录，避免把本机运行产生的缓存带入包中。
+- 运行 `flutter build linux --release` 后，可直接启动 `build/linux/x64/release/bundle/MisaTV`，或运行 `bash tool/package_linux_deb.sh` 将该 bundle 打包到 `dist/`。系统需提供 `libmpv2`。未准备运行时时可使用系统 Java 17+ 和 Node.js，首次使用部分源需要联网补齐依赖。磁力播放使用系统 PATH 中的 `aria2c`。
+- 内置 libmpv 在当前窗口内播放。显示纹理的长边最多 1920 像素，线路信息按原始视频尺寸更新。Linux 暂不开放内置独立窗口和 Windows 专用解码设置。可在设置中切换到外部系统 mpv，依次查找 `/usr/local/bin/mpv` 和 `/usr/bin/mpv`，启动失败回退内置。带断点时只打开当前集，避免后续各集都套用同一位置。
+- Java classpath 使用系统分隔符，`shellShimClasses` 协议仍用分号。Linux 加固壳后端选择 unicorn2，沿用主干的 `native-bridge.jar`。#109 中替换的二进制缺少配套源码和重建步骤，依赖其额外 JNI 文件接口的源尚待验证。
+- CI 只在虚拟显示环境用合成视频验证基础播放和切换，不发布安装包。真实桌面还需核对声音、硬解、字幕、窗口缩放以及不同来源的播放情况。
+
 ## Intel Mac
 
 目标为 macOS 12.0 及以上的 x86_64 进程。构建机需要 Intel Mac、Xcode 26（已用 26.3）和 Git，运行应用的机器无需安装 Xcode。签名为 ad-hoc，未做公证。
@@ -1129,6 +1140,6 @@ WebDAV（PROPFIND 解析）、磁力（magnet 解析 / 选片 / piece 位序）�
 - 音频源码直通（SPDIF / HDMI 比特流）与超分辨率未实现：libmdk 没有对应接口，不做假开关。
 - PUSH 源不支持。
 - Web 版仅用于界面预览，播放能力受浏览器编解码与跨域策略限制。
-- Linux 没有 Flutter runner 或发布工作流；更新器只匹配明确标注 Linux 的资产。
+- Linux x64 支持实验性源码构建。工作流验证构建和本地播放，更新器只匹配明确标注 Linux 的资产。
 - macOS 当前只交付 arm64，并由 CI ad-hoc 签名；没有 Developer ID 公证，首次打开可能需要在“隐私与安全性”中允许运行。
 - 端口 9978 被占用时会换端口；壳内生成的地址若硬编码 9978 / `-1`，`SpiderHost` 会统一改写成本 JVM 实际端口。
