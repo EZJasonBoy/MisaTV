@@ -2494,6 +2494,18 @@ class _PlayerPageState extends State<PlayerPage>
               preparedUrl,
               headers: source.headers,
               ephemeral: _ephemeral,
+              bufferAhead: () {
+                if (!mounted || seq != _openSeq) return null;
+                final v = _controller?.value;
+                if (v == null || !v.isInitialized) return null;
+                // 只计算覆盖当前播放位置的连续缓冲，跳过拖动后留下的不相连区间。
+                for (final r in v.buffered) {
+                  if (r.start <= v.position && r.end >= v.position) {
+                    return (r.end - v.position).inMilliseconds / 1000 / _rate;
+                  }
+                }
+                return v.isBuffering ? 0.0 : null;
+              },
             );
       final controller = localPath != null
           ? VideoPlayerController.file(

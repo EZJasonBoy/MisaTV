@@ -25,6 +25,7 @@ import 'play_response_watch.dart';
 import 'play_seek_probe.dart';
 import 'play_speed_meter.dart';
 import 'playback_start.dart';
+import 'range_concurrency.dart';
 import 'relay_access.dart';
 import 'relay_origin.dart';
 import 'stream_cache_io.dart';
@@ -600,12 +601,17 @@ class LocalRelay {
   }
 
   // 仅由内置点播控制器注册，浏览器和嵌套清单不能通过查询参数开启预读。
+  final _rangeHistory = RangeHistory();
+  void resetRangeHistory() => _rangeHistory.clear();
+
   final _vod = <String, _HttpRangeBuffer>{};
 
   String bindVod(
     String url, {
     Map<String, String> headers = const {},
     bool ephemeral = false,
+    // 连续可播放的剩余秒数。未提供回调时保留固定三路。
+    double? Function()? bufferAhead,
   }) {
     if (!running || _liveOnly || ephemeral) return url;
     final original = Uri.tryParse(url);
@@ -637,6 +643,7 @@ class LocalRelay {
           server == _server &&
           owner == (cacheOwnerProvider?.call() ?? '') &&
           (provider.isEmpty || _driveTokens()[provider] == credential),
+      bufferAhead == null ? null : RangeConcurrency(_rangeHistory, bufferAhead),
     );
     while (_vod.length >= 4) {
       _vod.remove(_vod.keys.first)?.close();
@@ -659,6 +666,7 @@ class LocalRelay {
   }
 
   Future<void> stop() async {
+    resetRangeHistory();
     _clearVod();
     final server = _server;
     _server = null;
@@ -707,6 +715,7 @@ class LocalRelay {
   /// 换账号 / 重新扫码后旧账号的 `__puus` 仍在 jar 里，会覆盖新账号刚注入的
   /// Cookie；清掉后由新会话重新学习。
   void clearPlaySession([String? provider]) {
+    _rangeHistory.clear(provider);
     _vod.removeWhere((_, b) {
       if (provider != null && provider.isNotEmpty && b.provider != provider) {
         return false;

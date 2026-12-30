@@ -8,6 +8,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/services/relay/local_relay.dart';
 
 void main() {
+  group('fixed', () => runRangeTests(false));
+  group('adaptive', () => runRangeTests(true));
+}
+
+void runRangeTests(bool adaptive) {
   const unit = 1048576;
   const probe = 65536;
   late Completer<void> releaseSlowBlock, fourthStarted;
@@ -22,14 +27,26 @@ void main() {
   late String base;
   var active = 0, peak = 0, hits = 0, badAuth = 0;
   final ranges = <String>[];
+  late Completer<void> rejected;
   var enable = true;
   var owner = 'first';
+  String bind(
+    String url, {
+    bool ephemeral = false,
+    Map<String, String> headers = const {},
+  }) => relay.bindVod(
+    url,
+    ephemeral: ephemeral,
+    headers: headers,
+    bufferAhead: adaptive ? () => null : null,
+  );
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('misa-range-');
     client = HttpClient();
     ranges.clear();
     releaseSlowBlock = Completer<void>();
     fourthStarted = Completer<void>();
+    rejected = Completer<void>();
     enable = true;
     owner = 'first';
     active = peak = hits = badAuth = 0;
@@ -78,6 +95,21 @@ void main() {
         res.headers.set('Cache-Control', 'private, no-store');
       }
       if (kind == '/nocache') res.headers.set('cache-control', 'no-cache');
+      if (kind == '/two' && active >= 2) {
+        res.statusCode = 429;
+        res.headers.set('retry-after', '1');
+        await res.close();
+        return;
+      }
+      if (kind == '/throttle' &&
+          req.headers.value('range') != 'bytes=0-65535') {
+        if (!rejected.isCompleted) rejected.complete();
+        ranges.add(req.headers.value('range')!);
+        res.statusCode = 429;
+        res.headers.set('retry-after', '1');
+        await res.close();
+        return;
+      }
       if (kind == '/ignore') res.headers.set('Accept-Ranges', 'bytes');
       final range = req.headers.value('range') ?? '';
       ranges.add(range);
@@ -153,7 +185,7 @@ void main() {
     final one = await fetch(original);
     enable = true;
     expect(one.status, 200);
-    final url = relay.bindVod(original);
+    final url = bind(original);
     expect(Uri.parse(url).path, '/play');
     final result = await fetch(url);
     expect(result.status, 200);
@@ -171,7 +203,7 @@ void main() {
     );
     expect((await fetch(url, 'bytes=${movie.length}-')).status, 416);
     final count = hits;
-    final second = relay.bindVod(original);
+    final second = bind(original);
     final cached = await fetch(second, 'bytes=1048576-1048600');
     expect(cached.data, orderedEquals(movie.sublist(unit, unit + 25)));
     expect(ranges.last, 'bytes=0-65535');
@@ -180,21 +212,21 @@ void main() {
     expect((await fetch(url)).status, 403);
   });
   test('HTTP 200 即使声明支持 Range 也只转发一次', () async {
-    final url = relay.bindVod('$base/ignore');
+    final url = bind('$base/ignore');
     final result = await fetch(url);
     expect(hits, 1);
     expect(result.status, 200);
     expect(listEquals(result.data, movie), isTrue);
   });
   test('错误 Content-Range 放弃并发，走原始 GET', () async {
-    final url = relay.bindVod('$base/wrong');
+    final url = bind('$base/wrong');
     expect(listEquals((await fetch(url)).data, movie), isTrue);
     expect(ranges, ['bytes=0-65535', '']);
   });
   for (final kind in ['nostore', 'nocache', 'disabled']) {
     test('$kind 下不写盘', () async {
       enable = kind != 'disabled';
-      final url = relay.bindVod('$base/$kind');
+      final url = bind('$base/$kind');
       expect(listEquals((await fetch(url)).data, movie), isTrue);
       expect(await relay.streamCacheBytes(), 0);
       expect(peak, kind == 'disabled' ? 3 : 1);
@@ -202,7 +234,7 @@ void main() {
   }
   for (final kind in ['hls', 'dash']) {
     test('无后缀 $kind 清单按响应类型进入原流程', () async {
-      final url = relay.bindVod('$base/$kind');
+      final url = bind('$base/$kind');
       final r = await fetch(url);
       expect(
         utf8.decode(r.data),
@@ -213,7 +245,7 @@ void main() {
     });
   }
   test('授权头只送往上游，成员切换后旧链接拒绝读取，HEAD 不预读', () async {
-    final url = relay.bindVod(
+    final url = bind(
       '$base/auth',
       headers: {'Authorization': 'Bearer fixture'},
     );
@@ -226,7 +258,7 @@ void main() {
     expect((await fetch(url)).status, 403);
   });
   test('并发的短区间请求共享同一首块，不额外预读，重复读取走内存', () async {
-    final url = relay.bindVod('$base/media');
+    final url = bind('$base/media');
     enable = false;
     final replies = await Future.wait([
       fetch(url, 'bytes=0-31'),
@@ -241,7 +273,7 @@ void main() {
   });
 
   test('探测段直接交付，跨过 64 KiB 时只补齐首个 MiB 的剩余部分', () async {
-    final url = relay.bindVod('$base/media');
+    final url = bind('$base/media');
     final r = await fetch(url, 'bytes=65533-65538');
     expect(r.data, orderedEquals(movie.sublist(probe - 3, probe + 3)));
     expect(ranges, ['bytes=0-65535', 'bytes=65536-1048575']);
@@ -251,7 +283,7 @@ void main() {
 
   test('首个余段阻塞时其他下载完成立即补位，按原顺序向播放器交付', () async {
     enable = false;
-    final url = relay.bindVod('$base/out-of-order');
+    final url = bind('$base/out-of-order');
     final result = fetch(url);
     try {
       await fourthStarted.future.timeout(const Duration(seconds: 4));
@@ -266,7 +298,7 @@ void main() {
   });
 
   test('会话释放后清缓存等待在途写入，不留下迟到的分块', () async {
-    final url = relay.bindVod('$base/media');
+    final url = bind('$base/media');
     final r = await fetch(url, 'bytes=0-1048575');
     expect(listEquals(r.data, movie.sublist(0, unit)), isTrue);
     relay.releaseVod(url);
@@ -276,7 +308,7 @@ void main() {
   });
 
   test('条件请求尊重上游的 304，不预读', () async {
-    final url = relay.bindVod('$base/conditional');
+    final url = bind('$base/conditional');
     final req = await client.getUrl(Uri.parse(url));
     req.headers.set('If-None-Match', '"v1"');
     final result = await req.close();
@@ -286,7 +318,7 @@ void main() {
   });
 
   test('预读期间 ETag 改变时丢弃旧版本，后续 GET 恢复原始转发', () async {
-    final url = relay.bindVod('$base/changed');
+    final url = bind('$base/changed');
     final result = await fetch(url, 'bytes=0-4095');
     expect(listEquals(result.data, movie.sublist(0, 4096)), isTrue);
     // 第二块返回不同 ETag，不能把新内容当作原资源的区间交给播放器。
@@ -300,7 +332,7 @@ void main() {
   });
 
   test('拖动到同一区间只回源一次，释放会话后旧地址失效', () async {
-    final url = relay.bindVod('$base/media');
+    final url = bind('$base/media');
     await fetch(url, 'bytes=0-15');
     final seeks = await Future.wait([
       fetch(url, 'bytes=3145728-3145827'),
@@ -321,7 +353,7 @@ void main() {
 
   test('没有强校验标识时不跨会话复用磁盘分块', () async {
     for (var i = 0; i < 2; i++) {
-      final url = relay.bindVod('$base/untagged');
+      final url = bind('$base/untagged');
       final r = await fetch(url, 'bytes=1048576-1048600');
       expect(r.data, orderedEquals(movie.sublist(unit, unit + 25)));
       relay.releaseVod(url);
@@ -333,7 +365,7 @@ void main() {
   });
 
   test('传输中切集立即关闭预读，旧地址不可重试', () async {
-    final url = relay.bindVod('$base/media');
+    final url = bind('$base/media');
     final response = await (await client.getUrl(Uri.parse(url))).close();
     final bytes = BytesBuilder(copy: false);
     try {
@@ -351,7 +383,7 @@ void main() {
   });
 
   test('连续传输中资源变化时不拼接下一块', () async {
-    final url = relay.bindVod('$base/changed');
+    final url = bind('$base/changed');
     final response = await (await client.getUrl(Uri.parse(url))).close();
     final bytes = BytesBuilder(copy: false);
     try {
@@ -366,16 +398,59 @@ void main() {
   });
 
   test('不接管直播、无痕直链或其他协议', () async {
-    expect(
-      relay.bindVod('rtsp://example.invalid/v'),
-      'rtsp://example.invalid/v',
-    );
-    expect(relay.bindVod('$base/media', ephemeral: true), '$base/media');
+    expect(bind('rtsp://example.invalid/v'), 'rtsp://example.invalid/v');
+    expect(bind('$base/media', ephemeral: true), '$base/media');
     final live = await LocalRelay.forLive(HttpClient());
     try {
       expect(live.bindVod('$base/media'), '$base/media');
     } finally {
       await live.stop();
     }
+  });
+
+  if (!adaptive) return;
+  test('切集只复用同源同账户的限流结果，清空后恢复探测', () async {
+    enable = false;
+    Future<int> run(String url) async {
+      peak = 0;
+      final session = relay.bindVod(url, bufferAhead: () => 0);
+      expect(listEquals((await fetch(session)).data, movie), isTrue);
+      relay.releaseVod(session);
+      return peak;
+    }
+
+    expect(await run('$base/two?sig=a'), 2);
+    expect(await run('$base/ep2?sig=b'), 2);
+    owner = 'other';
+    expect(await run('$base/ep3?sig=c'), 3);
+    owner = 'first';
+    expect(await run('$base/ep4?sig=d'), 2);
+    relay.resetRangeHistory();
+    expect(await run('$base/ep5?sig=e'), 3);
+  });
+  test('释放会话中止 Retry-After 等待，不再请求后续分块', () async {
+    final url = bind('$base/throttle');
+    final result = fetch(url).then((_) => true, onError: (Object _) => false);
+    await rejected.future.timeout(const Duration(seconds: 3));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    relay.releaseVod(url);
+    expect(await result.timeout(const Duration(milliseconds: 700)), false);
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    // 另一条起始请求可能在释放后才到达，但不应重试或补新块。
+    expect(ranges.first, 'bytes=0-65535');
+    expect(ranges.skip(1), isNotEmpty);
+    expect(
+      ranges.skip(1),
+      everyElement(isIn(['bytes=65536-1048575', 'bytes=1048576-2097151'])),
+    );
+    expect(ranges.toSet().length, ranges.length);
+    expect((await fetch(url)).status, 403);
+  });
+  test('持续限流时重试有上限，避免忙循环', () async {
+    final url = bind('$base/throttle');
+    final result = await fetch(url)
+        .then((_) => true, onError: (Object _) => false);
+    expect(result, isFalse);
+    expect(hits, inInclusiveRange(4, 7));
   });
 }
