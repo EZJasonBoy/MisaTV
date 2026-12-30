@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -8,6 +9,8 @@ import 'package:kniephos/services/relay/local_relay.dart';
 
 void main() {
   const unit = 1048576;
+  const probe = 65536;
+  late Completer<void> releaseSlowBlock, fourthStarted;
   final movie = Uint8List(5 * unit + 187);
   for (var i = 0; i < movie.length; i++) {
     movie[i] = (i * 7 + i ~/ unit) % 251;
@@ -25,6 +28,8 @@ void main() {
     tmp = await Directory.systemTemp.createTemp('misa-range-');
     client = HttpClient();
     ranges.clear();
+    releaseSlowBlock = Completer<void>();
+    fourthStarted = Completer<void>();
     enable = true;
     owner = 'first';
     active = peak = hits = badAuth = 0;
@@ -82,8 +87,8 @@ void main() {
         start = int.parse(m[1]!);
         last = (int.tryParse(m[2]!) ?? last).clamp(0, last);
         res.statusCode = 206;
-        if (kind == '/wrong' && range == 'bytes=0-1048575') {
-          res.headers.set('content-range', 'bytes 1-1048576/${movie.length}');
+        if (kind == '/wrong' && range == 'bytes=0-65535') {
+          res.headers.set('content-range', 'bytes 1-65536/${movie.length}');
         } else {
           res.headers.set(
             'content-range',
@@ -101,6 +106,12 @@ void main() {
       active++;
       if (active > peak) peak = active;
       try {
+        if (kind == '/out-of-order') {
+          if (start == probe) await releaseSlowBlock.future;
+          if (start == 3 * unit && !fourthStarted.isCompleted) {
+            fourthStarted.complete();
+          }
+        }
         await Future.delayed(const Duration(milliseconds: 55));
         if (req.method != 'HEAD') {
           res.add(Uint8List.sublistView(movie, start, last + 1));
@@ -148,6 +159,7 @@ void main() {
     expect(result.status, 200);
     expect(listEquals(result.data, one.data), isTrue);
     expect(peak, 3);
+    await relay.trimStreamCache();
     expect(await relay.streamCacheBytes(), movie.length);
     expect(
       (await fetch(url, 'bytes=1048573-1048583')).data,
@@ -162,7 +174,7 @@ void main() {
     final second = relay.bindVod(original);
     final cached = await fetch(second, 'bytes=1048576-1048600');
     expect(cached.data, orderedEquals(movie.sublist(unit, unit + 25)));
-    expect(ranges.last, 'bytes=0-1048575');
+    expect(ranges.last, 'bytes=0-65535');
     expect(hits, count + 1);
     relay.releaseVod(url);
     expect((await fetch(url)).status, 403);
@@ -177,7 +189,7 @@ void main() {
   test('错误 Content-Range 放弃并发，走原始 GET', () async {
     final url = relay.bindVod('$base/wrong');
     expect(listEquals((await fetch(url)).data, movie), isTrue);
-    expect(ranges, ['bytes=0-1048575', '']);
+    expect(ranges, ['bytes=0-65535', '']);
   });
   for (final kind in ['nostore', 'nocache', 'disabled']) {
     test('$kind 下不写盘', () async {
@@ -223,9 +235,44 @@ void main() {
     expect(replies[0].data, orderedEquals(movie.sublist(0, 32)));
     expect(replies[1].data, orderedEquals(movie.sublist(32, 64)));
     expect((await fetch(url, 'bytes=0-31')).status, 206);
-    expect(ranges, ['bytes=0-1048575']);
+    expect(ranges, ['bytes=0-65535']);
     relay.releaseVod(url);
     expect((await fetch(url)).status, 403);
+  });
+
+  test('探测段直接交付，跨过 64 KiB 时只补齐首个 MiB 的剩余部分', () async {
+    final url = relay.bindVod('$base/media');
+    final r = await fetch(url, 'bytes=65533-65538');
+    expect(r.data, orderedEquals(movie.sublist(probe - 3, probe + 3)));
+    expect(ranges, ['bytes=0-65535', 'bytes=65536-1048575']);
+    expect((await fetch(url, 'bytes=65536-65536')).data, [movie[probe]]);
+    expect(hits, 2);
+  });
+
+  test('首个余段阻塞时其他下载完成立即补位，按原顺序向播放器交付', () async {
+    enable = false;
+    final url = relay.bindVod('$base/out-of-order');
+    final result = fetch(url);
+    try {
+      await fourthStarted.future.timeout(const Duration(seconds: 4));
+      expect(peak, 3);
+    } finally {
+      releaseSlowBlock.complete();
+    }
+    expect(listEquals((await result).data, movie), isTrue);
+    expect(peak, 3);
+    expect(ranges, hasLength(7));
+    expect(ranges.toSet(), hasLength(7));
+  });
+
+  test('会话释放后清缓存等待在途写入，不留下迟到的分块', () async {
+    final url = relay.bindVod('$base/media');
+    final r = await fetch(url, 'bytes=0-1048575');
+    expect(listEquals(r.data, movie.sublist(0, unit)), isTrue);
+    relay.releaseVod(url);
+    await relay.clearStreamCache();
+    await relay.trimStreamCache(rescan: true);
+    expect(await relay.streamCacheBytes(), 0);
   });
 
   test('条件请求尊重上游的 304，不预读', () async {
@@ -247,7 +294,8 @@ void main() {
     expect(seek.status, 206);
     expect(seek.data, orderedEquals(movie.sublist(unit, unit + 25)));
     expect(ranges.last, 'bytes=1048576-1048600');
-    expect(await relay.streamCacheBytes(), unit);
+    await relay.trimStreamCache();
+    expect(await relay.streamCacheBytes(), probe);
     expect(listEquals((await fetch(url)).data, movie), isTrue);
   });
 
@@ -266,7 +314,7 @@ void main() {
       seeks.last.data,
       orderedEquals(movie.sublist(3 * unit + 32, 3 * unit + 103)),
     );
-    expect(ranges, ['bytes=0-1048575', 'bytes=3145728-4194303']);
+    expect(ranges, ['bytes=0-65535', 'bytes=3145728-4194303']);
     relay.releaseVod(url);
     expect((await fetch(url)).status, 403);
   });
@@ -296,7 +344,7 @@ void main() {
     } on IOException {
       // 未传完声明的 Content-Length 时客户端会报告连接关闭。
     }
-    expect(bytes.length, inInclusiveRange(1, unit));
+    expect(bytes.length, inInclusiveRange(1, probe));
     expect((await fetch(url)).status, 403);
     expect(hits, lessThanOrEqualTo(4));
     expect(relay.activePlaySessions, 0);
@@ -313,7 +361,7 @@ void main() {
     } on IOException {
       // 当前响应被截断，下次请求由原中继接管。
     }
-    expect(listEquals(bytes.takeBytes(), movie.sublist(0, unit)), isTrue);
+    expect(listEquals(bytes.takeBytes(), movie.sublist(0, probe)), isTrue);
     expect(listEquals((await fetch(url)).data, movie), isTrue);
   });
 
