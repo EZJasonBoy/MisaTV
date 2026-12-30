@@ -711,7 +711,16 @@ Yaozhi MPV：设置项初始化时静默请求 latest release，只有已安装�
 - 运行 `flutter build linux --release` 后，可直接启动 `build/linux/x64/release/bundle/MisaTV`，或运行 `bash tool/package_linux_deb.sh` 将该 bundle 打包到 `dist/`。系统需提供 `libmpv2`。未准备运行时时可使用系统 Java 17+ 和 Node.js，首次使用部分源需要联网补齐依赖。磁力播放使用系统 PATH 中的 `aria2c`。
 - 内置 libmpv 在当前窗口内播放。显示纹理的长边最多 1920 像素，线路信息按原始视频尺寸更新。Linux 暂不开放内置独立窗口和 Windows 专用解码设置。可在设置中切换到外部系统 mpv，依次查找 `/usr/local/bin/mpv` 和 `/usr/bin/mpv`，启动失败回退内置。带断点时只打开当前集，避免后续各集都套用同一位置。
 - Java classpath 使用系统分隔符，`shellShimClasses` 协议仍用分号。Linux 加固壳后端选择 unicorn2，沿用主干的 `native-bridge.jar`。#109 中替换的二进制缺少配套源码和重建步骤，依赖其额外 JNI 文件接口的源尚待验证。
-- CI 只在虚拟显示环境用合成视频验证基础播放和切换，不发布安装包。真实桌面还需核对声音、硬解、字幕、窗口缩放以及不同来源的播放情况。
+- CI 在虚拟 X11 显示器中用合成视频检查内置播放、双实例切换、定位和无效文件，再通过本机 HTTP 服务检查系统 mpv 的启动和失败返回。测试服务器只监听回环接口，支持分段请求。构建后解开 deb 核对运行时和可执行权限，不上传安装包。真实桌面还需核对声音、硬解、字幕、窗口缩放以及不同来源的播放情况。
+
+在已安装上述依赖的 Linux 主机上，可单独复现播放检查。测试会用临时目录中的合成视频，不需要订阅、网盘账号或媒体库。
+
+```bash
+sample_dir="$(mktemp -d)"
+ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=24 -t 4 -c:v mpeg4 -movflags +faststart "$sample_dir/sample.mp4"
+flutter build linux --debug --target tool/linux_player_smoke.dart
+LIBGL_ALWAYS_SOFTWARE=1 timeout 60s xvfb-run -a build/linux/x64/debug/bundle/MisaTV "$sample_dir/sample.mp4"
+```
 
 ## Intel Mac
 
