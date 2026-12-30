@@ -10,7 +10,7 @@ import 'dart:async';
 /// 2. 鼠标停在顶栏 / 底栏上时**不收起**——用户多半正在里面找按钮，
 ///    这时候整条栏消失会直接打断操作。
 /// 3. 鼠标离开后重新开始倒计时，与「唤出后不作任何操作」行为一致。
-/// 4. 收起后移动鼠标只负责显示光标，不重新唤出控制栏。
+/// 4. 是否因鼠标移动而重新唤出，由播放页按窗口状态和用户设置判断。
 /// 5. 遥控器焦点落在控制栏里时**同样不收起**：焦点跟着按钮走，栏一消失
 ///    焦点就落到看不见的地方，方向键随即失灵。
 class PlayerChromeAutoHide {
@@ -21,8 +21,8 @@ class PlayerChromeAutoHide {
     required this.isPlaying,
   });
 
-  /// 无操作多久后收起。
-  final Duration hideDelay;
+  /// 切换全屏时可更新等待时间，悬停和焦点状态仍然保留。
+  Duration hideDelay;
   final Duration pointerExitDelay;
 
   /// 真正执行收起（把 `_controls` 置 false）。

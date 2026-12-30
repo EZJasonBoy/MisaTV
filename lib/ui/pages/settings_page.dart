@@ -1476,8 +1476,7 @@ class SettingsPageState extends State<SettingsPage> {
                           ),
                           title: const Text('鼠标移动唤出控制栏'),
                           subtitle: const Text(
-                            '移动鼠标就显示顶栏 / 底栏，静止几秒后自动收起；'
-                            '关闭后需要单击画面才唤出',
+                            '窗口中移动鼠标即可显示。桌面点播全屏时，移到顶栏或底栏区域才显示。关闭后可单击画面唤出。',
                           ),
                           contentPadding: EdgeInsets.zero,
                         ),

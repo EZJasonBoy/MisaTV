@@ -3,6 +3,7 @@ import 'dart:ui' show ImageByteFormat, PointerDeviceKind;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +25,7 @@ import 'package:kniephos/services/viewer/member_runtime.dart';
 import 'package:kniephos/state/app_state.dart';
 import 'package:kniephos/ui/pages/player_page.dart';
 import 'package:kniephos/ui/pages/player/chrome_visibility.dart';
+import 'package:kniephos/ui/widgets/volume_hud.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -938,6 +940,133 @@ void main() {
     expect(checkpoints, 0);
     _expectNoPageException(tester);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets(
+    'Windows 全屏快捷键、滚轮只显示上方提示，鼠标移入实际栏区才唤出',
+    (tester) async {
+      const window = MethodChannel('window_manager');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(window, (_) async => false);
+      addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+      final http = AppHttp();
+      addTearDown(http.close);
+      final source = _LifecycleSource(
+        http,
+        (raw) async => PlayResult(url: 'https://example.invalid/$raw.mp4'),
+      );
+      final app = await _app(source, http);
+      app.playerSettings = app.playerSettings.copyWith(volume: 0.5);
+      final platform = _LifecycleVideoPlatform();
+      final previous = VideoPlayerPlatform.instance;
+      VideoPlayerPlatform.instance = platform;
+      addTearDown(() => VideoPlayerPlatform.instance = previous);
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(_wrap(app, _page()));
+      await _pump(tester);
+      platform.finishOpen(0);
+      await _pump(tester);
+      final chrome = find.byType(PlayerChromeVisibility);
+      bool visible() => tester.widget<PlayerChromeVisibility>(chrome).visible;
+      final hud = find.byType(VolumeHud);
+      final seek = find.byKey(const ValueKey('player-seek-hud'));
+      final pointer = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      const center = Offset(500, 320);
+      await pointer.addPointer(location: center);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump(const Duration(seconds: 1));
+      expect(visible(), isTrue);
+      await pointer.moveTo(const Offset(520, 350));
+      await tester.pump(const Duration(milliseconds: 550));
+      expect(visible(), isFalse, reason: '画面中部移动不能延长全屏倒计时');
+      await pointer.moveTo(center);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(visible(), isFalse);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(platform.volumes[0], closeTo(0.55, 0.001));
+      expect(visible(), isFalse);
+      expect(tester.widget<VolumeHud>(hud).visible, isTrue);
+      expect(tester.getBottomLeft(hud).dy, lessThan(160));
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
+      await tester.pump();
+      expect(platform.volumes[0], 0);
+      expect(visible(), isFalse);
+      await tester.sendEventToBinding(
+        const PointerScrollEvent(position: center, scrollDelta: Offset(0, -1)),
+      );
+      await tester.pump();
+      expect(platform.volumes[0], closeTo(0.05, 0.001));
+      expect(visible(), isFalse);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(platform.seekPositions[0], const Duration(seconds: 10));
+      expect(find.text('00:10 / 12:00'), findsOneWidget);
+      expect(tester.getBottomLeft(seek).dy, lessThan(160));
+      expect(visible(), isFalse);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(seek, findsOneWidget, reason: '旧音量计时器不应清掉新提示');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      expect(platform.seekPositions[0], Duration.zero);
+      expect(visible(), isFalse);
+      await tester.pump(const Duration(milliseconds: 1250));
+      expect(seek, findsNothing);
+
+      for (final edge in [const Offset(160, 28), const Offset(320, 684)]) {
+        await pointer.moveTo(edge);
+        await tester.pump();
+        expect(visible(), isTrue);
+        await tester.pump(const Duration(seconds: 2));
+        expect(visible(), isTrue, reason: '停留在栏上时保持可操作');
+        await pointer.moveTo(center);
+        await tester.pump(const Duration(milliseconds: 1550));
+        expect(visible(), isFalse);
+      }
+      final slider = tester.getCenter(find.byType(Slider));
+      await pointer.moveTo(slider);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(visible(), isTrue);
+      await pointer.down(slider);
+      await pointer.moveTo(slider + const Offset(48, 0));
+      await pointer.moveTo(center);
+      await tester.pump(const Duration(seconds: 2));
+      expect(visible(), isTrue, reason: '拖动进度条时移出底栏仍要保持显示');
+      await pointer.up();
+      await tester.pump();
+      expect(platform.seekPositions[0], greaterThan(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 1550));
+      expect(visible(), isFalse, reason: '在画面中部松开进度条后恢复自动收起');
+
+      app.playerSettings = app.playerSettings.copyWith(
+        chromeOnMouseMove: false,
+      );
+      await pointer.moveTo(const Offset(160, 28));
+      await tester.pump();
+      expect(visible(), isFalse);
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(visible(), isTrue, reason: '关闭鼠标唤出后仍允许点击');
+      await pointer.moveTo(center);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(seconds: 2));
+      expect(visible(), isTrue, reason: '退出全屏后恢复原来的等待时间');
+      await tester.pump(const Duration(milliseconds: 2100));
+      expect(visible(), isFalse);
+      app.playerSettings = app.playerSettings.copyWith(chromeOnMouseMove: true);
+      await pointer.moveTo(const Offset(530, 330));
+      await tester.pump();
+      expect(visible(), isTrue, reason: '窗口模式中间移动仍可唤出');
+      await pointer.removePointer();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 3));
+      _expectNoPageException(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    skip: kMisaTv,
+  );
 
   testWidgets('Windows 仅进度变化不重建视频或整组控制栏，重新显示时进度同步', (tester) async {
     final http = AppHttp();

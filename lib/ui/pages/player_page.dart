@@ -935,9 +935,10 @@ class _PlayerPageState extends State<PlayerPage>
   /// 滚轮调音量的落盘防抖：连续滚动时只在停下后写一次播放设置。
   Timer? _volumeWheelTimer;
 
-  /// 快捷键 / 滚轮调音量时短暂显示的音量条。
+  /// 音量和跳转提示共用一个计时器，连续操作只显示最新一次反馈。
   bool _volumeHudVisible = false;
-  Timer? _volumeHudTimer;
+  ({Duration target, bool forward})? _seekHud;
+  Timer? _shortcutHudTimer;
 
   /// 本次播放会话的窗口置顶状态（不落盘，离开播放器即复位）。
   bool _alwaysOnTop = false;
@@ -1035,13 +1036,20 @@ class _PlayerPageState extends State<PlayerPage>
   Timer? _hideTimer;
   Timer? _saveTimer;
 
+  bool get _desktopFullscreen => _isDesktop && _fullscreen && !_tvSemantics;
+  Duration get _chromeHideDelay => _desktopFullscreen
+      ? const Duration(milliseconds: 1500)
+      : const Duration(seconds: 4);
+  final _topBarKey = GlobalKey();
+  final _bottomBarKey = GlobalKey();
+
   /// 控制栏（顶栏 / 底栏）的自动隐藏策略。
   ///
   /// 原来的 4 秒定时从「单击唤出」那一刻起算，用户还在栏里找按钮就整条消失，
   /// 经常来不及点。现在鼠标停在上下栏上时保持显示，离开后重新计时。
   /// 规则与单测都在 `player/chrome_auto_hide.dart`。
   late final PlayerChromeAutoHide _chromeAutoHide = PlayerChromeAutoHide(
-    hideDelay: const Duration(seconds: 4),
+    hideDelay: _chromeHideDelay,
     isPlaying: () => _playing,
     onHide: () {
       if (!mounted) return;
@@ -2012,7 +2020,7 @@ class _PlayerPageState extends State<PlayerPage>
     _progressDragGen++;
     _progressDragOpenSeq = 0;
     _progressDragController = null;
-    _progressDragPreview = null;
+    if (_progressDragPreview != null) _clearProgressDragPreview();
     _progressDragCancelled = false;
     // 同集重试沿用本次打开的序号，外部切集、换线或重试会作废旧请求。
     if (retryOf != null && retryOf != _openSeq) return false;
@@ -4526,33 +4534,46 @@ class _PlayerPageState extends State<PlayerPage>
   ///
   /// 进入：取消倒计时，控制栏保持显示；
   /// 离开：重新开始倒计时，行为与「唤出后不作任何操作」一致。
-  void _onChromeHover(bool hovering) => _chromeAutoHide.setHovering(hovering);
+  void _onChromeHover(bool hovering) {
+    _chromeAutoHide.setHovering(hovering);
+    // 鼠标点过全屏等按钮后焦点可能还留在栏里，离开时交回画面。
+    if (!hovering && _desktopFullscreen && _progressDragPreview == null) {
+      _releaseChromeFocus();
+    }
+  }
 
-  /// 鼠标移动的处理。
-  ///
-  /// 开了「鼠标移动唤出控制栏」（默认）时：移动即唤出顶栏 / 底栏，静止后由
-  /// [_chromeAutoHide] 收起——无边框播放器窗口只有顶栏能拖动，必须先点一下才能
-  /// 看到顶栏的旧行为等于「想移动窗口得先点一下」。
-  ///
-  /// 关掉该项时保持旧行为：只负责光标，控制栏收起时光标也跟着隐藏，此时移动
-  /// 鼠标必须能看见指针，否则用户既看不到控制栏、也看不到自己在点哪里。
-  void _onPointerMove() {
+  // 淡出后两栏仍参与布局。按实际尺寸判断，避免缩放、换行或小窗改变热区。
+  bool _overBar(GlobalKey key, Offset position) {
+    final box = key.currentContext?.findRenderObject();
+    return box is RenderBox &&
+        box.hasSize &&
+        box.size.contains(box.globalToLocal(position));
+  }
+
+  void _onPointerMove(PointerHoverEvent event) {
     if (!mounted) return;
-    if (_app.playerSettings.chromeOnMouseMove) {
-      if (_controls) {
-        // 已在显示：移动鼠标算一次交互，重新开始自动收起倒计时。
-        _chromeAutoHide.schedule();
-        return;
-      }
+    final fullscreen = _desktopFullscreen;
+    final reveal = _app.playerSettings.chromeOnMouseMove;
+    if (_controls) {
+      // 全屏时，中间区域的移动不延长倒计时。两栏自身的悬停仍会暂停倒计时。
+      if (reveal && !fullscreen) _chromeAutoHide.schedule();
+      return;
+    }
+    if (reveal &&
+        (!fullscreen ||
+            _overBar(_topBarKey, event.position) ||
+            _overBar(_bottomBarKey, event.position))) {
       _showControls();
       return;
     }
-    if (_controls) return;
     if (!_cursorVisible) setState(() => _cursorVisible = true);
     _hideTimer?.cancel();
-    _hideTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && !_controls) setState(() => _cursorVisible = false);
-    });
+    _hideTimer = Timer(
+      fullscreen ? _chromeHideDelay : const Duration(seconds: 3),
+      () {
+        if (mounted && !_controls) setState(() => _cursorVisible = false);
+      },
+    );
   }
 
   void _cancelBufferTimeout() {
@@ -4999,7 +5020,7 @@ class _PlayerPageState extends State<PlayerPage>
     if (!controller.value.isPlaying) controller.play();
   }
 
-  void _seekBy(Duration delta) {
+  void _seekBy(Duration delta, {bool showHint = false}) {
     if (_live) return;
     final controller = _controller;
     if (controller == null) return;
@@ -5008,6 +5029,9 @@ class _PlayerPageState extends State<PlayerPage>
     if (target < Duration.zero) target = Duration.zero;
     if (total > Duration.zero && target > total) target = total;
     _seekTo(target);
+    if (showHint) {
+      _flashShortcutHud(seek: (target: target, forward: !delta.isNegative));
+    }
   }
 
   void _seekTo(Duration target) {
@@ -5217,7 +5241,7 @@ class _PlayerPageState extends State<PlayerPage>
       _flashBrightnessHud();
     } else if (_verticalDragMode == 'volume') {
       unawaited(_setVolume(_volume + delta));
-      _flashVolumeHud();
+      _flashShortcutHud();
     }
   }
 
@@ -5322,8 +5346,8 @@ class _PlayerPageState extends State<PlayerPage>
   void _onWheelVolume(double dy) {
     if (dy == 0) return;
     unawaited(_setVolume(_volume + (dy < 0 ? 0.05 : -0.05)));
-    _flashVolumeHud();
-    _showControls();
+    _flashShortcutHud();
+    if (!_desktopFullscreen) _showControls();
     _volumeWheelTimer?.cancel();
     _volumeWheelTimer = Timer(const Duration(milliseconds: 350), () {
       if (!mounted) return;
@@ -5331,14 +5355,73 @@ class _PlayerPageState extends State<PlayerPage>
     });
   }
 
-  /// 音量提示：每次调整重置计时，停手 1.2 秒后自动收起。
-  void _flashVolumeHud() {
+  void _flashShortcutHud({({Duration target, bool forward})? seek}) {
     if (!mounted) return;
-    setState(() => _volumeHudVisible = true);
-    _volumeHudTimer?.cancel();
-    _volumeHudTimer = Timer(const Duration(milliseconds: 1200), () {
-      if (mounted) setState(() => _volumeHudVisible = false);
+    setState(() {
+      _volumeHudVisible = seek == null;
+      _seekHud = seek;
     });
+    _shortcutHudTimer?.cancel();
+    _shortcutHudTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (!mounted) return;
+      setState(() {
+        _volumeHudVisible = false;
+        _seekHud = null;
+      });
+    });
+  }
+
+  /// 桌面全屏把快捷键提示放在上方，避开底部字幕和已展开的顶栏。
+  Widget _shortcutHud() {
+    final fullscreen = _desktopFullscreen;
+    final seek = fullscreen ? _seekHud : null;
+    return Positioned(
+      left: 0,
+      right: 0,
+      top: fullscreen
+          ? MediaQuery.paddingOf(context).top + (_controls ? 88 : 20)
+          : null,
+      bottom: fullscreen ? null : 110,
+      child: Center(
+        child: seek == null
+            ? VolumeHud(volume: _volume, visible: _volumeHudVisible)
+            : IgnorePointer(
+                child: Container(
+                  key: const ValueKey('player-seek-hud'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.62),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        seek.forward
+                            ? Icons.fast_forward_rounded
+                            : Icons.fast_rewind_rounded,
+                        color: Colors.white,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${_fmt(seek.target)} / ${_fmt(_duration)}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+      ),
+    );
   }
 
   void _toggleMute() {
@@ -5360,11 +5443,19 @@ class _PlayerPageState extends State<PlayerPage>
     hint: '↑ / ↓ 以 5% 步进调节，M 静音；播放器音量与 Windows 系统音量互不影响。',
   );
 
+  void _syncFullscreenChrome() {
+    if (!_isDesktop) return;
+    _chromeAutoHide.hideDelay = _chromeHideDelay;
+    _syncChromeFocusHolding();
+    if (_controls) _chromeAutoHide.schedule();
+  }
+
   void _onNativeFullScreenChanged() {
     if (!mounted || _fsToggling) return;
     final next = windowFullScreen.value;
     if (_fullscreen == next) return;
     setState(() => _fullscreen = next);
+    _syncFullscreenChrome();
   }
 
   Future<void> _toggleFullscreen() async {
@@ -5386,6 +5477,7 @@ class _PlayerPageState extends State<PlayerPage>
           next ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
         );
       } else {
+        _syncFullscreenChrome();
         await setWindowFullscreen(next);
       }
     } catch (e, s) {
@@ -5856,7 +5948,7 @@ class _PlayerPageState extends State<PlayerPage>
     // 置顶只在本次播放会话内有效：离开播放器时无论如何都复位。
     unawaited(setAppWindowAlwaysOnTop(false));
     _volumeWheelTimer?.cancel();
-    _volumeHudTimer?.cancel();
+    _shortcutHudTimer?.cancel();
     _fsAnim.dispose();
     _controller?.removeListener(_onPlayerValue);
     if (_isAndroid) {
@@ -5971,27 +6063,24 @@ class _PlayerPageState extends State<PlayerPage>
         _showControls();
         return KeyEventResult.handled;
       case PlayerKeyAction.seekBackward:
-        _seekBy(const Duration(seconds: -10));
-        _showControls();
-        return KeyEventResult.handled;
       case PlayerKeyAction.seekForward:
-        _seekBy(const Duration(seconds: 10));
-        _showControls();
+        _seekBy(
+          Duration(seconds: action == PlayerKeyAction.seekForward ? 10 : -10),
+          showHint: _desktopFullscreen,
+        );
+        if (!_desktopFullscreen) _showControls();
         return KeyEventResult.handled;
       case PlayerKeyAction.volumeUp:
-        unawaited(_setVolume(_volume + 0.05, persist: true));
-        _flashVolumeHud();
-        _showControls();
-        return KeyEventResult.handled;
       case PlayerKeyAction.volumeDown:
-        unawaited(_setVolume(_volume - 0.05, persist: true));
-        _flashVolumeHud();
-        _showControls();
-        return KeyEventResult.handled;
       case PlayerKeyAction.toggleMute:
-        _toggleMute();
-        _flashVolumeHud();
-        _showControls();
+        if (action == PlayerKeyAction.toggleMute) {
+          _toggleMute();
+        } else {
+          final step = action == PlayerKeyAction.volumeUp ? 0.05 : -0.05;
+          unawaited(_setVolume(_volume + step, persist: true));
+        }
+        _flashShortcutHud();
+        if (!_desktopFullscreen) _showControls();
         return KeyEventResult.handled;
       case PlayerKeyAction.toggleFullscreen:
         _toggleFullscreen();
@@ -6027,9 +6116,23 @@ class _PlayerPageState extends State<PlayerPage>
   /// 当前打开的面板层数（由 `showPlayerSheet` 维护）。
   int get _panelOpen => playerSheetDepth.value;
 
-  /// 焦点进入 / 离开控制栏时同步自动隐藏：遥控器正在栏里移动，栏不能消失。
-  void _syncChromeFocusHolding() =>
-      _chromeAutoHide.setFocusHolding(_controls && _chromeFocus.hasFocus);
+  /// 操作控制栏时保持显示。全屏拖动滑块时，指针可能离开底栏且滑块没有焦点。
+  void _syncChromeFocusHolding() {
+    final dragging = _desktopFullscreen && _progressDragPreview != null;
+    _chromeAutoHide.setFocusHolding(
+      _controls && (_chromeFocus.hasFocus || dragging),
+    );
+  }
+
+  void _clearProgressDragPreview() {
+    _progressDragPreview = null;
+    if (!_desktopFullscreen) return;
+    if (_chromeAutoHide.hovering) {
+      _syncChromeFocusHolding();
+    } else {
+      _releaseChromeFocus();
+    }
+  }
 
   /// 把焦点交给控制栏里的播放键。
   void _focusChromeEntry() {
@@ -6897,7 +7000,7 @@ class _PlayerPageState extends State<PlayerPage>
                 if (_isDesktop && !_tvSemantics) _releaseChromeFocus();
                 _chromeAutoHide.setPointerOutside(true);
               },
-              onHover: (_) => _onPointerMove(),
+              onHover: _onPointerMove,
               child: GestureDetector(
                 // 单击切换控制栏；双击执行设定动作。二者由 Flutter 手势仲裁区分：
                 // 双击判定窗口内的第二次点击会取消 onTap，因此快速双击不会
@@ -7140,17 +7243,7 @@ class _PlayerPageState extends State<PlayerPage>
                         ),
                       ),
                     ),
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 110,
-                      child: Center(
-                        child: VolumeHud(
-                          volume: _volume,
-                          visible: _volumeHudVisible,
-                        ),
-                      ),
-                    ),
+                    _shortcutHud(),
                     if (!_controls &&
                         !_gestureLocked &&
                         _holdAppliedRate != null)
@@ -7230,6 +7323,7 @@ class _PlayerPageState extends State<PlayerPage>
       top: 0,
       // 鼠标停在这条栏上时保持显示，移开后再倒计时收起（见 _onChromeHover）。
       child: MouseRegion(
+        key: _topBarKey,
         onEnter: (_) => _onChromeHover(true),
         onExit: (_) => _onChromeHover(false),
         child: Container(
@@ -7562,6 +7656,7 @@ class _PlayerPageState extends State<PlayerPage>
       bottom: 0,
       // 与顶栏一致：鼠标停在这条栏上时不自动收起。
       child: MouseRegion(
+        key: _bottomBarKey,
         onEnter: (_) => _onChromeHover(true),
         onExit: (_) => _onChromeHover(false),
         child: Container(
@@ -7753,7 +7848,7 @@ class _PlayerPageState extends State<PlayerPage>
                                     if (_progressDragPreview == null) {
                                       return;
                                     }
-                                    setState(() => _progressDragPreview = null);
+                                    setState(_clearProgressDragPreview);
                                   },
                                   child: Slider(
                                     focusNode: _sliderFocus,
@@ -7769,6 +7864,7 @@ class _PlayerPageState extends State<PlayerPage>
                                           milliseconds: v.round(),
                                         ),
                                       );
+                                      _syncChromeFocusHolding();
                                     },
                                     onChanged: (v) => setState(
                                       () => _progressDragPreview = Duration(
@@ -7790,9 +7886,7 @@ class _PlayerPageState extends State<PlayerPage>
                                       final dragController = hasDragStart
                                           ? _progressDragController
                                           : _controller;
-                                      setState(
-                                        () => _progressDragPreview = null,
-                                      );
+                                      setState(_clearProgressDragPreview);
                                       // Slider 在指针取消时同样调用
                                       // onChangeEnd；等本次指针事件分发完
                                       // 再判断是否真正提交，取消不 seek。
