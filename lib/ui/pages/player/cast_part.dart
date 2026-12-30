@@ -2,14 +2,15 @@ part of '../player_page.dart';
 
 /// 以下逻辑由 [player_page.dart] 的 part 拆分而来，仍可访问 State 私有成员。
 extension _PlayerCastExt on _PlayerPageState {
-  /// 多集时生成 M3U 选集列表；单集或生成失败返回 null（回退单地址）。
+  /// 生成 M3U，失败时回退单地址。
   Future<String?> _externalPlaylistPath({
     String? currentUrl,
     bool forYaozhi = false,
   }) async {
     final service = _app.externalPlaylist;
     if (service == null ||
-        _episodes.length < 2 ||
+        _episodes.isEmpty ||
+        (forYaozhi && _episodes.length < 2) ||
         _detail.sourceKey.startsWith('media:')) {
       return null;
     }
@@ -118,11 +119,16 @@ extension _PlayerCastExt on _PlayerPageState {
         return;
       }
       final seek = externalSeekArgs(player.id, _position.inSeconds);
-      final playlist = seek.isEmpty
+      final playlist =
+          useExternalPlaylist(player.id, _episodes.length, _position.inSeconds)
           ? await _externalPlaylistPath(currentUrl: url)
           : null;
       if (!mounted) return;
-      await startExternalPlayerProcess(player.path, [...seek, playlist ?? url]);
+      LocalRelay.instance.revivePlayTarget(play.url);
+      await startExternalPlayerProcess(player.path, [
+        ...seek,
+        playlist ?? LocalRelay.instance.externalPlaybackUrl(url),
+      ]);
       // 外部播放器拿到的是本机 /chunk 地址：之后离开本页也不能回收取流 JVM。
       _handedToExternalPlayer = true;
       _app.sourceService.jar.holdPlaybackForExternal();

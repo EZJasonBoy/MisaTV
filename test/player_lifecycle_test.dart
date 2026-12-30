@@ -21,6 +21,7 @@ import 'package:kniephos/services/live_service.dart';
 import 'package:kniephos/services/local_store.dart';
 import 'package:kniephos/services/py_spider_service.dart';
 import 'package:kniephos/services/relay/local_relay.dart';
+import 'package:kniephos/services/relay/play_response_watch.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/services/viewer/member_runtime.dart';
@@ -276,7 +277,15 @@ class _LoopbackOverrides extends HttpOverrides {}
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  void mockDesktopWindow(WidgetTester tester) {
+    const window = MethodChannel('window_manager');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(window, (_) async => false);
+    addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+  }
+
   testWidgets('macOS 点播点击进入播放器，初始化、暂停、继续、返回释放取流会话', (tester) async {
+    mockDesktopWindow(tester);
     final http = AppHttp();
     addTearDown(http.close);
     final source = _LifecycleSource(
@@ -1440,7 +1449,110 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
+  testWidgets('Windows 取到 MPD 后内核拒绝，展示换播放器入口且不重复拉起蜘蛛', (tester) async {
+    mockDesktopWindow(tester);
+    final http = AppHttp();
+    addTearDown(http.close);
+    final source = _LifecycleSource(
+      http,
+      (raw) async => const PlayResult(url: ''),
+    );
+    final app = await _app(source, http);
+    final platform = _LifecycleVideoPlatform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    final relay = LocalRelay.instance;
+    await tester.runAsync(() async {
+      await relay.start(
+        fileRoot: '',
+        driveTokens: () => {},
+        rules: () => [],
+        purifyEnabled: () => false,
+      );
+    });
+    addTearDown(relay.stop);
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _wrap(
+        app,
+        _page(
+          initialPlay: const PlayResult(
+            url: 'http://127.0.0.1:19991/proxy?do=bili&type=mpd',
+            flag: 'A',
+          ),
+        ),
+      ),
+    );
+    await _pump(tester);
+    final url = Uri.parse(platform.openedUris.single!);
+    PlayResponseWatch.onRequest(url)!(200);
+    final watch = PlayResponseWatch.forRequest(url)!;
+    watch.media.note('application/dash+xml', PlayContainer.dash);
+    watch.media.validManifest = true;
+    platform.emitError(0);
+    await _pump(tester, 65);
+    expect(find.textContaining('已收到 DASH'), findsOneWidget);
+    expect(find.text('外部播放器'), findsOneWidget);
+    expect(source.resolveRequests, isEmpty);
+    expect(platform.openedUris, hasLength(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('Windows B 站 MP4 中继超时后直连一次，26 秒完成初始化仍可起播', (tester) async {
+    mockDesktopWindow(tester);
+    final http = AppHttp();
+    addTearDown(http.close);
+    final source = _LifecycleSource(
+      http,
+      (raw) async => const PlayResult(url: ''),
+    );
+    final app = await _app(source, http);
+    final platform = _LifecycleVideoPlatform();
+    final previous = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    final relay = LocalRelay.instance;
+    await tester.runAsync(() async {
+      await relay.start(
+        fileRoot: '',
+        driveTokens: () => {},
+        rules: () => [],
+        purifyEnabled: () => false,
+      );
+    });
+    addTearDown(relay.stop);
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const url = 'https://test.bilivideo.com/large.mp4';
+    await tester.pumpWidget(
+      _wrap(
+        app,
+        _page(
+          initialPlay: const PlayResult(url: url, flag: 'A'),
+        ),
+      ),
+    );
+    await _pump(tester);
+    expect(Uri.parse(platform.openedUris.single!).path, '/play');
+    await tester.pump(const Duration(seconds: 26));
+    await _pump(tester, 60);
+    expect(platform.openedUris.last, url);
+    await tester.pump(const Duration(seconds: 26));
+    expect(platform.hasListener(1), isTrue);
+    platform.finishOpen(1);
+    await _pump(tester);
+    expect(platform.playing, contains(1));
+    expect(platform.openedUris, hasLength(2));
+    expect(source.resolveRequests, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('仍在初始化且未退出时，25 秒超时真正触发并显示加载超时提示', (tester) async {
+    mockDesktopWindow(tester);
     final http = AppHttp();
     final source = _LifecycleSource(
       http,
@@ -1479,6 +1591,7 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     await _pump(tester);
     expect(find.textContaining('播放器加载超时'), findsOneWidget);
+    expect(find.text('外部播放器'), findsOneWidget);
     expect(platform.openedUris, hasLength(1), reason: '不应自动创建第二个控制器');
     expect(platform.subscriptionCancels, [0], reason: '超时后应释放旧控制器订阅');
     expect(platform.disposeCalls, [0]);

@@ -53,7 +53,7 @@ class ExternalPlaylistService {
   int _seq = 0;
   bool _cleaned = false;
 
-  /// 写一份选集 M3U，返回文件路径；不足两集或中继未启动时返回 null。
+  /// 写一份选集 M3U，返回文件路径；无选集或中继未启动时返回 null。
   Future<String?> createPlaylist({
     required SourceBean site,
     required String flag,
@@ -62,7 +62,27 @@ class ExternalPlaylistService {
     String? currentUrl,
     bool forYaozhi = false,
   }) async {
-    if (episodes.length < 2) return null;
+    if (episodes.isEmpty ||
+        (currentUrl?.contains(RegExp(r'[\r\n]')) ?? false)) {
+      return null;
+    }
+    if (currentUrl != null) {
+      final relay = LocalRelay.instance;
+      final url = currentUrl.trim();
+      final uri = Uri.tryParse(url);
+      // 片单会落盘。签名参数只保留在本机中继内存，外部拿到带后缀的短地址。
+      final remoteSigned =
+          uri != null &&
+          ['https', 'http'].contains(uri.scheme) &&
+          uri.hasQuery &&
+          !relay.isRelayUrl(url) &&
+          !uri.host.startsWith('127.') &&
+          uri.host != 'localhost' &&
+          uri.host != '::1';
+      currentUrl = relay.externalPlaybackUrl(
+        remoteSigned ? relay.playUrl(url) : url,
+      );
+    }
     final base = relayBaseUrl();
     if (base.isEmpty) return null;
     final snapshot = config();
@@ -197,7 +217,7 @@ class ExternalPlaylistService {
       }
       LocalRelay.instance.revivePlayTarget(play.url);
       holdExternal?.call();
-      return url;
+      return LocalRelay.instance.externalPlaybackUrl(url);
     } catch (e, s) {
       AppLog.e('external', '选集 $index 解析失败', e, s);
       return null;

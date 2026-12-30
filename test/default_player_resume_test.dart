@@ -275,6 +275,213 @@ void main() {
     expect(Uri.parse(launches.last.last).path, '/play');
   });
 
+  Future<void> prepareExternal(String name) async {
+    path = '${dir.path}/$name.exe';
+    File(path).createSync();
+    app.playerSettings = app.playerSettings.copyWith(
+      defaultPlayer: defaultCustomPlayerId(path),
+    );
+    final relay = LocalRelay.instance;
+    await relay.start(
+      fileRoot: dir.path,
+      driveTokens: () => const {},
+      rules: () => const [],
+      purifyEnabled: () => false,
+      externalEpisodeResolver: (token, index) =>
+          app.externalPlaylist!.resolveEpisode(token, index),
+    );
+    addTearDown(relay.stop);
+    final http = AppHttp();
+    addTearDown(http.close);
+    app.externalPlaylist = ExternalPlaylistService(
+      sourceService: source,
+      parseService: ParseService(http),
+      config: () => const SiteConfig(sites: [_site]),
+      jarReady: () => false,
+      preparePlay: app.preparePlay,
+      unwrapPlayPage: (p) async => p,
+      warmUp: (_) async => true,
+      holdExternal: null,
+      supportDir: dir.path,
+      relayBaseUrl: () => relay.baseUrl,
+    );
+  }
+
+  test('PotPlayer 历史续播后移交 24 集片单，当前集在首位且中继带上同源播放头', () async {
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previous);
+    await prepareExternal('PotPlayer64');
+    final received = <HttpHeaders>[];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      received.add(request.headers);
+      request.response.headers.set(
+        'content-type',
+        'application/vnd.apple.mpegurl',
+      );
+      request.response.write('#EXTM3U\n#EXTINF:2,\ntest.ts\n#EXT-X-ENDLIST\n');
+      await request.response.close();
+    });
+    final url = 'http://127.0.0.1:${server.port}/index.m3u8';
+    final episodes = List.generate(
+      24,
+      (i) => Episode(name: '第${i + 1}集', url: 'raw-${i + 1}'),
+    );
+    final full = VodDetail(
+      id: 'series',
+      name: '剧集',
+      sourceKey: _site.key,
+      flags: const ['line'],
+      episodes: {'line': episodes},
+    );
+    final old = episodes[18];
+    await app.recordHistory(
+      detail: full,
+      site: _site,
+      flag: 'line',
+      episodeName: old.name,
+      episodeIndex: 18,
+      rawUrl: old.url,
+      url: '$url?auth_key=old',
+      headers: const {
+        'Origin': 'https://site.invalid',
+        'Referer': 'https://site.invalid/video',
+        'User-Agent': 'old-agent',
+      },
+      positionMs: 26281,
+    );
+    final load = Completer<VodDetail?>();
+    final launchFuture = DefaultExternalPlayer.tryOpen(
+      app: app,
+      site: _site,
+      detail: full,
+      flag: 'line',
+      episodes: [old],
+      index: 0,
+      historyEpisodeIndex: 18,
+      loadFullDetail: () => load.future,
+      play: PlayResult(
+        url: '$url?auth_key=SECRET',
+        headers: const {'user-agent': 'new-agent'},
+      ),
+      startMs: 26281,
+      startProcess: launch,
+    );
+    expect(launches, isEmpty);
+    load.complete(full);
+    expect(await launchFuture, isTrue);
+    expect(launches.single.first, '/seek=0:00:26');
+    final file = File(launches.single.last);
+    expect(file.path, endsWith('.m3u'));
+    final lines = file.readAsLinesSync();
+    expect(lines.length, 49);
+    expect(lines[1], '#EXTINF:-1,第19集');
+    expect(lines[3], '#EXTINF:-1,第20集');
+    expect(lines.join(), isNot(contains('SECRET')));
+    expect(lines.join(), isNot(contains('site.invalid')));
+    final address = Uri.parse(lines[2]);
+    expect(address.path, '/play.m3u8');
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final response = await (await client.getUrl(address)).close();
+    await response.drain<void>();
+    expect(response.statusCode, 200);
+    expect(received.single.value('origin'), 'https://site.invalid');
+    expect(received.single.value('referer'), 'https://site.invalid/video');
+    expect(received.single.value('user-agent'), 'new-agent');
+    expect(app.historyFor('source', 'series')?.rawUrl, old.url);
+    expect(app.historyFor('source', 'series')?.episodeIndex, 18);
+    expect(source.calls, isEmpty);
+  });
+
+  test('WMP 选集有歧义时只交单条 M3U，保留历史集号和中继 MP4 后缀', () async {
+    await prepareExternal('wmplayer');
+    final session = _session();
+    final full = session.detail.copyWith(
+      episodes: {
+        'line': const [
+          Episode(name: '第8集', url: 'a'),
+          Episode(name: '第8集', url: 'b'),
+        ],
+      },
+    );
+    expect(
+      await DefaultExternalPlayer.tryOpen(
+        app: app,
+        site: _site,
+        detail: session.detail,
+        flag: 'line',
+        episodes: session.episodes,
+        index: 0,
+        historyEpisodeIndex: 7,
+        loadFullDetail: () async => full,
+        play: const PlayResult(
+          url: 'https://example.invalid/path.mp4?signature=SECRET',
+          headers: {'Origin': 'https://example.invalid'},
+        ),
+        startMs: 0,
+        startProcess: launch,
+      ),
+      isTrue,
+    );
+    final lines = File(launches.single.single).readAsLinesSync();
+    expect(lines.length, 3);
+    expect(Uri.parse(lines[2]).path, '/play.mp4');
+    expect(lines.join(), isNot(contains('SECRET')));
+    expect(app.historyFor('source', 'series')?.episodeIndex, 7);
+  });
+
+  test('跨域、游客与旧鉴权头不参与历史补头，切换页面后取消移交', () async {
+    const old = HistoryItem(
+      key: 's',
+      name: 'series',
+      updatedAt: 0,
+      url: _stream,
+      headers: {
+        'Cookie': 'private',
+        'Authorization': 'private',
+        'User-Agent': 'old',
+      },
+    );
+    for (final play in const [
+      PlayResult(url: 'https://other.invalid/fresh.mp4'),
+      PlayResult(url: _stream, guest: true),
+    ]) {
+      expect(restoreHistoryPlaybackHeaders(play, old).headers, isEmpty);
+    }
+    expect(
+      restoreHistoryPlaybackHeaders(
+        const PlayResult(url: _stream),
+        old,
+      ).headers,
+      {'User-Agent': 'old'},
+    );
+    await prepareExternal('PotPlayerMini64');
+    var active = true;
+    final session = _session();
+    final result = await DefaultExternalPlayer.tryOpen(
+      app: app,
+      site: _site,
+      detail: session.detail,
+      flag: 'line',
+      episodes: session.episodes,
+      index: 0,
+      historyEpisodeIndex: 7,
+      loadFullDetail: () async {
+        active = false;
+        return null;
+      },
+      play: const PlayResult(url: _stream),
+      startMs: 0,
+      startProcess: launch,
+      isAlive: () => active,
+    );
+    expect(result, isFalse);
+    expect(launches, isEmpty);
+  });
+
   Future<void> pump(WidgetTester tester) async {
     await tester.pumpWidget(
       AppScope(

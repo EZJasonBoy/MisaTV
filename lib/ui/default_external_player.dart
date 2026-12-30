@@ -7,7 +7,50 @@ import '../../state/app_state.dart';
 import '../services/mpv_extension.dart';
 import '../services/play_page_unwrap.dart';
 import '../services/player/external_players.dart';
+import '../services/player/history_playlist.dart';
 import '../services/relay/local_relay.dart';
+
+PlayResult restoreHistoryPlaybackHeaders(PlayResult play, HistoryItem history) {
+  final old = Uri.tryParse(history.url);
+  final fresh = Uri.tryParse(play.url);
+  if (old == null ||
+      fresh == null ||
+      !['http', 'https'].contains(old.scheme) ||
+      fresh.scheme != old.scheme ||
+      old.host.isEmpty ||
+      fresh.host != old.host ||
+      fresh.port != old.port ||
+      play.guest ||
+      LocalRelay.instance.isRelayUrl(play.url)) {
+    return play;
+  }
+  final headers = Map.of(play.headers);
+  final names = headers.keys.map((k) => k.toLowerCase()).toSet();
+  for (final entry in history.headers.entries) {
+    final name = entry.key.toLowerCase();
+    if (!const {'origin', 'referer', 'user-agent'}.contains(name) ||
+        entry.value.trim().isEmpty ||
+        entry.value.contains(RegExp(r'[\r\n]')) ||
+        !names.add(name)) {
+      continue;
+    }
+    headers[entry.key] = entry.value;
+  }
+  if (headers.length == play.headers.length) return play;
+  return PlayResult(
+    url: play.url,
+    headers: headers,
+    flag: play.flag,
+    parse: play.parse,
+    playUrl: play.playUrl,
+    message: play.message,
+    webMediaKind: play.webMediaKind,
+    externalLink: play.externalLink,
+    qualityLabel: play.qualityLabel,
+    alternatives: play.alternatives,
+    sidecars: play.sidecars,
+  );
+}
 
 /// 把播放地址交给「默认播放器」的统一入口。
 ///
@@ -33,6 +76,7 @@ class DefaultExternalPlayer {
     required String flag,
     required int index,
     int? historyEpisodeIndex,
+    Future<VodDetail?> Function()? loadFullDetail,
     required List<Episode> episodes,
     required PlayResult play,
     required int startMs,
@@ -83,6 +127,63 @@ class DefaultExternalPlayer {
     final viewer = app.activeViewerId;
     final private = ephemeral || app.playerSettings.incognito;
     final resource = '${detail.sourceKey}|${detail.id}';
+    final isMpv = normalized == kDefaultPlayerYaozhiMpv;
+    final systemMpv = normalized == kDefaultPlayerSystemMpv;
+    final customPath = systemMpv
+        ? (findSystemMpv() ?? '')
+        : defaultCustomPlayerPath(normalized);
+    final kind = isMpv ? 'mpv' : externalPlayerKind(customPath);
+    final service = app.externalPlaylist;
+    if (loadFullDetail != null &&
+        !serverMedia &&
+        index >= 0 &&
+        index < episodes.length) {
+      final old = episodes[index];
+      // 旧直链的鉴权字段不带到新 CDN。只在同一集、同源且重新取链缺头时，
+      // 继承历史记录中的普通播放头，取链返回的新值优先。
+      final history = app.historyFor(detail.sourceKey, detail.id);
+      if (!legacyDirectUrl &&
+          !private &&
+          !play.guest &&
+          history != null &&
+          history.flag == flag &&
+          history.rawUrl == old.url) {
+        play = restoreHistoryPlaybackHeaders(play, history);
+      }
+      if (service != null && useExternalPlaylist(kind, 2, startMs ~/ 1000)) {
+        onMessage?.call('正在补全历史选集…');
+        try {
+          final full = await loadFullDetail().timeout(
+            const Duration(seconds: 6),
+          );
+          if (!(isAlive?.call() ?? true)) return false;
+          if (full != null &&
+              (full.sourceKey.isEmpty || full.sourceKey == detail.sourceKey)) {
+            final match = locateHistoryEpisode(
+              full,
+              flag: flag,
+              name: old.name,
+              rawUrl: legacyDirectUrl ? '' : old.url,
+              historyIndex: null,
+            );
+            if (match != null) {
+              flag = match.flag;
+              index = match.index;
+              episodes = full.episodeList(flag);
+              historyEpisodeIndex = index;
+              legacyDirectUrl = false;
+              AppLog.i(
+                'external',
+                '历史续播已补全选集 ${episodes.length} 集 current=$index',
+              );
+            }
+          }
+        } catch (e) {
+          AppLog.w('external', '历史选集补全失败，保留当前集 ${e.runtimeType}');
+        }
+        if (!(isAlive?.call() ?? true)) return false;
+      }
+    }
     final rawName = index >= 0 && index < episodes.length
         ? episodes[index].name.trim()
         : '';
@@ -91,14 +192,13 @@ class DefaultExternalPlayer {
     final skip = private ? null : app.skipFor(resource, episodeKey);
     final effectiveStart = startMs > 0 ? startMs : (skip?.intro ?? 0) * 1000;
     final seconds = effectiveStart ~/ 1000;
-    final isMpv = normalized == kDefaultPlayerYaozhiMpv;
     final source = app.preparePlay(play, forceRelay: true, forYaozhi: isMpv);
     if (serverMedia && source.headers.isNotEmpty) return false;
     AppLog.i(
       'external',
       '准备交给外部播放器 playable=${play.playable} '
           'url=${redactUrl(play.url)} → 中继后=${redactUrl(source.url)} '
-          'headers=${source.headers.keys.join(',')}',
+          '上游头数量=${play.headers.length} 中继=${LocalRelay.instance.isRelayUrl(source.url)}',
     );
 
     // PotPlayer 等外部播放器打开 `/chunk` 会并发多条探针，先做一次预热，
@@ -113,36 +213,30 @@ class DefaultExternalPlayer {
       return false;
     }
 
-    final systemMpv = normalized == kDefaultPlayerSystemMpv;
-    final customPath = systemMpv
-        ? (findSystemMpv() ?? '')
-        : defaultCustomPlayerPath(normalized);
     if (systemMpv && customPath.isEmpty) {
       onMessage?.call('未找到系统 mpv，已改用内置播放器');
       return false;
     }
     final handoffUrl = isMpv ? source.url : externalMediaUrl(source);
     if (handoffUrl == null) return false;
-    final seekArgs = externalSeekArgs(externalPlayerKind(customPath), seconds);
+    final seekArgs = externalSeekArgs(kind, seconds);
     var playerName = isMpv
         ? 'Yaozhi MPV'
         : externalPlayerDisplayName(customPath);
 
-    // 对支持指定起播位置的播放器，续播时只交当前集，避免定位参数影响后续集。
-    final service = app.externalPlaylist;
+    final playlistUrl = isMpv ? externalMediaUrl(source) : handoffUrl;
     final playlist =
         service == null ||
-            (effectiveStart > 0 && (isMpv || seekArgs.isNotEmpty)) ||
-            episodes.length < 2 ||
+            !useExternalPlaylist(kind, episodes.length, seconds) ||
             serverMedia ||
-            (isMpv && source.headers.isNotEmpty)
+            playlistUrl == null
         ? null
         : await service.createPlaylist(
             site: site,
             flag: flag,
             episodes: episodes,
             currentIndex: index,
-            currentUrl: handoffUrl,
+            currentUrl: playlistUrl,
             forYaozhi: isMpv,
           );
     final playlistLabel = playlist ?? '未生成（单集或中继未就绪）';
@@ -195,10 +289,16 @@ class DefaultExternalPlayer {
         }
         if (!(isAlive?.call() ?? true)) return false;
         LocalRelay.instance.revivePlayTarget(play.url);
-        await startProcess(customPath, [
-          if (playlist == null) ...seekArgs,
-          playlist ?? handoffUrl,
-        ]);
+        final destination =
+            playlist ??
+            (kind == 'wmp' || kind == 'potplayer'
+                ? LocalRelay.instance.externalPlaybackUrl(handoffUrl)
+                : handoffUrl);
+        AppLog.i(
+          'external',
+          '启动 $kind 参数=${seekArgs.join(' ')} ${playlist == null ? '<媒体地址>' : '<本地M3U>'}',
+        );
+        await startProcess(customPath, [...seekArgs, destination]);
         AppLog.i('external', '$playerName 已拉起');
       }
     } on MpvException catch (e) {
@@ -229,6 +329,7 @@ class DefaultExternalPlayer {
         flag: flag,
         episodeName: episodeKey,
         episodeIndex: historyEpisodeIndex ?? index,
+        totalEpisodes: episodes.length > 1 ? episodes.length : 0,
         url: play.url,
         rawUrl: legacyDirectUrl
             ? ''

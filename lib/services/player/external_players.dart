@@ -29,6 +29,7 @@ String externalPlayerKind(String path) {
       ? name.substring(0, name.length - 4)
       : name;
   if (base.startsWith('potplayer')) return 'potplayer';
+  if (base == 'wmplayer') return 'wmp';
   if (base == 'vlc') return 'vlc';
   if (base.startsWith('mpv')) return 'mpv';
   if (base.startsWith('mpc-hc') || base.startsWith('mpc_hc')) return 'mpc-hc';
@@ -176,6 +177,14 @@ String? externalMediaUrl(PlayResult source) {
     guest: source.guest,
   );
   return wrapped == url ? null : wrapped;
+}
+
+/// PotPlayer 的 /seek 指向起播项。mpv 和 VLC 的全局起点会影响后续集，
+/// 有断点时继续只传当前集。WMP 由本地 M3U 打开，避免猜测无后缀地址。
+bool useExternalPlaylist(String kind, int count, int seconds) {
+  if (count <= 0) return false;
+  if (kind == 'potplayer' || kind == 'wmp') return true;
+  return count > 1 && externalSeekArgs(kind, seconds).isEmpty;
 }
 
 /// 「从第 N 秒起播」的命令行参数（各播放器语法不兼容，未知播放器不传）。

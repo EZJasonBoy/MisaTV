@@ -7,6 +7,7 @@ class LocalRelay {
 
   bool get running => false;
   bool isRelayUrl(String url) => false;
+  String externalPlaybackUrl(String url) => url;
   int get port => 0;
   String get baseUrl => '';
 

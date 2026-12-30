@@ -72,6 +72,7 @@ Future<void> openVodPlayer(
         flag: session.flag,
         index: session.episodeIndex,
         historyEpisodeIndex: historyIndex,
+        loadFullDetail: session.loadFullDetail,
         episodes: session.episodes,
         play: play,
         startMs: session.startPositionMs,

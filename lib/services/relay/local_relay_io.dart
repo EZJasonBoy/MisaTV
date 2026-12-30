@@ -21,6 +21,7 @@ import '../drive/uc_native.dart';
 import '../spider_debug/spider_debug_service.dart';
 import '../torrent/bt_stream.dart';
 import 'm3u8_purify.dart';
+import 'mp4_index_probe.dart';
 import 'play_response_watch.dart';
 import 'play_seek_probe.dart';
 import 'play_speed_meter.dart';
@@ -150,7 +151,6 @@ class LocalRelay {
   /// [_playUrlInlineMax] 的地址才走 `p`。
   final Map<String, String> _playTargets = {};
   final Map<String, String> _playTargetTokens = {};
-  int _playTargetSeq = 0;
   static const _playTargetMax = 4000;
   static const _playUrlInlineMax = 3500;
 
@@ -253,7 +253,7 @@ class LocalRelay {
 
   void _unregisterPlaySession(int id) => _playSessions.remove(id);
 
-  /// 转发已发出响应头的媒体流。仅在上游提前断开时补一次缺失区间，
+  /// 转发已发出响应头的媒体流。普通媒体补取一次，B 站 MP4 断流后限次缩小区间，
   /// 不能把播放器切集、关闭或拖动导致的下游断开当作上游故障。
   Future<void> _forwardPlayBody(
     HttpResponse res,
@@ -261,14 +261,20 @@ class LocalRelay {
     String target, {
     required StreamCacheWriter? writer,
     required StreamBlockWriter? blocks,
-    required Future<HttpClientResponse?> Function(int) resume,
+    required Future<HttpClientResponse?> Function(int, bool) resume,
+    required bool biliMp4,
+    void Function(List<int>)? observeHead,
+    PlayResponseWatch? watch,
     int? joinedLength,
   }) async {
     final expected = joinedLength ?? upstream.contentLength;
     var pieceEnd = upstream.contentLength;
     var written = 0;
     var cancelled = false;
-    var retried = false;
+    var retries = 0;
+    var pieceStart = 0;
+    var pieceStatus = upstream.statusCode;
+    var connection = upstream.connectionInfo;
     var failed = false;
     StreamSubscription<List<int>>? input;
     final body = StreamController<List<int>>();
@@ -289,19 +295,48 @@ class LocalRelay {
     Future<void> finish({bool error = false}) async {
       if (cancelled || body.isClosed) return;
       input = null;
-      final nextPiece = joinedLength != null && !error && written == pieceEnd;
-      if (written < expected && (nextPiece || !retried)) {
-        if (!nextPiece) retried = true;
+      final nextPiece =
+          (joinedLength != null || biliMp4) &&
+          (!error || biliMp4) &&
+          written == pieceEnd &&
+          written > pieceStart;
+      if (written < expected && (nextPiece || retries < (biliMp4 ? 3 : 1))) {
+        if (!nextPiece) {
+          retries++;
+          if (biliMp4) {
+            if (watch != null && watch.active) watch.media.retries++;
+            AppLog.w(
+              'relay',
+              '/play MP4 分段中断 status=$pieceStatus '
+                  'received=${written - pieceStart}/${pieceEnd - pieceStart} '
+                  'offset=$written retry=$retries',
+            );
+          }
+        }
         try {
-          final next = await resume(written);
+          final next = await resume(written, biliMp4 && retries > 0);
           if (next != null) {
             if (cancelled) {
               await next.listen(null).cancel();
               return;
             }
+            final peer = next.connectionInfo;
             if (!nextPiece) {
-              AppLog.i('relay', '/play 补取剩余区间 offset=$written total=$expected');
+              final previous = connection;
+              final reused = previous == null || peer == null
+                  ? 'unknown'
+                  : previous.localPort == peer.localPort &&
+                        previous.remotePort == peer.remotePort &&
+                        previous.remoteAddress == peer.remoteAddress;
+              AppLog.i(
+                'relay',
+                '/play 补取剩余区间 offset=$written total=$expected '
+                    'status=${next.statusCode} reused=$reused',
+              );
             }
+            connection = peer;
+            pieceStart = written;
+            pieceStatus = next.statusCode;
             pieceEnd = written + next.contentLength;
             attach(next);
             return;
@@ -311,7 +346,9 @@ class LocalRelay {
         }
       }
       if (cancelled) return;
-      failed = error || (expected >= 0 && written != expected);
+      failed =
+          (error && !(biliMp4 && written == expected)) ||
+          (expected >= 0 && written != expected);
       if (failed) {
         AppLog.w('relay', '/play 上游提前中断 received=$written expected=$expected');
       }
@@ -322,6 +359,7 @@ class LocalRelay {
       input = response.listen(
         (chunk) {
           if (cancelled) return;
+          observeHead?.call(chunk);
           written += chunk.length;
           writer?.add(chunk);
           blocks?.add(chunk);
@@ -371,11 +409,14 @@ class LocalRelay {
     required String provider,
     required bool guardPrivate,
     required bool proxyVideo,
+    required bool biliMp4,
+    required bool smallPieces,
     int? joinedLength,
   }) async {
     final length = original.contentLength;
     final requestedLength = joinedLength ?? length;
-    if (requestedLength <= written || !_canResumeMedia(original, proxyVideo)) {
+    if (requestedLength <= written ||
+        !_canResumeMedia(original, proxyVideo, biliMp4: biliMp4)) {
       return null;
     }
     var start = 0;
@@ -396,9 +437,12 @@ class LocalRelay {
       return null;
     }
     final first = start + written;
-    final last = joinedLength == null
+    final limit = smallPieces
+        ? _nextMiBEnd(first)
+        : first + _videoReadBytes - 1;
+    final last = joinedLength == null && !smallPieces
         ? start + length - 1
-        : min(start + requestedLength - 1, first + _videoReadBytes - 1);
+        : min(start + requestedLength - 1, limit);
     final tag = _responseHeader(original, HttpHeaders.etagHeader);
     final modified = _responseHeader(original, HttpHeaders.lastModifiedHeader);
     final validator = tag.startsWith('"') ? tag : modified;
@@ -420,7 +464,7 @@ class LocalRelay {
     // 本机代理可能把 8 MiB 请求截成 1 MiB。只在分段拼接时允许连续短片，
     // 每次必须前进至少一字节，下一段由实际收到的字节数确定起点。
     final returnedLast = int.tryParse(range?[2] ?? '') ?? -1;
-    final allowShortPiece = joinedLength != null && proxyVideo;
+    final allowShortPiece = biliMp4 || (joinedLength != null && proxyVideo);
     if (response.statusCode != 206 ||
         (guardPrivate && RelayAccessPolicy.isPrivateTarget(next.finalUrl)) ||
         (validator.isEmpty && next.finalUrl != finalUrl) ||
@@ -431,12 +475,19 @@ class LocalRelay {
         (!allowShortPiece && returnedLast != last) ||
         range[3] != '$total' ||
         response.contentLength != returnedLast - first + 1 ||
-        !_canResumeMedia(response, proxyVideo) ||
+        !_canResumeMedia(response, proxyVideo, biliMp4: biliMp4) ||
         (tag.isNotEmpty &&
             tag != _responseHeader(response, HttpHeaders.etagHeader)) ||
         (modified.isNotEmpty &&
             modified !=
                 _responseHeader(response, HttpHeaders.lastModifiedHeader))) {
+      if (biliMp4) {
+        AppLog.w(
+          'relay',
+          '/play MP4 拒绝拼接 status=${response.statusCode} '
+              'expected=$first-$last/$total received=${_rangeForLog(_responseHeader(response, HttpHeaders.contentRangeHeader))}',
+        );
+      }
       await response.listen(null).cancel();
       return null;
     }
@@ -763,10 +814,33 @@ class LocalRelay {
         .toString();
   }
 
+  /// 给桌面播放器明确的扩展名。签名直链只留在内存，查询串保留中继头引用。
+  String externalPlaybackUrl(String url) {
+    if (!running || _liveOnly || !url.startsWith('$baseUrl/play?')) return url;
+    final uri = Uri.parse(url);
+    final q = Map.of(uri.queryParameters);
+    if (q.containsKey('warm') || q.containsKey('vod')) return url;
+    final raw = q.remove('url') ?? _playTargets[q['p']];
+    if (raw == null || raw.isEmpty) return url;
+    final target = Uri.tryParse(raw);
+    final path = target?.path.toLowerCase() ?? '';
+    final ext = q['hls'] == '1' || path.endsWith('.m3u8')
+        ? '.m3u8'
+        : path.endsWith('.mp4')
+        ? '.mp4'
+        : path.endsWith('.mpd') || target?.queryParameters['type'] == 'mpd'
+        ? '.mpd'
+        : path.endsWith('.mkv')
+        ? '.mkv'
+        : '';
+    q['p'] = _rememberPlayTarget(raw);
+    return uri.replace(path: '/play$ext', queryParameters: q).toString();
+  }
+
   String _rememberPlayTarget(String url) {
     final existing = _playTargetTokens[url];
     if (existing != null && _playTargets.containsKey(existing)) return existing;
-    final token = _liveOnly ? _newAccessToken() : 'p${_playTargetSeq++}';
+    final token = _newAccessToken();
     _playTargetTokens[url] = token;
     _playTargets[token] = url;
     if (_playTargetTokens.length > _playTargetMax) {
@@ -872,10 +946,17 @@ class LocalRelay {
     }
     try {
       // /play、/proxy 的分片请求量很大，只在清单/失败时记录；其余路由逐条记。
-      if (path != '/play' && path != '/proxy' && !path.startsWith('/proxy/')) {
+      final isPlay = const {
+        '/play',
+        '/play.mp4',
+        '/play.m3u8',
+        '/play.mpd',
+        '/play.mkv',
+      }.contains(path);
+      if (!isPlay && path != '/proxy' && !path.startsWith('/proxy/')) {
         AppLog.i('relay', '${request.method} $path');
       }
-      if (path == '/play') {
+      if (isPlay) {
         return await _handlePlay(
           request,
           guardPrivate: browserRequest || _liveOnly,
@@ -955,6 +1036,7 @@ class LocalRelay {
   }) async {
     final res = request.response;
     final reportStatus = PlayResponseWatch.onRequest(request.uri);
+    final watch = PlayResponseWatch.forRequest(request.uri);
     // JVM 地址的查询串只属于上游，不能被当成中继的 ck / hk 等参数解析。
     final key = jvm == null ? request.uri.queryParameters['vod'] : null;
     final vod = _vod[key];
@@ -1080,14 +1162,13 @@ class LocalRelay {
         RelayAccessPolicy.isLocalProxyMkv(targetUri);
     final proxyVideo =
         externalMkv || RelayAccessPolicy.isLocalProxyMp4(targetUri);
-    final biliMp4 =
-        biliLink && (targetUri?.path.toLowerCase().endsWith('.mp4') ?? false);
+    final biliMp4 = RelayAccessPolicy.isBiliMp4(targetUri, provider: provider);
     final segmentedVideo =
         (proxyVideo || biliMp4) &&
         request.method == 'GET' &&
         query['hls'] != '1' &&
         ifRange == null;
-    if (proxyVideo) {
+    if (proxyVideo || biliMp4) {
       // 源返回的旧探测区间不能覆盖本次 seek，也不能影响缓存身份。
       headers.removeWhere(
         (key, _) =>
@@ -1151,6 +1232,7 @@ class LocalRelay {
           range,
           res,
           requireFullRange: segmentedVideo,
+          mp4: biliMp4 || request.uri.path == '/play.mp4',
         )) {
       return;
     }
@@ -1179,7 +1261,9 @@ class LocalRelay {
     //   所以网盘线路上没有 Range 时，主动合成首段 `bytes=0-<span-1>`，
     //   让上游回 206 + Content-Range —— 有总长、能 seek、速度也回到正常档。
     final knownTotal = _playTotalSizes[target];
-    final videoRange = segmentedVideo ? _videoRange(range, knownTotal) : null;
+    final videoRange = segmentedVideo
+        ? _videoRange(range, knownTotal, biliMp4: biliMp4)
+        : null;
     var clamped = vod != null && (conditional || request.method == 'HEAD')
         ? range
         : videoRange ??
@@ -1191,7 +1275,7 @@ class LocalRelay {
     if (changed && !proxyVideo) {
       AppLog.i(
         'relay',
-        '/play Range ${range ?? '(无)'} → $clamped ${redactUrl(target)}',
+        '/play Range ${_rangeForLog(range)} → ${_rangeForLog(clamped)} ${redactUrl(target)}',
       );
     }
     Future<({HttpClientResponse response, String finalUrl})> openRange({
@@ -1236,7 +1320,9 @@ class LocalRelay {
     }
 
     var opened = probedResponse ?? await openRange();
-    if (proxyVideo && request.method == 'GET' && query['hls'] != '1') {
+    if ((proxyVideo || biliMp4) &&
+        request.method == 'GET' &&
+        query['hls'] != '1') {
       // 部分源只接受原始区间，或文件尾超出其允许的最大位置。只回退一次，
       // 立即取消错误响应，不能为了读取索引而从零排空几 GB 的视频。
       final first = opened.response;
@@ -1272,10 +1358,10 @@ class LocalRelay {
       if ((ifRange == null ||
               opened.response.statusCode == HttpStatus.partialContent) &&
           _wrongProxyRange(opened.response, clamped)) {
-        AppLog.w('relay', '/play 本机代理返回区间不匹配，拒绝转发 (502)');
+        AppLog.w('relay', '/play 上游返回区间不匹配，拒绝转发 (502)');
         await opened.response.listen(null).cancel();
         reportStatus?.call(HttpStatus.badGateway);
-        return _text(res, HttpStatus.badGateway, '本机取流代理返回的字节区间不匹配');
+        return _text(res, HttpStatus.badGateway, '上游返回的字节区间不匹配');
       }
     }
     final upstream = opened.response;
@@ -1299,7 +1385,7 @@ class LocalRelay {
       AppLog.i(
         'relay',
         '/play ${upstream.statusCode} '
-            'content-range=${contentRange.isEmpty ? '(无)' : contentRange} '
+            'content-range=${_rangeForLog(contentRange)} '
             'len=${upstream.contentLength} ${redactUrl(target)}',
       );
     }
@@ -1337,6 +1423,22 @@ class LocalRelay {
         contentType.contains('dash+xml') ||
         finalUrl.toLowerCase().contains('.mpd');
 
+    final responseRange = _byteRange.firstMatch(
+      _responseHeader(upstream, HttpHeaders.contentRangeHeader),
+    );
+    final firstByte = int.tryParse(responseRange?[1] ?? '');
+    final fileSize = int.tryParse(responseRange?[3] ?? '');
+    if (watch != null && watch.active) {
+      watch.media.httpStatus = upstream.statusCode;
+      final kind = looksDash
+          ? PlayContainer.dash
+          : looksM3u8
+          ? PlayContainer.hls
+          : biliMp4 || contentType == 'video/mp4'
+          ? PlayContainer.mp4
+          : PlayContainer.unknown;
+      watch.media.note(contentType, kind, start: firstByte, size: fileSize);
+    }
     if (vod != null && !vod.ready && request.method == 'GET') {
       vod._policy(upstream);
     }
@@ -1363,6 +1465,11 @@ class LocalRelay {
         }
       }
       final text = utf8.decode(bytes, allowMalformed: true);
+      if (watch != null && watch.active) {
+        // 200 也可能是登录页或错误正文，不能凭扩展名推断已拿到 MPD。
+        watch.media.validManifest = RegExp(r'<(?:[\w.-]+:)?MPD(?:\s|/?>)')
+            .hasMatch(text);
+      }
       final rewritten = _rewriteMpd(
         text,
         finalUrl,
@@ -1425,6 +1532,11 @@ class LocalRelay {
     _copyHeader(upstream, res, HttpHeaders.etagHeader);
     _copyHeader(upstream, res, HttpHeaders.cacheControlHeader);
     _copyHeader(upstream, res, HttpHeaders.contentEncodingHeader);
+    if ((biliMp4 || request.uri.path == '/play.mp4') &&
+        (upstream.statusCode == 200 || upstream.statusCode == 206) &&
+        _isBinary(contentType)) {
+      res.headers.set(HttpHeaders.contentTypeHeader, 'video/mp4');
+    }
     if (request.method == 'HEAD') {
       await res.close();
       return;
@@ -1449,7 +1561,7 @@ class LocalRelay {
     int? joinedLength;
     if (videoRange != null &&
         upstream.statusCode == 206 &&
-        _canResumeMedia(upstream, proxyVideo)) {
+        _canResumeMedia(upstream, proxyVideo, biliMp4: biliMp4)) {
       final m = _byteRange.firstMatch(contentRange);
       final total = int.tryParse(m?[3] ?? '') ?? 0;
       final first = int.tryParse(m?[1] ?? '') ?? -1;
@@ -1529,6 +1641,57 @@ class LocalRelay {
         }
       }
     }
+    // 仅观察当前起播的首段。额外探测不记入播放器 seek 样本，也不参加拼接。
+    void Function(List<int>)? observeHead;
+    if (biliMp4 &&
+        segmentedVideo &&
+        firstByte == 0 &&
+        fileSize != null &&
+        upstream.statusCode == 206 &&
+        watch != null &&
+        _canResumeMedia(upstream, proxyVideo, biliMp4: true) &&
+        watch.claimHead()) {
+      final head = BytesBuilder();
+      final limit = min(Mp4IndexProbe.limit, upstream.contentLength);
+      observeHead = (chunk) {
+        if (!watch.active || head.length >= limit) return;
+        head.add(
+          chunk.length <= limit - head.length
+              ? chunk
+              : chunk.sublist(0, limit - head.length),
+        );
+        if (head.length != limit) return;
+        final index = watch.media.index;
+        index.inspect(head.toBytes(), 0, fileSize);
+        final offset = index.afterMedia;
+        if (index.moov != null ||
+            offset == null ||
+            offset < limit ||
+            offset >= fileSize) {
+          return;
+        }
+        unawaited(
+          _probeMp4Index(
+            watch,
+            offset,
+            fileSize,
+            () => _resumePlayBody(
+              original: upstream,
+              written: offset,
+              target: target,
+              finalUrl: finalUrl,
+              headers: headers,
+              provider: provider,
+              guardPrivate: guardPrivate,
+              proxyVideo: false,
+              biliMp4: true,
+              smallPieces: false,
+              joinedLength: min(fileSize, offset + Mp4IndexProbe.limit),
+            ),
+          ),
+        );
+      };
+    }
     await _forwardPlayBody(
       res,
       upstream,
@@ -1536,7 +1699,12 @@ class LocalRelay {
       writer: writer,
       blocks: blocks,
       joinedLength: joinedLength,
-      resume: (written) => _resumePlayBody(
+      biliMp4: biliMp4,
+      observeHead: observeHead,
+      watch: watch,
+      resume: (written, smallPieces) => _resumePlayBody(
+        smallPieces: smallPieces,
+        biliMp4: biliMp4,
         joinedLength: joinedLength,
         original: upstream,
         written: written,
@@ -1550,12 +1718,43 @@ class LocalRelay {
     );
   }
 
+  // 独立限量读取 mdat 后的 box，沿用正常续传的资源、区间及鉴权校验。
+  Future<void> _probeMp4Index(
+    PlayResponseWatch watch,
+    int offset,
+    int total,
+    Future<HttpClientResponse?> Function() open,
+  ) async {
+    try {
+      final res = await open();
+      if (res == null) return;
+      if (!watch.active) {
+        await res.listen(null).cancel();
+        return;
+      }
+      final data = BytesBuilder();
+      await for (final chunk in res.timeout(const Duration(seconds: 3))) {
+        if (!watch.active || data.length + chunk.length > Mp4IndexProbe.limit) {
+          return;
+        }
+        data.add(chunk);
+      }
+      if (!watch.active || data.length != res.contentLength) return;
+      watch.media.probeStatus = res.statusCode;
+      watch.media.index.inspect(data.takeBytes(), offset, total);
+      AppLog.i('relay', '/play MP4 索引探测 ${watch.media.toJson()}');
+    } catch (e) {
+      AppLog.w('relay', '/play MP4 索引探测失败 ${e.runtimeType}');
+    }
+  }
+
   Future<bool> _serveCachedVideo(
     StreamDiskCache cache,
     String key,
     String? range,
     HttpResponse res, {
     required bool requireFullRange,
+    required bool mp4,
   }) async {
     var entry = await cache.lookup(key);
     var offset = 0;
@@ -1599,7 +1798,10 @@ class LocalRelay {
       );
       PlaySeekProbe.instance.noteRange(start: first, total: total);
     }
-    res.headers.set(HttpHeaders.contentTypeHeader, hit.contentType);
+    res.headers.set(
+      HttpHeaders.contentTypeHeader,
+      mp4 && _isBinary(hit.contentType) ? 'video/mp4' : hit.contentType,
+    );
     res.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
     res.headers.contentLength = last - first + 1;
     await cache.readEntry(hit, () async {
@@ -1682,7 +1884,14 @@ class LocalRelay {
 
   static const _videoReadBytes = 8 * 1024 * 1024;
 
-  static String? _videoRange(String? range, int? total) {
+  static const _mib = 1024 * 1024;
+  static int _nextMiBEnd(int start) => (start ~/ _mib + 1) * _mib - 1;
+
+  static String? _videoRange(
+    String? range,
+    int? total, {
+    required bool biliMp4,
+  }) {
     final match = RegExp(
       r'^bytes=(\d+)-(\d*)$',
       caseSensitive: false,
@@ -1694,7 +1903,11 @@ class LocalRelay {
         (match[2]!.isNotEmpty && (end == null || end < start))) {
       return null;
     }
-    var last = start + (start == 0 ? 1024 * 1024 : _videoReadBytes) - 1;
+    // 部分 B 站节点在首 MiB 边界断开。例如从 1047301 回读时仅剩 1275 字节。
+    // 先单独读完这一小段，再从对齐的位置继续，保持下游区间不变。
+    var last = start == 0 || (biliMp4 && start < _mib)
+        ? _nextMiBEnd(start)
+        : start + _videoReadBytes - 1;
     if (total != null) last = min(last, total - 1);
     if (end != null) last = min(last, end);
     return last >= start ? 'bytes=$start-$last' : null;
@@ -1780,19 +1993,33 @@ class LocalRelay {
     return 'bytes=$start-$maxEnd';
   }
 
+  static bool _isBinary(String type) =>
+      type.isEmpty ||
+      type == 'application/octet-stream' ||
+      type == 'binary/octet-stream';
+
   // 只拼接长度已知、没有压缩的媒体。兼容本机代理的 Matroska 类型，
   // 不放宽磁盘缓存策略。
-  bool _canResumeMedia(HttpClientResponse response, bool proxyVideo) {
+  bool _canResumeMedia(
+    HttpClientResponse response,
+    bool proxyVideo, {
+    bool biliMp4 = false,
+  }) {
     if (response.contentLength <= 0) return false;
     final encoding = _responseHeader(
       response,
       HttpHeaders.contentEncodingHeader,
     );
     if (encoding.isNotEmpty &&
-        !(proxyVideo && encoding.toLowerCase() == 'identity')) {
+        !((proxyVideo || biliMp4) && encoding.toLowerCase() == 'identity')) {
       return false;
     }
     final type = _responseContentType(response);
+    if (biliMp4) {
+      return _isBinary(type) ||
+          type == 'video/mp4' ||
+          type == 'application/mp4';
+    }
     return (proxyVideo && type == 'application/x-matroska') ||
         _cacheableContentType(type);
   }

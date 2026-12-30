@@ -13,6 +13,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import '../relay/play_response_watch.dart';
 import 'play_performance.dart';
 import 'windows_render_stats.dart';
 
@@ -129,6 +130,7 @@ class AttemptReport {
     required this.throughput,
     required this.throughputBytesPerSecond,
     required this.mediaBitrateBps,
+    this.media,
     required this.safeLineRef,
     this.startupMs,
     this.lineKey,
@@ -147,6 +149,7 @@ class AttemptReport {
   final ThroughputAvailability throughput;
   final int? throughputBytesPerSecond;
   final int? mediaBitrateBps;
+  final Map<String, Object>? media;
 
   /// 安全匿名线路引用（哈希前缀），不含站点/线路原始名称或地址。
   final String? safeLineRef;
@@ -179,6 +182,7 @@ class AttemptReport {
         'bytesPerSecond': throughputBytesPerSecond,
     },
     'mediaBitrateBps': mediaBitrateBps,
+    if (media != null) 'media': media,
     if (startupMs != null) 'startupMs': startupMs,
     if (safeLineRef != null) 'safeLineRef': safeLineRef,
     if (lineKey != null) 'lineKey': lineKey,
@@ -588,6 +592,7 @@ class _AttemptRecord {
   ThroughputAvailability throughput = ThroughputAvailability.notMeasured;
   int? throughputBytesPerSecond;
   int? mediaBitrateBps;
+  Map<String, Object>? media;
 
   int? get startupMs {
     final end = endUs;
@@ -921,6 +926,16 @@ class PlayDiagnosisRecorder {
     attempt.throughput = availability;
     attempt.throughputBytesPerSecond =
         availability == ThroughputAvailability.measured ? bytesPerSecond : null;
+  }
+
+  void setMediaObservation(
+    int requestId,
+    PlayAttemptToken token,
+    PlayMediaObservation media,
+  ) {
+    final attempt = _attemptOf(requestId, token);
+    if (attempt == null || attempt.ended) return;
+    attempt.media = Map.unmodifiable(media.toJson());
   }
 
   /// 媒体标称码率单独记录，绝不作为吞吐展示。
@@ -1439,6 +1454,7 @@ class PlayDiagnosisRecorder {
           throughput: attempt.throughput,
           throughputBytesPerSecond: attempt.throughputBytesPerSecond,
           mediaBitrateBps: attempt.mediaBitrateBps ?? request.mediaBitrateBps,
+          media: attempt.media,
           safeLineRef: attempt.lineSafeRef,
           startupMs: attempt.ended ? attempt.startupMs : null,
           lineKey: attempt.lineKey,

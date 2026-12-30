@@ -26,6 +26,18 @@ class RelayAccessPolicy {
 
   static bool isLocalProxyMkv(Uri? uri) => _isLocalProxyFile(uri, '.mkv');
 
+  static bool isBiliMp4(Uri? uri, {String provider = ''}) {
+    if (uri == null || !uri.path.toLowerCase().endsWith('.mp4')) return false;
+    final host = uri.host.toLowerCase();
+    return provider == 'bili' ||
+        const [
+          'bilibili.com',
+          'bilivideo.com',
+          'bilivideo.cn',
+          'hdslb.com',
+        ].any((d) => host == d || host.endsWith('.$d'));
+  }
+
   /// 是否是浏览器发起的请求：浏览器会带上 `Origin` 或 `Sec-Fetch-*`。
   ///
   /// 原生 HTTP 客户端（Dart `HttpClient`、OkHttp、FFmpeg）不会带这些头；

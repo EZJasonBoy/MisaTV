@@ -2539,17 +2539,21 @@ class _PlayerPageState extends State<PlayerPage>
       //   从不摸尾部、5 秒还不到 20%」，就提前放弃这一次，立刻换壳内取流。
       final initSw = Stopwatch()..start();
       _diagStageStart(diag, PlayStage.init);
-      final deathWatch = _watchSequentialOnly(source.url);
+      // B 站 MP4 的大 moov 也可能位于文件头，重复读取首 MiB 不能证明卡死。
+      // 同一集直连兜底只放宽一次，其他站点继续沿用原有的超时和换路策略。
+      final biliMp4 = RelayAccessPolicy.isBiliMp4(Uri.tryParse(target.url));
+      final timeout = Duration(seconds: biliMp4 && bypassRelay ? 35 : 25);
+      final deathWatch = biliMp4 ? null : _watchSequentialOnly(source.url);
       if (LocalRelay.instance.isRelayUrl(playbackUrl)) {
         responseWatch = PlayResponseWatch.start(playbackUrl);
       }
       try {
         await Future.any<void>([
-          controller.initialize().timeout(const Duration(seconds: 25)),
-          deathWatch.future,
+          controller.initialize().timeout(timeout),
+          if (deathWatch != null) deathWatch.future,
         ]);
         if (!isCurrent()) return false;
-        if (deathWatch.fired()) {
+        if (deathWatch?.fired() == true) {
           // 看门狗先到：抛一个带标记的超时，让下面的失败分支走「换路重取」。
           //
           // ★ 同时打上「这只内核已判死」的标记：它正卡在原生 prepare 里
@@ -2571,7 +2575,15 @@ class _PlayerPageState extends State<PlayerPage>
         }
       } finally {
         responseWatch?.close();
-        deathWatch.cancel();
+        deathWatch?.cancel();
+        final media = responseWatch?.media;
+        if (media != null && diag != null && isCurrent()) {
+          PlayDiagnosisRecorder.instance.setMediaObservation(
+            diag.requestId,
+            diag.token,
+            media,
+          );
+        }
       }
       _diagStageEnd(diag, PlayStage.init);
       attachPlayerMetadata(controller);
@@ -2784,11 +2796,29 @@ class _PlayerPageState extends State<PlayerPage>
       final timedOut = e is TimeoutException;
       final upstreamStatus = attemptInitialized ? null : responseWatch?.status;
       final rejected = upstreamStatus != null && upstreamStatus >= 400;
+      final dashLine =
+          responseWatch?.media.container == PlayContainer.dash ||
+          _looksLikeDashUrl(target.url) ||
+          target.webMediaKind == WebMediaKind.dash;
+      final mdkDash =
+          dashLine &&
+          !rejected &&
+          !timedOut &&
+          _diagKernel() == PlayKernel.fvpLibmdk &&
+          responseWatch?.media.validManifest == true &&
+          upstreamStatus == 200;
+      if (responseWatch != null) {
+        AppLog.w(
+          'player',
+          '起播失败 kernel=${_diagKernel().name} HTTP=$upstreamStatus '
+              'media=${responseWatch.media.toJson()}',
+        );
+      }
       final diagFailure = timedOut && !rejected
           ? DiagnoseFailure.initTimeout
           : PlayDiagnosisRecorder.classifyFailure(
               upstreamStatus: upstreamStatus,
-              kind: _looksLikeDashUrl(target.url) ? 'format' : 'init',
+              kind: dashLine ? 'format' : 'init',
               message: '$e',
             );
       if (diag != null && diag.startupSucceeded) {
@@ -2938,7 +2968,10 @@ class _PlayerPageState extends State<PlayerPage>
           retryOf: seq,
         );
       }
-      if (!autoAttempt && localSpiderUrl && _mediaRetriedEpisode != index) {
+      if (!autoAttempt &&
+          localSpiderUrl &&
+          !mdkDash &&
+          _mediaRetriedEpisode != index) {
         _mediaRetriedEpisode = index;
         AppLog.w('player', '本机取流地址打不开，自动重新取链一次 index=$index');
         setState(() {
@@ -2965,7 +2998,7 @@ class _PlayerPageState extends State<PlayerPage>
           index < _episodes.length &&
           _episodes[index].url.trim().isNotEmpty &&
           _episodes[index].url != target.url &&
-          !_looksLikeDashUrl(target.url);
+          !dashLine;
       if (!autoAttempt &&
           mediaOpenFailed &&
           remainingChoices == null &&
@@ -2991,17 +3024,16 @@ class _PlayerPageState extends State<PlayerPage>
         );
       }
       _mediaRetriedEpisode = -1;
-      // DASH(MPD) 线路：内置内核（libmdk + 随包 ffmpeg 只有 muxer、没有 dashdec）
-      // 解不了这种清单，fvp 只会回 "invalid or unsupported media"。这不是
-      // 网络或防盗链问题，换线路才有用 —— 给出可操作的说明，而不是英文原文。
-      // 实测：wex 的 BiliGuard（高中课堂 / 少儿教育）只下发 dash+xml。
-      final dashLine = _looksLikeDashUrl(target.url);
       final message = rejected
           ? '上游服务器返回 HTTP $upstreamStatus，请切换线路或更新订阅'
           : timedOut
           ? '播放器加载超时：该线路可能是 4K / HDR 或编码不受支持，请换线路或改用外部播放器'
+          : responseWatch?.media.validManifest == false
+          ? '线路未返回有效的 DASH (MPD) 清单，请重新取链或切换线路'
+          : mdkDash
+          ? '已收到 DASH (MPD) 清单，当前 libmdk 内核无法打开。请切换线路或尝试外部播放器'
           : dashLine
-          ? '该线路是 DASH(MPD) 格式，内置播放内核不支持；请切换到其它线路'
+          ? 'DASH (MPD) 清单未能打开，请检查线路或尝试外部播放器'
           : '播放器打开失败：$e';
       // 走到这里可能已经过若干 async 分支，同样要防止在已销毁的 State 上 setState。
       if (seq != _openSeq || !mounted) return false;
@@ -7210,7 +7242,19 @@ class _PlayerPageState extends State<PlayerPage>
                                     ),
                                     label: const Text('本次播放诊断'),
                                   ),
-                                  if (_mpvReady)
+                                  if (!kIsWeb &&
+                                      (defaultTargetPlatform ==
+                                              TargetPlatform.windows ||
+                                          defaultTargetPlatform ==
+                                              TargetPlatform.linux))
+                                    FilledButton.tonalIcon(
+                                      onPressed: _showExternalPlayers,
+                                      icon: const Icon(
+                                        Icons.open_in_new_rounded,
+                                      ),
+                                      label: const Text('外部播放器'),
+                                    )
+                                  else if (_mpvReady)
                                     FilledButton.tonalIcon(
                                       onPressed: _openWithMpv,
                                       icon: const Icon(
