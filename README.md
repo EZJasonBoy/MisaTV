@@ -67,9 +67,7 @@ MisaTV 不内置影视源、直播源或解析接口。首次启动阅读使用�
 
 ### 音量与静音键
 
-点播和直播时，键盘上的专用音量键和静音键交给系统处理。感谢 [ZhangCharlie](https://github.com/ZhangCharlie) 在 [#109](https://github.com/yagami-hue/MisaTV/pull/109) 中贡献 Linux x64 桌面适配、播放器原型、运行时准备与 deb 打包脚本，并提供实机测试反馈。
-
-感谢 [cola-prince](https://github.com/cola-prince) 在 [#114](https://github.com/yagami-hue/MisaTV/pull/114) 中提交这项改进。
+点播和直播时，键盘上的专用音量键和静音键交给系统处理。感谢 [cola-prince](https://github.com/cola-prince) 在 [#114](https://github.com/yagami-hue/MisaTV/pull/114) 中提交这项改进。
 
 [查看 1.7.4 完整更新记录](https://github.com/yagami-hue/MisaTV/releases/tag/v1.7.4) · [与 1.7.3 对比](https://github.com/yagami-hue/MisaTV/compare/v1.7.3...v1.7.4)
 
@@ -355,6 +353,7 @@ assets/        JS、Python、JVM 桥接资源、字体、图标和手机协助�
 android/       Android 全功能版及 TV 变体
 windows/       Windows runner 与原生桥接
 macos/         macOS runner
+linux/         Linux GTK 桌面入口与 libmpv 播放器
 tool/          运行时准备、TV 资源裁剪、图标生成与发布辅助
 test/          单元、组件、集成回归及合成样本
 docs/          开发约定、文档及界面截图
@@ -368,6 +367,7 @@ docs/          开发约定、文档及界面截图
 | --- | --- |
 | Windows x64 | JRE 17、dex2jar、Maven 宿主库、Python 3.11、Node.js 22、unidbg；aria2c 为可选组件。 |
 | macOS arm64 | 已提供 JRE、Python、Node.js、dex2jar、unidbg、aria2 等准备脚本和加载路径，正式包目前尚无完整随包运行时。 |
+| Linux x64（实验性） | 可选随包 JRE 17、dex2jar、宿主库、Python 3.11、Node.js 22 和 unidbg。内置播放器使用系统 libmpv，磁力播放使用系统 aria2c。 |
 | Android 全功能 arm64 | Chaquopy Python 3.12、ART / DexClassLoader、QuickJS、Node arm64 运行时。 |
 | Android TV arm64 | Chaquopy Python 3.12、ART / DexClassLoader、QuickJS；精简版裁剪 Node 猫源运行时、桌面 JRE、aria2 等资源。 |
 | Web | 浏览器预览，原生蜘蛛及桌面运行时不可用。 |
@@ -404,6 +404,8 @@ docs/          开发约定、文档及界面截图
 感谢 [fvp](https://pub.dev/packages/fvp) / [mdk-sdk](https://github.com/wang-bin/mdk-sdk)（播放内核）、[mpv-Yaozhi](https://github.com/Yaozhil/mpv-Yaozhi)（可选外部播放器）、[aria2](https://github.com/aria2/aria2)（磁力 BT）、[dex2jar](https://github.com/pxb1988/dex2jar)（jar 蜘蛛运行时转换）、[unidbg](https://github.com/zhkl0228/unidbg)（加固壳 ARM 桥）、[FongMi/TV](https://github.com/FongMi/TV)（TVBus Go P2P 直播的 Java 包装与独立运行时思路）。
 
 感谢豆瓣（元数据与封面）、[SubtitleCat](https://www.subtitlecat.com/) 与 assrt（字幕）、[Hitokoto](https://hitokoto.cn/)（影视台词）等公开服务。
+
+感谢 [ZhangCharlie](https://github.com/ZhangCharlie) 在 [#109](https://github.com/yagami-hue/MisaTV/pull/109) 中贡献 Linux x64 桌面适配、播放器原型、运行时准备与 deb 打包脚本，并提供实机测试反馈。
 
 感谢 [cola-prince](https://github.com/cola-prince)、[Sept-06](https://github.com/Sept-06) 以及其他贡献者提交的兼容性改进、播放器功能与修复。
 
