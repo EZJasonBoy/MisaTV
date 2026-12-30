@@ -4649,6 +4649,7 @@ class AppState extends ChangeNotifier {
       }
       if (failedStep == null) {
         await ProxyRuntime.instance.apply(proxy);
+        LocalRelay.instance.resetRangeHistory();
         await sourceService.jar.resetForNetworkChange();
         LiveUaPolicy.current = liveUaPolicy;
       }
@@ -4660,6 +4661,7 @@ class AppState extends ChangeNotifier {
       rollback.restore(this);
       try {
         await ProxyRuntime.instance.apply(proxy);
+        LocalRelay.instance.resetRangeHistory();
       } catch (_) {}
       LiveUaPolicy.current = liveUaPolicy;
       sourceService.js.setWorkerCount(playerSettings.jsWorkerPool ? 3 : 1);
@@ -6073,6 +6075,7 @@ class AppState extends ChangeNotifier {
         ? '手动代理'
         : (proxy.followSystem ? '跟随系统代理' : '直连');
     await ProxyRuntime.instance.apply(proxy);
+    LocalRelay.instance.resetRangeHistory();
     await sourceService.jar.resetForNetworkChange();
     AppLog.i('proxy', '生效代理：$source → ${ProxyRuntime.instance.summary}');
   }

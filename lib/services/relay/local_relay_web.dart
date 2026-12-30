@@ -62,7 +62,10 @@ class LocalRelay {
     String url, {
     Map<String, String> headers = const {},
     bool ephemeral = false,
+    // 连续可播放的剩余秒数。未提供回调时保留固定三路。
+    double? Function()? bufferAhead,
   }) => url;
+  void resetRangeHistory() {}
   void releaseVod(String? url) {}
   String playUrl(
     String url, {

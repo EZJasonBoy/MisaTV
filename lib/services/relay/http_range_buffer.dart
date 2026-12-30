@@ -2,16 +2,23 @@ part of 'local_relay_io.dart';
 
 /// 每次点播独立使用一个窗口。首块 GET 同时校验分段能力，不依赖线路名或扩展名。
 class _HttpRangeBuffer {
-  _HttpRangeBuffer(this.relay, this.query, this.owner, this.current);
+  _HttpRangeBuffer(
+    this.relay,
+    this.query,
+    this.owner,
+    this.current,
+    this.control,
+  );
+  final RangeConcurrency? control;
   final LocalRelay relay;
   final Map<String, String> query;
   final String owner;
   final bool Function() current;
   String get provider => query['ng'] == '1' ? '' : query['ck'] ?? '';
   StreamDiskCache? get cache => relay._streamCache;
-  static const unit = 1024 * 1024;
-  static const probeBytes = 64 * 1024;
-  static const maxParallel = 3;
+  static const unit = RangeConcurrency.blockBytes;
+  static const probeBytes = RangeConcurrency.probeBytes;
+  int get maxParallel => control?.width ?? 3;
   static const maxBlocks = 12;
   // 首个 MiB 拆成探测段和余段。其余分块仍按 MiB 对齐，保留原 seek 和缓存偏移。
   static int _index(int offset) => offset < probeBytes ? 0 : 1 + offset ~/ unit;
@@ -40,6 +47,7 @@ class _HttpRangeBuffer {
   void close() {
     if (closed) return;
     closed = true;
+    control?.close();
     _client.close(force: true);
     memory.clear();
     _full = null;
@@ -66,8 +74,10 @@ class _HttpRangeBuffer {
   Future<void> probe(String url, Map<String, String> headers) =>
       _probe ??= _start(url, headers);
 
+  Future<int?>? _network;
   Future<void> _start(String url, Map<String, String> headers) async {
     _url = url;
+    if (control != null) _network = RangeHistory.network();
     _headers = Map.of(headers);
     final first = await block(0);
     ready = first != null && valid && total > 0;
@@ -112,16 +122,25 @@ class _HttpRangeBuffer {
     }
     if (bytes == null) {
       // 网络中断重试一次。协议不匹配时直接交还原中继。
-      for (var attempt = 0; attempt < 2 && valid && persist; attempt++) {
+      var throttles = 0, failures = 0;
+      final gate = start > 0 ? control : null;
+      while (failures < 2 && throttles < 3 && valid && persist) {
+        if (gate != null && !await gate.acquire()) break;
         try {
+          if (!valid || !persist) break;
           bytes = await _fetch(start, end);
+          if (bytes != null) gate?.received(bytes.length);
           break;
+        } on _RangeLimited {
+          throttles++;
         } on IOException {
-          continue;
+          failures++;
         } on TimeoutException {
-          continue;
+          failures++;
         } catch (_) {
           break;
+        } finally {
+          gate?.release();
         }
       }
       if (bytes == null || !valid || !persist) {
@@ -180,6 +199,13 @@ class _HttpRangeBuffer {
       client: _client,
     );
     final res = opened.response;
+    final peer = total == 0 ? res.connectionInfo?.remoteAddress.address : null;
+
+    if (res.statusCode == 429 && control != null && start > 0) {
+      control!.limited(res.headers['retry-after']?.first);
+      await res.listen(null, onError: (_) {}).cancel();
+      throw _RangeLimited();
+    }
     if (res.statusCode == 200 || res.statusCode == 206) _policy(res);
     if (res.statusCode == 200 && total == 0) {
       _full = opened;
@@ -244,6 +270,22 @@ class _HttpRangeBuffer {
           prefix.contains('<MPD') ||
           prefix.toLowerCase().contains('<html')) {
         return null;
+      }
+      final network = await _network;
+      if (control != null && valid && (network != null || peer != null)) {
+        final origin = Uri.tryParse(opened.finalUrl);
+        if (origin != null &&
+            (origin.scheme == 'http' || origin.scheme == 'https') &&
+            origin.host.isNotEmpty) {
+          control!.attach((
+            origin: origin.origin,
+            network: network,
+            peer: network == null ? peer : null,
+            owner: owner,
+            provider: provider,
+            guest: query['ng'] == '1',
+          ));
+        }
       }
       _tag = tag;
       _modified = modified;
@@ -353,3 +395,5 @@ class _HttpRangeBuffer {
     return true;
   }
 }
+
+class _RangeLimited implements Exception {}
