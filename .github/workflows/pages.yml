@@ -1,0 +1,61 @@
+name: Publish MisaTV website
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'website/**'
+      - 'tool/build_website.py'
+      - '.github/workflows/pages.yml'
+  release:
+    types: [published, released, edited, unpublished, deleted]
+  # Packages may arrive after publication, including via manual rebuilds.
+  workflow_run:
+    workflows: [build, Build macOS APP, Build Android APK, Build Android TV APK]
+    types: [completed]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'yagami-hue/MisaTV' &&
+      (github.event_name != 'release' || !github.event.release.prerelease) &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         contains(fromJSON('["release","workflow_dispatch"]'), github.event.workflow_run.event)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: |
+            website
+            tool
+      - name: Render the latest stable release and its uploaded packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m unittest tool.test.test_build_website
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/release.json"
+          python3 tool/build_website.py "$RUNNER_TEMP/release.json"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist/website
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

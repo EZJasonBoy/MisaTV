@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f9fbf6">
+  <meta name="description" content="MisaTV 是一款基于 Flutter 的开源 TVBox 客户端。把订阅、直播和个人媒体库放在一起，支持 Windows、macOS、Android 和 Android TV。">
+  <title>MisaTV · 你的私人放映室</title>
+  <link rel="icon" href="./assets/app-icon.png" type="image/png">
+  <script>
+    // Apply the saved preference before the first paint.
+    const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+    function applyTheme(preference) {
+      const mode = ['light', 'dark'].includes(preference) ? preference : 'system';
+      const dark = mode === 'system' ? systemTheme.matches : mode === 'dark';
+      document.documentElement.dataset.mode = mode;
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    }
+    try { applyTheme(localStorage.getItem('misatv-theme')); } catch { applyTheme('system'); }
+  </script>
+  <link rel="stylesheet" href="./site.css">
+  <noscript><style>.theme-picker { display: none; }</style></noscript>
+  <script src="./site.js" defer></script>
+</head>
+<body id="home">
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="i-home" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M10.8 2.8a2 2 0 0 1 2.4 0L21 9a2 2 0 0 1 .8 1.6V19a2.2 2.2 0 0 1-2.2 2.2h-4.1a1 1 0 0 1-1-1V15a1 1 0 0 0-1-1h-3a1 1 0 0 0-1 1v5.2a1 1 0 0 1-1 1H4.4A2.2 2.2 0 0 1 2.2 19v-8.4A2 2 0 0 1 3 9Z"/></symbol>
+    <symbol id="i-widgets" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="13" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4" transform="rotate(45 17.5 6.5)"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v2.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V16"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2.5 4.5v14C5 18 9 18 12 20c3-2 7-2 9.5-1.5v-14C19 4 15 4 12 6Zm0 0v14"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7C5.6.7.5 5.8.5 12.2c0 5 3.3 9.3 7.9 10.8.6.1.8-.2.8-.6v-2.1c-3.2.7-3.9-1.4-3.9-1.4-.5-1.3-1.3-1.7-1.3-1.7-1-.8.1-.7.1-.7 1.1.1 1.7 1.2 1.7 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.3.8-1.5-2.6-.3-5.3-1.3-5.3-5.7 0-1.2.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11.6 11.6 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1a4.5 4.5 0 0 1 1.2 3.1c0 4.4-2.7 5.4-5.3 5.7.5.4.8 1.1.8 2.1v3.1c0 .4.2.7.8.6a11.5 11.5 0 0 0 7.7-10.8C23.5 5.8 18.4.7 12 .7Z"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M5.5 18.5 18 6M6.5 6H18v11.5"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="i-system" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.9 14.4A9.3 9.3 0 0 1 9.6 3.1a9.2 9.2 0 1 0 11.3 11.3Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5V4m0 16v2.5M1.5 12H4m16 0h2.5M4.6 4.6l1.8 1.8m11.2 11.2 1.8 1.8m0-14.8-1.8 1.8M6.4 17.6l-1.8 1.8"/></symbol>
+    <symbol id="i-windows" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M2 2h9.3v9.3H2zm10.7 0H22v9.3h-9.3zM2 12.7h9.3V22H2zm10.7 0H22V22h-9.3z"/></symbol>
+    <symbol id="i-macos" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M17.6 12.7c0-2.1 1-3.7 3-4.8-1.2-1.7-2.9-2.7-5-2.7-1.5 0-3.1 1-3.7 1-.8 0-2.1-1-3.8-.9-2.9 0-5.6 2.5-5.6 6.6 0 2.7 1 5.5 2.3 7.5 1.3 1.9 2.4 3.4 4 3.3 1.3 0 1.8-.9 3.6-.9s2.2.9 3.7.9c1.5 0 2.5-1.4 3.8-3.2.7-1 1.1-2.1 1.5-3.1a5 5 0 0 1-3.8-3.7ZM16.7.6C14.1.8 11.8 3 12 5.4c2.6.2 4.8-2.2 4.7-4.8Z"/></symbol>
+    <symbol id="i-android" viewBox="0 0 24 24"><path d="m5 4 2.3 3.8M19 4l-2.3 3.8" stroke-width="1.4"/><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M.5 17.3a11.5 11.5 0 0 1 23 0c0 .7-.3 1-1 1h-21c-.7 0-1-.3-1-1ZM7 14.5a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4Zm10 0a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4Z"/></symbol>
+    <symbol id="i-tv" viewBox="0 0 24 24"><rect x="1.5" y="4" width="21" height="14.5" rx="2.5"/><path d="M8 21.5h8"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  </svg>
+  <a class="skip" href="#main">跳到主要内容</a>
+
+  <header>
+    <div class="wrap topbar">
+      <a class="brand" href="#home"><img src="./assets/app-icon.png" alt="" width="40" height="40">MisaTV</a>
+      <nav aria-label="主导航">
+        <a href="#home" aria-current="location"><svg><use href="#i-home"/></svg>首页</a>
+        <a href="#features"><svg><use href="#i-widgets"/></svg>功能</a>
+        <a href="#download"><svg><use href="#i-download"/></svg>下载</a>
+        <a href="#guide"><svg><use href="#i-book"/></svg>指南</a>
+      </nav>
+      <div class="tools">
+        <div class="theme-picker">
+          <button id="theme" aria-label="选择主题" aria-expanded="false" aria-controls="theme-options"><svg aria-hidden="true"><use href="#i-system"/></svg></button>
+          <div id="theme-options" role="group" aria-label="选择主题" hidden>
+            <button data-mode="system"><svg aria-hidden="true"><use href="#i-system"/></svg>跟随系统<svg aria-hidden="true"><use href="#i-check"/></svg></button>
+            <button data-mode="light"><svg aria-hidden="true"><use href="#i-sun"/></svg>浅色<svg aria-hidden="true"><use href="#i-check"/></svg></button>
+            <button data-mode="dark"><svg aria-hidden="true"><use href="#i-moon"/></svg>深色<svg aria-hidden="true"><use href="#i-check"/></svg></button>
+          </div>
+        </div>
+        <a class="github" href="https://github.com/yagami-hue/MisaTV" target="_blank" rel="noopener"><svg><use href="#i-github"/></svg>GitHub<svg class="out"><use href="#i-external"/></svg></a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <section class="hero" aria-labelledby="site-title">
+      <div class="intro">
+        <a class="release" href="https://github.com/yagami-hue/MisaTV/releases/latest" target="_blank" rel="noopener">
+          <span></span>最新正式版<svg class="out"><use href="#i-external"/></svg>
+        </a>
+        <h1 id="site-title">Misa<span>TV</span></h1>
+        <p class="slogan">你的<span>私人放映室<svg viewBox="0 0 230 20" preserveAspectRatio="none" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4 14C63-1 169-4 227 9c5 1 4 6-2 5C151 5 64 10 6 20c-6 1-8-4-2-6Z"/></svg></span></p>
+        <p class="lead">一款基于 Flutter 的开源 TVBox 客户端。<br>把订阅、直播和自己的片库，放在一起。</p>
+        <div class="actions">
+          <a class="button primary" href="#download"><svg><use href="#i-download"/></svg>下载 MisaTV</a>
+          <a class="button tonal" href="#guide"><svg><use href="#i-book"/></svg>快速上手</a>
+        </div>
+        <div class="platforms" aria-label="选择下载平台">
+          <a href="#download" data-system="windows"><svg><use href="#i-windows"/></svg>Windows</a>
+          <a href="#download" data-system="macos"><svg><use href="#i-macos"/></svg>macOS</a>
+          <a href="#download" data-system="android"><svg><use href="#i-android"/></svg>Android</a>
+          <a href="#download" data-system="tv"><svg><use href="#i-tv"/></svg>Android TV</a>
+        </div>
+      </div>
+      <div class="art">
+        <svg class="backdrop" viewBox="0 0 640 530" aria-hidden="true">
+          <path d="M61 295C43 248 55 196 116 170C122 101 169 60 238 71C285 2 359 4 414 55C483 23 551 65 553 138C628 159 652 234 608 292C658 361 623 425 548 439C534 504 461 520 398 496C341 553 265 522 233 497C167 524 95 489 94 431C13 421-1 342 61 295Z"/>
+        </svg>
+        <img src="./assets/mascot.webp" fetchpriority="high" width="1402" height="1122" alt="拿着遥控器的 MisaTV 看板娘，身旁是薄荷绿电视和打盹的黑猫">
+      </div>
+    </section>
+
+    <section class="features" id="features" aria-label="功能亮点">
+      <a class="feature library" href="#sources">
+        <div><h2>片库随心搭</h2><p>从本地文件到家庭服务器，<br>喜欢的影片放在一起。</p></div>
+        <img src="./assets/library.svg" alt="" width="150" height="150">
+        <span><svg><use href="#i-right"/></svg></span>
+      </a>
+      <a class="feature screens" href="#pair">
+        <div><h2>手机选，电视看</h2><p>手机扫码配对，直接搜片，<br>还能给电视发字幕。</p></div>
+        <img src="./assets/screens.svg" alt="" width="150" height="150">
+        <span><svg><use href="#i-right"/></svg></span>
+      </a>
+      <a class="feature privacy" href="#data">
+        <div><h2>数据留在本机</h2><p>无需注册，收藏和观看记录<br>默认保存在你的设备上。</p></div>
+        <img src="./assets/privacy.svg" alt="" width="150" height="150">
+        <span><svg><use href="#i-right"/></svg></span>
+      </a>
+    </section>
+
+    <section class="downloads section" id="download" aria-labelledby="download-title">
+      <div class="section-heading">
+        <h2 id="download-title">下载 MisaTV</h2>
+        <a class="link" href="https://github.com/yagami-hue/MisaTV/releases" target="_blank" rel="noopener">全部版本<svg class="out"><use href="#i-external"/></svg></a>
+      </div>
+      <div class="picker">
+        <div class="choices" aria-label="下载平台">
+          <a href="#windows" data-system="windows"><svg><use href="#i-windows"/></svg>Windows</a>
+          <a href="#macos" data-system="macos"><svg><use href="#i-macos"/></svg>macOS</a>
+          <a href="#android" data-system="android"><svg><use href="#i-android"/></svg>Android</a>
+          <a href="#tv" data-system="tv"><svg><use href="#i-tv"/></svg>Android TV</a>
+        </div>
+        <div class="packages">
+          <article id="windows">
+            <div class="package-info">
+              <h3>Windows 便携版</h3>
+              <p class="target">Windows 10 及以上 · x64</p>
+              <p>将 ZIP 完整解压到可写目录，打开 <code>MisaTV.exe</code>。升级时先退出程序，保留原目录中的 <code>userdata</code> 文件夹。</p>
+            </div>
+            <a class="button primary" data-asset="windows-x64.zip" href="https://github.com/yagami-hue/MisaTV/releases/latest"><svg><use href="#i-download"/></svg>下载 ZIP</a>
+          </article>
+          <article id="macos">
+            <div class="package-info">
+              <h3>macOS 版</h3>
+              <p class="target">macOS 12 及以上 · Apple Silicon</p>
+              <p>解压 ZIP 后，将 MisaTV 拖到「应用程序」。部分订阅所需的运行环境需要另行准备。</p>
+            </div>
+            <a class="button primary" data-asset="macos-arm64.zip" href="https://github.com/yagami-hue/MisaTV/releases/latest"><svg><use href="#i-download"/></svg>下载 ZIP</a>
+          </article>
+          <article id="android">
+            <div class="package-info">
+              <h3>Android 全功能版</h3>
+              <p class="target">手机和平板 · ARM64 · 建议 Android 10 及以上</p>
+              <p>在设备上打开下载的 APK，按提示安装。全功能版保留了完整界面和 Node.js 运行环境。</p>
+            </div>
+            <a class="button primary" data-asset="android-arm64.apk" href="https://github.com/yagami-hue/MisaTV/releases/latest"><svg><use href="#i-download"/></svg>下载 APK</a>
+          </article>
+          <article id="tv">
+            <div class="package-info">
+              <h3>Android TV 版</h3>
+              <p class="target">电视和机顶盒 · ARM64 或 32 位 ARM</p>
+              <p>启动后直接进入沉浸模式，支持遥控器操作。运行 32 位 ARM 系统的电视请选择 TV32，需要 Android 7.0 及以上。</p>
+            </div>
+            <div class="tv-actions">
+              <a class="button primary" data-asset="TV-arm64.apk" href="https://github.com/yagami-hue/MisaTV/releases/latest"><svg><use href="#i-download"/></svg>64 位 APK</a>
+              <a class="button tonal" data-asset="TV32-armeabi-v7a.apk" href="https://github.com/yagami-hue/MisaTV/releases/latest"><svg><use href="#i-download"/></svg>TV32 APK</a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="guide section" id="guide" aria-labelledby="guide-title">
+      <div>
+        <h2 id="guide-title">快速上手</h2>
+        <p>MisaTV 不内置影视源、直播源或解析接口。<br>请添加你有权使用的内容。</p>
+        <a class="link" href="https://github.com/yagami-hue/MisaTV#快速上手" target="_blank" rel="noopener">查看项目文档<svg class="out"><use href="#i-external"/></svg></a>
+      </div>
+      <div class="questions">
+        <details id="subscribe" open>
+          <summary>第一次打开，怎么添加订阅？<svg><use href="#i-expand"/></svg></summary>
+          <p>电脑和手机打开「设置 → 内容与订阅 → 导入源」，电视打开「设置 → 订阅配置 → 导入订阅」。粘贴订阅地址或选择本地配置，点「开始导入」。</p>
+        </details>
+        <details id="sources">
+          <summary>可以看自己的影片吗？<svg><use href="#i-expand"/></svg></summary>
+          <p>电脑和手机打开「追片 → 本地媒体库」，电视打开「设置 → 网盘与下载 → 媒体库」。在「本地视频」中添加文件夹，或切到「媒体服务器」连接 Emby、Jellyfin。</p>
+        </details>
+        <details id="pair">
+          <summary>怎么用手机帮电视搜片？<svg><use href="#i-expand"/></svg></summary>
+          <p>让手机和电视接入同一可信局域网。在电视上打开「设置 → 订阅配置 → 手机协助」，开启会话并用手机扫码配对。用手机浏览器输入片名，或发送字幕和播放地址，再到电视上确认。</p>
+        </details>
+        <details id="data">
+          <summary>观看记录存在哪里？<svg><use href="#i-expand"/></svg></summary>
+          <p>收藏、历史记录和订阅配置默认保存在当前设备。家人可以使用不同的成员档案，分别记录各自的观看进度。换机或重装前，请先在设置中导出备份。</p>
+        </details>
+        <details id="edition">
+          <summary>电视版和全功能版有什么区别？<svg><use href="#i-expand"/></svg></summary>
+          <p>电视版专为遥控器和大屏设计，精简了 Node.js 和「一起看」等功能。两个版本可以在同一设备上安装，数据各自保存。升级时请沿用原来的包类型。</p>
+        </details>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap">
+      <div><a class="brand" href="#home"><img src="./assets/app-icon.png" alt="" width="34" height="34">MisaTV</a>
+        <p>基于 Flutter 构建 · 代码以 <a href="https://github.com/yagami-hue/MisaTV/blob/main/LICENSE">GPL-3.0</a> 开源 · <a href="https://github.com/yagami-hue/MisaTV#许可">资源许可</a></p>
+      </div>
+      <div class="links">
+        <a href="https://github.com/yagami-hue/MisaTV">GitHub</a>
+        <a href="https://github.com/yagami-hue/MisaTV/issues">反馈问题</a>
+        <a href="https://t.me/MisaTV1">更新通知</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
