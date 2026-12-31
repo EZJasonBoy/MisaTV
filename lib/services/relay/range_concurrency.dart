@@ -77,6 +77,8 @@ class RangeConcurrency {
 
   final _closed = Completer<void>();
   Completer<void>? _changed;
+  int? remembered;
+  String adjustment = '初始预读';
   int get width => _width;
   int _width = 2, _ceiling = 6, _busy = 0, _pauseUntil = 0;
   int _from = -1, _bytes = 0, _holdUntil = 0;
@@ -95,7 +97,8 @@ class RangeConcurrency {
     final stable = h.stable;
     if (stable == null) return;
     _startup = false;
-    _set(min(stable, _ceiling));
+    remembered = min(stable, _ceiling);
+    _set(remembered!, '沿用上集并发');
   }
 
   void _remember(int n) {
@@ -131,7 +134,7 @@ class RangeConcurrency {
           // 拖动或背压导致的空闲不计入测速，放弃尚未确认的试升档。
           _from = -1;
           _bytes = 0;
-          if (_before != null) _set(_lower(width));
+          if (_before != null) _set(_lower(width), '暂停后恢复已验证并发');
           _before = _lastAhead = null;
           _pressure = 0;
         }
@@ -148,7 +151,8 @@ class RangeConcurrency {
     _changed = null;
   }
 
-  void _set(int n) {
+  void _set(int n, String reason) {
+    adjustment = reason;
     _from = -1;
     _bytes = 0;
     _pressure = 0;
@@ -180,7 +184,7 @@ class RangeConcurrency {
         _ceiling = hint.ceiling;
         _remember(_ceiling);
       }
-      _set(_ceiling);
+      _set(_ceiling, 'HTTP 429 限流退避');
     }
     _pauseUntil = max(_pauseUntil, now + max(250000, delay.inMicroseconds));
   }
@@ -194,7 +198,7 @@ class RangeConcurrency {
     if (_startup) {
       // 初始两路，首个非探测块完成后恢复三路，第一批不作为测速基准。
       _startup = false;
-      _set(3);
+      _set(3, '常规预读');
       return;
     }
     _bytes += bytes;
@@ -217,7 +221,7 @@ class RangeConcurrency {
     _before = null;
     if (previous != null && speed < previous * 1.20) {
       _holdUntil = now + 5000000;
-      _set(_lower(width));
+      _set(_lower(width), '增速不足 20%，回退');
       _remember(width);
       final h = _hint;
       if (h != null) {
@@ -233,7 +237,7 @@ class RangeConcurrency {
     }
     if (buffer >= 5 && width > 2) {
       _holdUntil = now + 1500000;
-      _set(_lower(width));
+      _set(_lower(width), '缓冲充足，降低并发');
       _remember(width);
       return;
     }
@@ -250,12 +254,12 @@ class RangeConcurrency {
     }
     // 上集主动降档时可先恢复三路，必须再观察一次才继续上调。
     if (width == 2 && _ceiling >= 3) {
-      _set(3);
+      _set(3, '缓冲不足，恢复常规预读');
       _pressure = 1;
       return;
     }
     if (++_pressure < 2) return;
     _before = speed;
-    _set(min(_ceiling, width == 4 ? 6 : width + 1));
+    _set(min(_ceiling, width == 4 ? 6 : width + 1), '缓冲持续不足，试升并发');
   }
 }

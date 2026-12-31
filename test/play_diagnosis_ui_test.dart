@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:kniephos/services/relay/vod_transfer.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +11,53 @@ import 'package:kniephos/ui/widgets/play_diagnosis_panel.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('诊断取流只在查看期间刷新，退出停止轮询', (tester) async {
+    final recorder = PlayDiagnosisRecorder();
+    final request = recorder.beginRequest(
+      kind: PlayKind.vod,
+      platform: PlayPlatform.windows,
+      kernel: PlayKernel.fvpLibmdk,
+      startKind: PlayStartKind.cold,
+    );
+    final token = recorder.beginAttempt(request, lineRef: 'demo')!;
+    recorder.endAttempt(request, token, AttemptOutcome.success);
+    recorder.freezeStartup(request);
+    final transfer = VodTransfer()
+      ..mode = 'HTTP Range 并发预读'
+      ..active = 3
+      ..peak = 3;
+    var calls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PlayDiagnosisBody(
+            recorder: recorder,
+            sample: () {
+              calls++;
+              return (transfer: transfer, ahead: 4.2);
+            },
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('vod-transfer-live')), findsOneWidget);
+    expect(find.textContaining('在途请求 3 / 3'), findsOneWidget);
+    transfer.active = 0;
+    transfer.width = 2;
+    transfer.remembered = 2;
+    transfer.adjustment = 'HTTP 429 限流退避';
+    transfer.diskHits = 2;
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('在途请求 0 / 2'), findsOneWidget);
+    expect(find.textContaining('并发记忆 2 路'), findsOneWidget);
+    expect(find.textContaining('HTTP 429 限流退避'), findsOneWidget);
+    expect(find.textContaining('磁盘 2 次'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    final end = calls;
+    await tester.pump(const Duration(seconds: 3));
+    expect(calls, end);
+  });
 
   testWidgets('诊断面板成功路径：首屏摘要、展开详情、脱敏预览、复制、清空', (tester) async {
     var nowUs = 0;

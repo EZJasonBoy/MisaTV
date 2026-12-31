@@ -4,22 +4,30 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app.dart';
+import '../../services/relay/vod_transfer.dart';
 import '../../models/site_config.dart';
 import '../../services/diagnostics/play_diagnosis.dart';
 import '../../services/matching/source_ranking.dart';
 import '../pages/player/player_sheet.dart';
 
+typedef TransferSample = ({VodTransfer transfer, double? ahead})? Function();
+
 /// 播放器「本次播放诊断」浮层（点播 / 直播共用）。
 Future<void> showPlayDiagnosisSheet(
   BuildContext context, {
   PlayDiagnosisRecorder? recorder,
+  TransferSample? sample,
   String memberKey = 'default',
 }) {
   final target = recorder ?? PlayDiagnosisRecorder.instance;
   return showPlayerSheet<void>(
     context,
     title: '本次播放诊断',
-    builder: (ctx) => PlayDiagnosisBody(recorder: target, memberKey: memberKey),
+    builder: (ctx) => PlayDiagnosisBody(
+      recorder: target,
+      memberKey: memberKey,
+      sample: sample,
+    ),
   );
 }
 
@@ -28,10 +36,12 @@ class PlayDiagnosisBody extends StatefulWidget {
   const PlayDiagnosisBody({
     super.key,
     required this.recorder,
+    this.sample,
     this.memberKey = 'default',
   });
 
   final PlayDiagnosisRecorder recorder;
+  final TransferSample? sample;
   final String memberKey;
 
   @override
@@ -204,6 +214,11 @@ class _PlayDiagnosisBodyState extends State<PlayDiagnosisBody> {
             ),
           ),
           const SizedBox(height: 10),
+          if (report.kind == PlayKind.vod && widget.sample != null)
+            _TransferSection(
+              sample: widget.sample!,
+              bitrate: report.attempts.lastOrNull?.mediaBitrateBps,
+            ),
           Text('分段耗时', style: theme.textTheme.labelLarge),
           const SizedBox(height: 4),
           for (final entry in report.stages.entries)
@@ -729,4 +744,84 @@ bool _unevenCadence(double? fps, double? hz) {
   if (fps == null || hz == null || fps < 1 || hz < 1) return false;
   final ratio = hz / fps;
   return (ratio - ratio.round()).abs() > 0.01;
+}
+
+/// Poll only this section while the existing diagnosis sheet is mounted.
+class _TransferSection extends StatefulWidget {
+  const _TransferSection({required this.sample, this.bitrate});
+  final TransferSample sample;
+  final int? bitrate;
+  @override
+  State<_TransferSection> createState() => _TransferSectionState();
+}
+
+class _TransferSectionState extends State<_TransferSection> {
+  late final Timer timer;
+  @override
+  void initState() {
+    super.initState();
+    timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final data = widget.sample();
+    if (data == null) return const SizedBox.shrink();
+    final t = data.transfer;
+    String mib(num n) => (n / 1048576).toStringAsFixed(2);
+    final buffering = data.ahead;
+    final bitrate = widget.bitrate;
+    final parallel = t.parallel;
+    return Padding(
+      key: const Key('vod-transfer-live'),
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '实时取流 · ${t.mode}',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          if (t.reason.isNotEmpty) Text(t.reason),
+          if (parallel)
+            Text(
+              '在途请求 ${t.active} / ${t.width}  ·  峰值 ${t.peak}  ·  重试 ${t.retries}',
+            ),
+          if (parallel)
+            Text(
+              '${t.remembered == null ? "未沿用历史并发" : "并发记忆 ${t.remembered} 路"}  ·  ${t.adjustment}',
+            ),
+          if (!t.mode.startsWith('HLS') && !t.mode.startsWith('DASH'))
+            Text(
+              '近 2 秒下载 ${mib(t.bytesPerSecond)} MiB/s  ·  已收 ${mib(t.networkBytes)} MiB',
+            ),
+          if (buffering != null || (bitrate ?? 0) > 0)
+            Text(
+              [
+                if (buffering != null) '已缓冲 ${buffering.toStringAsFixed(1)} 秒',
+                if (bitrate != null && bitrate > 0)
+                  '片源码率 ${(bitrate / 1000000).toStringAsFixed(2)} Mb/s',
+              ].join('  ·  '),
+            ),
+          if (parallel) ...[
+            Text('磁盘缓存  ${t.disk}  ·  累计写入 ${mib(t.storedBytes)} MiB'),
+            Text(
+              '块命中率 ${t.hitRate}  ·  内存 ${t.memoryHits} 次  ·  磁盘 ${t.diskHits} 次',
+            ),
+          ] else if (!t.mode.startsWith('HLS') && !t.mode.startsWith('DASH'))
+            Text(
+              '缓存  ${t.sequentialWriter ? '已启用顺序写入' : t.disk}  ·  命中 ${t.sequentialHits} 次',
+            ),
+        ],
+      ),
+    );
+  }
 }

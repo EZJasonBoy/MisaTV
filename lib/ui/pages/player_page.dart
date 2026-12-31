@@ -6553,8 +6553,31 @@ class _PlayerPageState extends State<PlayerPage>
         displayRefreshHz: View.of(context).display.refreshRate,
       );
     }
+    final observed = _controller;
+    final transfer = observed == null || _ephemeral || _live
+        ? null
+        : LocalRelay.instance.vodTransfer(observed.dataSource);
     await showPlayDiagnosisSheet(
       context,
+      sample: transfer == null
+          ? null
+          : () {
+              if (!mounted ||
+                  _exiting ||
+                  !identical(_controller, observed) ||
+                  _ephemeral ||
+                  _live ||
+                  !identical(
+                    transfer,
+                    LocalRelay.instance.vodTransfer(observed!.dataSource),
+                  )) {
+                return null;
+              }
+              return (
+                transfer: transfer,
+                ahead: _bufferedAhead(observed.value),
+              );
+            },
       recorder: PlayDiagnosisRecorder.instance,
       memberKey: _app.activeMemberKey,
     );
