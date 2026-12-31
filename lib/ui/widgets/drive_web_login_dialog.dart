@@ -18,7 +18,7 @@ import 'drive_cookie_dialog.dart';
 import 'spider_dialog_view.dart';
 import 'uc_tv_login_dialog.dart';
 
-/// Routes source-native Windows playback authorization dialogs through the shared Flutter bridge.
+/// Routes source-native desktop playback authorization dialogs through the shared Flutter bridge.
 void installSpiderDriveLogin([GlobalKey<NavigatorState>? navigatorKey]) {
   setSpiderPlaybackDialogPresenter((event, host, dismissed) async {
     final navigator = (navigatorKey ?? appNavigatorKey).currentState;

@@ -105,7 +105,7 @@ class JarSpiderService {
 
   void setServePoolSize(int value) {}
 
-  bool supportsWindowsNativePlaybackScan(String flag) => false;
+  bool supportsNativePlaybackScan(String flag) => false;
 
   String globalJar = '';
 

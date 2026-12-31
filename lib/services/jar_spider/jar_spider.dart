@@ -27,6 +27,7 @@ import '../bundled_runtime.dart';
 import '../drive/baidu_native.dart';
 import '../drive/drive_descriptor.dart';
 import '../drive/drive_ext.dart';
+import '../drive/drive_line_hint.dart' show quarkLinePattern;
 import '../drive/quark_guest.dart';
 import '../drive/quark_native.dart';
 import '../drive/uc_guest.dart';
@@ -907,6 +908,36 @@ class JarSpiderService {
     );
   }
 
+  @visibleForTesting
+  static Future<String?> boundQuarkUrl(
+    String id,
+    String flag,
+    Map<String, String> Function() tokens,
+  ) async {
+    final relay = LocalRelay.instance;
+    final cookie = (tokens()['quark'] ?? '').trim();
+    if (!relay.running ||
+        cookie.isEmpty ||
+        !quarkLinePattern.hasMatch(flag) ||
+        looksLikeUcCompound(id)) {
+      return null;
+    }
+    final ref = extractQuarkShare(id, flag: flag);
+    if (ref == null ||
+        ref.fileId.isEmpty ||
+        ref.fileToken.isEmpty ||
+        RegExp(r'^\d+$').hasMatch(ref.pwdId)) {
+      return null;
+    }
+    final link = await resolveQuarkDirect(id, cookie: cookie, flag: flag);
+    if (!link.ok ||
+        !relay.running ||
+        (tokens()['quark'] ?? '').trim() != cookie) {
+      return null;
+    }
+    return relay.playUrl(link.url, headers: link.headers, provider: 'quark');
+  }
+
   Future<PlayResult?> _resolveNativeQuarkFallback(
     String flag,
     String id,
@@ -930,20 +961,27 @@ class JarSpiderService {
     return null;
   }
 
-  bool _usesWindowsNativePlaybackScan(String flag) {
-    if (!Platform.isWindows || _spiderPlaybackDialogPresenter == null) {
-      return false;
+  @visibleForTesting
+  static bool supportsPlaybackScanLine(
+    String flag, {
+    required bool windows,
+    required bool macOS,
+  }) {
+    if (windows || macOS) {
+      if (quarkLinePattern.hasMatch(flag)) return true;
     }
-    final lower = flag.toLowerCase();
-    final quark =
-        flag.contains('夸父') || flag.contains('夸克') || lower.contains('quark');
-    final ucSmart = RegExp(r'(优汐|uc).*智', caseSensitive: false).hasMatch(flag);
-    return quark || ucSmart;
+    return windows &&
+        RegExp(r'(优汐|uc).*智', caseSensitive: false).hasMatch(flag);
   }
 
-  /// Whether this Windows JAR line can show the source's own playback QR route.
-  bool supportsWindowsNativePlaybackScan(String flag) =>
-      _usesWindowsNativePlaybackScan(flag);
+  /// The source may request a QR login even with a bound drive account.
+  bool supportsNativePlaybackScan(String flag) =>
+      _spiderPlaybackDialogPresenter != null &&
+      supportsPlaybackScanLine(
+        flag,
+        windows: Platform.isWindows,
+        macOS: Platform.isMacOS,
+      );
 
   String _playbackScanSourceKey(SourceBean site) {
     final ext = enrichSpiderExt(site.ext, driveTokens?.call() ?? const {});
@@ -958,7 +996,7 @@ class JarSpiderService {
     bool retryAuth = true,
   }) {
     final sourceKey = _playbackScanSourceKey(site);
-    final scanRequest = _usesWindowsNativePlaybackScan(flag);
+    final scanRequest = supportsNativePlaybackScan(flag);
     final previous = _activePlaybackScanAttempt;
     final serialize =
         scanRequest ||
@@ -1003,7 +1041,7 @@ class JarSpiderService {
     List<String> vipFlags = const [],
     bool retryAuth = true,
   }) async {
-    final interactiveScan = _usesWindowsNativePlaybackScan(flag);
+    final interactiveScan = supportsNativePlaybackScan(flag);
     final sourceKey = _playbackScanSourceKey(site);
     final scanAttempt = _PlaybackScanAttempt(
       sourceKey: sourceKey,
@@ -1021,6 +1059,13 @@ class JarSpiderService {
     }
     if (scanAttempt.cancelled) {
       return PlayResult(url: '', flag: flag, message: '播放已取消');
+    }
+    if (Platform.isMacOS && quarkLinePattern.hasMatch(flag)) {
+      final url = await boundQuarkUrl(id, flag, driveTokens ?? () => const {});
+      if (scanAttempt.cancelled) {
+        return PlayResult(url: '', flag: flag, message: '播放已取消');
+      }
+      if (url != null) return PlayResult(url: url, flag: flag);
     }
     String? reusedText;
     if (interactiveScan) {
@@ -1136,7 +1181,7 @@ class JarSpiderService {
     // 常驻 JVM 只在 init 读一次 cookie，且 `__puus` 会过期；先按 winbox 的方式刷新会话
     // （夸克 `/member` 补发新的 `__puus`，判定访客时直接清空凭据），再重写 cookie 文件、
     // 重置蜘蛛进程后重试一次。
-    final authProvider = _authProviderOf(result, flag: flag);
+    final authProvider = authProviderOf(result, flag: flag);
     if (retryAuth && authProvider != null && !scanAttempt.cancelled) {
       var bound = (driveTokens?.call()[authProvider] ?? '').trim();
       if (bound.isNotEmpty) {
@@ -1631,7 +1676,7 @@ class JarSpiderService {
 
   String? _driveProviderFromFlag(String flag) {
     final lower = flag.toLowerCase();
-    if (flag.contains('夸克') || lower.contains('quark')) return 'quark';
+    if (quarkLinePattern.hasMatch(flag)) return 'quark';
     if (flag.contains('UC') || lower.contains('uc')) return 'uc';
     if (flag.contains('百度') || lower.contains('baidu')) return 'baidu';
     if (_looksLikeBiliFlag(flag)) return 'bili';
@@ -2121,7 +2166,8 @@ class JarSpiderService {
   }
 
   /// 播放结果里的「缺少网盘凭据 / 网盘接口失效」提示 → provider（已绑定才重试）。
-  String? _authProviderOf(PlayResult result, {String flag = ''}) {
+  @visibleForTesting
+  String? authProviderOf(PlayResult result, {String flag = ''}) {
     if (result.url.trim().isNotEmpty) return null;
     final message = result.message.trim();
     if (message.isEmpty) return null;
@@ -2129,7 +2175,7 @@ class JarSpiderService {
     // 夸克 download 接口 404：常驻 JVM 的 flush 可能把好 cookie 降级成访客态，
     // 换一只 JVM 重读种子 cookie 后重解析往往能恢复（分享真的失效时也就多试一次）。
     final quarkDownload404 =
-        (message.contains('夸克') || lower.contains('quark')) &&
+        quarkLinePattern.hasMatch(message) &&
         (message.contains('HTTP 404') || lower.contains('http 404')) &&
         (message.contains('download') || message.contains('下载'));
     if (quarkDownload404) return 'quark';
@@ -2152,7 +2198,7 @@ class JarSpiderService {
 
   String? _driveProviderFromMessage(String message) {
     final lower = message.toLowerCase();
-    if (message.contains('夸克') || lower.contains('quark')) return 'quark';
+    if (quarkLinePattern.hasMatch(message)) return 'quark';
     if (message.contains('百度') || lower.contains('baidu')) return 'baidu';
     if (message.contains('115')) return '115';
     if (_looksLikeBiliFlag(message)) return 'bili';
@@ -4964,7 +5010,7 @@ class JarSpiderService {
         scanAttempt != null &&
         method == 'playerContent' &&
         args.isNotEmpty &&
-        _usesWindowsNativePlaybackScan(args.first);
+        supportsNativePlaybackScan(args.first);
     final persistSpiderPreferences = _persistSpiderPreferences(classpath);
     final argv = <String>[
       '-noverify',

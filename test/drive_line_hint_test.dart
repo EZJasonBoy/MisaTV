@@ -1,7 +1,54 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kniephos/models/vod.dart';
+import 'package:kniephos/services/jar_spider/jar_spider.dart';
 import 'package:kniephos/services/drive/drive_line_hint.dart';
 
 void main() {
+  test('macOS 仅为夸克线路启用源扫码，Windows 保留 UC 智能线路', () {
+    bool onMac(String flag) => JarSpiderService.supportsPlaybackScanLine(
+      flag,
+      windows: false,
+      macOS: true,
+    );
+    bool onWindows(String flag) => JarSpiderService.supportsPlaybackScanLine(
+      flag,
+      windows: true,
+      macOS: false,
+    );
+    for (final flag in ['夸父原1', '夸克', 'Quark']) {
+      expect(onMac(flag), isTrue);
+      expect(onWindows(flag), isTrue);
+      expect(
+        JarSpiderService.supportsPlaybackScanLine(
+          flag,
+          windows: false,
+          macOS: false,
+        ),
+        isFalse,
+      );
+    }
+    expect(onMac('UC智能'), isFalse);
+    expect(onWindows('UC智能'), isTrue);
+    expect(onMac('普通'), isFalse);
+  });
+
+  test('夸父线路的登录提示归属夸克，已有播放地址时不触发刷新', () {
+    final service = JarSpiderService();
+    const failure = PlayResult(url: '', message: '未扫码登录');
+    expect(service.authProviderOf(failure, flag: '夸父'), 'quark');
+    expect(service.authProviderOf(failure, flag: '百度'), 'baidu');
+    expect(service.authProviderOf(failure, flag: '普通'), isNull);
+    expect(
+      service.authProviderOf(
+        const PlayResult(url: 'https://example.org/movie', message: '未扫码登录'),
+        flag: '夸父',
+      ),
+      isNull,
+    );
+    expect(driveHintFromFlag('夸父原画')?.provider, 'quark');
+    expect(driveHintFromMessage('夸父未扫码登录')?.provider, 'quark');
+  });
+
   group('driveHintFromFlag', () {
     test('扫码登录的三家都能识别', () {
       final quark = driveHintFromFlag('夸克原画');

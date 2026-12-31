@@ -34,6 +34,8 @@ import 'vod_transfer.dart';
 
 part 'http_range_buffer.dart';
 
+typedef _PlayAccount = ({String provider, String owner, String credential});
+
 /// 本地 9978 中继：`/play` / `/file` / `/pkg` / `/img` / `/bt` / `/proxy?do=live`。
 ///
 /// 与旧版 Electron 版保持同端口、同路由口径。播放时：
@@ -130,8 +132,11 @@ class LocalRelay {
   /// FFmpeg 的 `MAX_URL_SIZE`（4096）。内置 fvp 用 Dart HttpClient 能忍，
   /// 外部 MPV 走 FFmpeg 会直接报「URL too long」打不开。token 只在 JVM /
   /// Dart 进程内存里，URL 保持短小。
-  final Map<String, Map<String, String>> _playHeaderSets = {};
-  final Map<String, String> _playHeaderTokens = {};
+  final Map<String, ({Map<String, String> headers, _PlayAccount? account})>
+  _playHeaderSets = {};
+  final Map<(_PlayAccount?, String), String> _playHeaderTokens = {};
+  // 账号引用被清理后仍能辨认，避免回退为无请求头的普通地址。
+  static const _accountHeaderPrefix = 'a';
   int _playHeaderSeq = 0;
   static const _playHeaderMax = 400;
 
@@ -782,6 +787,19 @@ class LocalRelay {
   /// Cookie；清掉后由新会话重新学习。
   void clearPlaySession([String? provider]) {
     _rangeHistory.clear(provider);
+    // 同时撤销普通 /play、外部播放器和分片持有的请求头引用。
+    // 即使稍后用同一份凭据重新登录，也不能复活已发出的地址。
+    _playHeaderTokens.removeWhere((key, token) {
+      final account = key.$1;
+      if (account == null ||
+          (provider != null &&
+              provider.isNotEmpty &&
+              account.provider != provider)) {
+        return false;
+      }
+      _playHeaderSets.remove(token);
+      return true;
+    });
     _vod.removeWhere((_, b) {
       if (provider != null && provider.isNotEmpty && b.provider != provider) {
         return false;
@@ -816,7 +834,10 @@ class LocalRelay {
     // 提示仅用于本地路由，不能修改带签名的源地址或传给分片。
     if (hls) query['hls'] = '1';
     if (externalMkv) query['externalMkv'] = '1';
-    final headerToken = _rememberPlayHeaders(headers);
+    final headerToken = _rememberPlayHeaders(
+      headers,
+      guest || _liveOnly ? null : _playAccount(provider),
+    );
     if (headerToken.isNotEmpty) query['hk'] = headerToken;
     // ★ 游客（免登录）直链不能带账号 Cookie：只打 `ng` 标记，绝不写 `ck`。
     if (guest || _liveOnly) {
@@ -866,20 +887,41 @@ class LocalRelay {
     return token;
   }
 
+  // 夸克直链的请求头可能包含 CDN 补发的 Cookie，和解析时的账号一起保存。
+  _PlayAccount? _playAccount(String provider) {
+    if (provider != 'quark') return null;
+    final credential = (_driveTokens()[provider] ?? '').trim();
+    if (credential.isEmpty) return null;
+    return (
+      provider: provider,
+      owner: cacheOwnerProvider?.call() ?? '',
+      credential: credential,
+    );
+  }
+
   /// 相同请求头复用同一个 token：m3u8 的每个分片都会调用 [playUrl]，
   /// 不能为每个分片生成新 token，否则内存会被几百个相同的头集合撑大。
-  String _rememberPlayHeaders(Map<String, String> headers) {
-    if (headers.isEmpty) return '';
+  String _rememberPlayHeaders(
+    Map<String, String> headers,
+    _PlayAccount? account,
+  ) {
+    if (headers.isEmpty && account == null) return '';
     final signature = headers.entries
         .map((e) => '${e.key.toLowerCase()}\u0001${e.value}')
         .join('\u0002');
-    final existing = _playHeaderTokens[signature];
+    final key = (account, signature);
+    final existing = _playHeaderTokens[key];
     if (existing != null && _playHeaderSets.containsKey(existing)) {
       return existing;
     }
-    final token = 'h${_playHeaderSeq++}';
-    _playHeaderTokens[signature] = token;
-    _playHeaderSets[token] = Map<String, String>.from(headers);
+    final token = account == null
+        ? 'h${_playHeaderSeq++}'
+        : '$_accountHeaderPrefix${_newAccessToken()}';
+    _playHeaderTokens[key] = token;
+    _playHeaderSets[token] = (
+      headers: Map<String, String>.from(headers),
+      account: account,
+    );
     if (_playHeaderTokens.length > _playHeaderMax) {
       final oldest = _playHeaderTokens.keys.first;
       final oldToken = _playHeaderTokens.remove(oldest);
@@ -1102,6 +1144,7 @@ class LocalRelay {
     }
     final provider = guest ? '' : (query['ck'] ?? '').trim();
     final headers = jvm?.headers ?? _headersFromQuery(query, provider);
+    if (headers == null) return _text(res, 403, '播放会话已失效');
     // ★ 百度 dlink 的防盗链按 UA 判定：浏览器 UA 恒定 403 31326/user is not authorized
     //   （winbox 真机实证），必须用网盘客户端 UA。jar 有时只给浏览器 UA，这里强制纠正。
     final targetUri = Uri.tryParse(target);
@@ -3168,6 +3211,7 @@ class LocalRelay {
     }
     final provider = (q['ck'] ?? q['provider'] ?? '').trim();
     final headers = _headersFromQuery(q, provider);
+    if (headers == null) return _text(res, 403, '播放会话已失效');
     if (_headerValue(headers, HttpHeaders.userAgentHeader).isEmpty) {
       headers[HttpHeaders.userAgentHeader] =
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
@@ -3412,7 +3456,7 @@ class LocalRelay {
     headers[name] = value;
   }
 
-  Map<String, String> _headersFromQuery(
+  Map<String, String>? _headersFromQuery(
     Map<String, String> query,
     String provider,
   ) {
@@ -3420,7 +3464,12 @@ class LocalRelay {
     final headerToken = (query['hk'] ?? '').trim();
     if (headerToken.isNotEmpty) {
       final stored = _playHeaderSets[headerToken];
-      if (stored != null) headers.addAll(stored);
+      // 账号请求头被清除或淘汰时必须拒绝，不能退回到当前账号继续取旧链接。
+      if (headerToken.startsWith(_accountHeaderPrefix) &&
+          (stored == null || stored.account != _playAccount(provider))) {
+        return null;
+      }
+      if (stored != null) headers.addAll(stored.headers);
     }
     // 兼容旧格式（ua / referer / cookie / h）直接放在 query 里的地址。
     final ua = (query['ua'] ?? '').trim();

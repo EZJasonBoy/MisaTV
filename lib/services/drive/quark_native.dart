@@ -19,6 +19,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'drive_descriptor.dart';
+import 'drive_line_hint.dart' show quarkLinePattern;
 import 'drive_guest.dart' show GuestShareFile;
 import 'quark_session_io.dart' show mergeSetCookies, sanitizeCookie;
 
@@ -43,7 +44,6 @@ const _maxPages = 10;
 /// 极端样本会几十秒才失败；这里给整体预算，超了就用手上已列到的文件匹配。
 const _maxTotalPages = 60;
 
-final _quarkFlagRe = RegExp(r'夸父|夸克|quark', caseSensitive: false);
 final _digitsRe = RegExp(r'^\d+$');
 final _fidBadRe = RegExp(r'[/:?]');
 
@@ -99,13 +99,23 @@ bool looksLikeQuarkShare(String text, {String flag = ''}) {
 ///     这是 fty 系（玩偶哥哥等）最常见的形态；
 ///   · 分享链接 `pan.quark.cn/s/<id>`（无内层 fid，需要列目录）。
 QuarkShareRef? extractQuarkShare(String text, {String flag = ''}) {
+  bool otherDrive(Map<String, dynamic> data) {
+    for (final key in const ['drive', 'provider', 'site']) {
+      final provider = _str(data[key]).trim().toLowerCase();
+      if (provider.isNotEmpty && provider != 'quark') return true;
+    }
+    return false;
+  }
+
   final desc = parseDriveDescriptor(text);
   if (desc != null) {
+    if (otherDrive(desc.data)) return null;
     if (desc.provider != 'quark') return null;
     final pwdId = descriptorField(desc.data, <String>[
       'shareId',
       'pwdId',
       'sId',
+      'pwd_id',
     ]);
     if (pwdId.isEmpty) return null;
     return QuarkShareRef(
@@ -118,6 +128,7 @@ QuarkShareRef? extractQuarkShare(String text, {String flag = ''}) {
         'fileToken',
         'share_fid_token',
         'fid_token',
+        'shareFidToken',
       ]),
       dirFid: descriptorField(desc.data, <String>['pdir_fid', 'pdirFid']),
       name: descriptorField(desc.data, <String>[
@@ -126,20 +137,19 @@ QuarkShareRef? extractQuarkShare(String text, {String flag = ''}) {
         'file_name',
         'vodName',
       ]),
-      stoken: descriptorField(desc.data, <String>['stoken']),
+      stoken: descriptorField(desc.data, <String>['stoken', 'sToken']),
     );
   }
 
   // 集参数 JSON（fty 系壳）：只有明确是夸克线路时才解释，
   // 否则会把同一批 id 里的百度 / UC 分享误当夸克。
-  if (_quarkFlagRe.hasMatch(flag) || flag.isEmpty) {
+  if (quarkLinePattern.hasMatch(flag) || flag.isEmpty) {
     try {
       final d = _asMap(jsonDecode(text.trim()));
       if (d != null) {
-        final sid = _str(d['sId']).isNotEmpty
-            ? _str(d['sId'])
-            : _str(d['pwd_id']);
-        final fid = _str(d['fid']);
+        if (otherDrive(d)) return null;
+        final sid = descriptorField(d, ['sId', 'pwd_id', 'shareId', 'pwdId']);
+        final fid = descriptorField(d, ['fid', 'fileId', 'fs_id']);
         if (sid.isNotEmpty &&
             _digitsRe.hasMatch(sid) == false &&
             !_fidBadRe.hasMatch(sid)) {
@@ -153,9 +163,12 @@ QuarkShareRef? extractQuarkShare(String text, {String flag = ''}) {
             pwdId: sid,
             passcode: passcode,
             fileId: fid,
-            fileToken: _str(d['share_fid_token']).isNotEmpty
-                ? _str(d['share_fid_token'])
-                : _str(d['shareFidToken']),
+            fileToken: descriptorField(d, [
+              'share_fid_token',
+              'shareFidToken',
+              'fileToken',
+              'fid_token',
+            ]),
             dirFid: _str(d['pdir_fid']),
             name: name,
             stoken: _str(d['sToken']).isNotEmpty
@@ -188,7 +201,7 @@ QuarkShareRef? extractQuarkShare(String text, {String flag = ''}) {
   //   13db5508613442d0fc3c3062d78986a4 (32 hex) → share_fid_token
   //   803858da27e1                       (12 hex) → pwd_id
   //   NmW+8Wgx3gA9eJotbpYaKEKf1oK9Bdakc…  → 文件名
-  if (_quarkFlagRe.hasMatch(flag)) {
+  if (quarkLinePattern.hasMatch(flag)) {
     final ref = _extractQuarkTilde(text);
     if (ref != null) return ref;
   }

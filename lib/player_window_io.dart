@@ -237,7 +237,9 @@ class _StandalonePlayerAppState extends State<_StandalonePlayerApp>
   @override
   void initState() {
     super.initState();
-    if (Platform.isWindows) installSpiderDriveLogin(_navigatorKey);
+    if (Platform.isWindows || Platform.isMacOS) {
+      installSpiderDriveLogin(_navigatorKey);
+    }
     windowManager.addListener(this);
   }
 

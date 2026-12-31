@@ -381,7 +381,8 @@ Future<void> _bootstrap(
 
   if (rootBuilder == null &&
       !kIsWeb &&
-      defaultTargetPlatform == TargetPlatform.windows) {
+      (defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.macOS)) {
     installSpiderDriveLogin();
   }
   runApp(KniephosApp(state: state, rootBuilder: rootBuilder));
