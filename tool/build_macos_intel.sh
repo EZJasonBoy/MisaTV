@@ -9,7 +9,7 @@ cd "$root"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/src"
-git archive HEAD -- lib macos assets pubspec.yaml pubspec.lock | tar -xf - -C "$work/src"
+git archive HEAD -- lib macos assets pubspec.yaml pubspec.lock tool/compile_android_cache.sh | tar -xf - -C "$work/src"
 cd "$work"
 fetch() {
   curl -fLsS --retry 3 --connect-timeout 30 "$1" -o "$2" || return 1
@@ -79,6 +79,14 @@ effc32018658bea09d1e08c7d1060ccad46c086960f583d07dd7ffe9c1172a47 org/slf4j/slf4j
 add5915e6acfc6ab5836e1fd8a5e21c6488536a8c1f21f386eeb3bf280b702d7 org/bouncycastle/bcprov-jdk18on/1.78.1/bcprov-jdk18on-1.78.1.jar
 6dc7464e3803648d3ff18a7359bab6adf079fcd8495b18991f6f5edcb8ac6e3b org/xerial/sqlite-jdbc/3.46.1.0/sqlite-jdbc-3.46.1.0.jar
 LIBS
+
+# 仅编译时使用两个固定版本的依赖，运行时仍由应用按需安装完整的 ARM 桥。
+for name in unidbg-android unidbg-api; do
+  curl -fLsS --retry 3 --connect-timeout 30 \
+    "https://repo.maven.apache.org/maven2/com/github/zhkl0228/$name/0.9.9/$name-0.9.9.jar" \
+    -o "$work/$name-0.9.9.jar"
+done
+bash src/tool/compile_android_cache.sh src "$work" "$rt"
 
 "$rt/node/bin/node" --version
 "$rt/jre/bin/java" -cp "$rt/d2j/*" com.googlecode.dex2jar.tools.Dex2jarCmd --help

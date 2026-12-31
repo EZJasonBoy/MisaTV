@@ -3788,6 +3788,30 @@ class JarSpiderService {
     return '${bridge.path};$spec';
   }
 
+  // 只覆盖已验证的 unidbg 版本。未附带兼容层的包照常使用原始 JVM 路径。
+  @visibleForTesting
+  static String? androidCacheBridge(List<String> jars, {required bool macOS}) {
+    if (!macOS ||
+        !jars.any((path) => p.basename(path) == 'unidbg-android-0.9.9.jar')) {
+      return null;
+    }
+    final dir = BundledRuntime.locate('android-cache');
+    if (dir == null) return null;
+    final dvm = p.join(
+      dir.path,
+      'com',
+      'github',
+      'unidbg',
+      'linux',
+      'android',
+      'dvm',
+    );
+    for (final name in ['StringObject', 'GuestCache']) {
+      if (!File(p.join(dvm, '$name.class')).existsSync()) return null;
+    }
+    return dir.path;
+  }
+
   /// 载荷快路径要挂的原生桥组件（未安装加固壳支持时 ready=false，保持原行为）。
   Future<({bool ready, List<String> classpath, List<String> props})>
   _payloadBridge({required String java, required String jvmDir}) async {
@@ -3801,10 +3825,14 @@ class JarSpiderService {
       }
       final bridge = await runtime.ensureBridgeJar();
       final cache = (await _cacheDir()).path;
+      final uniJars = await ArmBridgeRuntime.instance.jarPaths();
+      final shim = androidCacheBridge(uniJars, macOS: Platform.isMacOS);
       return (
         ready: true,
-        classpath: [bridge.path, ...await ArmBridgeRuntime.instance.jarPaths()],
+        classpath: [bridge.path, ?shim, ...uniJars],
         props: [
+          if (shim != null)
+            '-Dmisatv.androidCache=${Directory.systemTemp.absolute.path}',
           '-Dtvbox.native.backend=${Platform.isLinux ? 'unicorn2' : 'dynarmic'}',
           '-Dtvbox.native.work=${p.join(cache, 'native', 'work')}',
           '-Dtvbox.native.patch=${p.join(cache, 'native', 'patch')}',
@@ -4763,7 +4791,10 @@ class JarSpiderService {
       final uniJars = await ArmBridgeRuntime.instance.jarPaths();
       if (uniJars.isEmpty) throw SourceException('加固壳支持不完整，请重新安装应用后重试');
       final startedAt = DateTime.now().millisecondsSinceEpoch;
+      final shim = androidCacheBridge(uniJars, macOS: Platform.isMacOS);
       final nativeProps = [
+        if (shim != null)
+          '-Dmisatv.androidCache=${Directory.systemTemp.absolute.path}',
         '-Dtvbox.native.backend=${Platform.isLinux ? 'unicorn2' : 'dynarmic'}',
         '-Dtvbox.native.work=${p.join((await _cacheDir()).path, 'native', 'work')}',
         '-Dtvbox.native.patch=${p.join((await _cacheDir()).path, 'native', 'patch')}',
@@ -4776,6 +4807,7 @@ class JarSpiderService {
       final nativeClasspath = [
         ...await _baseShims(jvmDir),
         bridge.path,
+        ?shim,
         ...uniJars,
       ];
 

@@ -1,0 +1,1 @@
+StringObject.java adapted from unidbg-android 0.9.9 (zhkl0228/unidbg), Apache-2.0. Modified for private Android cache path translation on macOS.

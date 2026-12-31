@@ -186,6 +186,7 @@ mkdir -p "$RUNTIME_DIR/unidbg"
 for rel in "${UNIDBG_JARS[@]}"; do
   fetch_maven "$rel" "$RUNTIME_DIR/unidbg/$(basename "$rel")"
 done
+bash "$ROOT/tool/compile_android_cache.sh" "$ROOT" "$RUNTIME_DIR/unidbg" "$RUNTIME_DIR"
 unzip -l "$RUNTIME_DIR/unidbg/unidbg-unicorn2-0.9.9.jar" | grep -q 'natives/osx_arm64/' || fail "unidbg unicorn2 lacks osx_arm64 natives"
 unzip -l "$RUNTIME_DIR/unidbg/unidbg-dynarmic-0.9.9.jar" | grep -q 'natives/osx_arm64/' || fail "unidbg dynarmic lacks osx_arm64 natives"
 

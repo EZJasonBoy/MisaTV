@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/services/bundled_runtime.dart';
+import 'package:kniephos/services/jar_spider/jar_spider.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
@@ -26,6 +27,24 @@ void main() {
       });
       return dir;
     }
+
+    test('Android 缓存兼容层要求 macOS、匹配的 unidbg 和完整的两个类', () {
+      final previous = BundledRuntime.debugExeDir;
+      BundledRuntime.debugExeDir = tmp.path;
+      addTearDown(() => BundledRuntime.debugExeDir = previous);
+      String? probe({bool macOS = true, String version = '0.9.9'}) =>
+          JarSpiderService.androidCacheBridge([
+            'unidbg-android-$version.jar',
+          ], macOS: macOS);
+      const dir = 'com/github/unidbg/linux/android/dvm';
+      expect(probe(), isNull);
+      makeBundled('android-cache', {'$dir/StringObject.class': 'x'});
+      expect(probe(), isNull);
+      final shim = makeBundled('android-cache', {'$dir/GuestCache.class': 'x'});
+      expect(probe(macOS: false), isNull);
+      expect(probe(version: '0.9.10'), isNull);
+      expect(probe(), shim.path);
+    });
 
     test('随包目录不存在时 locate 返回 null', () {
       expect(BundledRuntime.locate('jre', exeDir: tmp.path), isNull);
