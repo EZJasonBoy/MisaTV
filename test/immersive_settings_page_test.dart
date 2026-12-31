@@ -20,6 +20,7 @@ import 'package:kniephos/ui/immersive/immersive_settings_widgets.dart';
 import 'package:kniephos/ui/immersive/immersive_tokens.dart';
 import 'package:kniephos/ui/immersive/immersive_widgets.dart';
 import 'package:kniephos/ui/immersive/settings/group_data.dart';
+import 'package:kniephos/ui/pages/settings_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Future<AppState> _app() async {
@@ -100,6 +101,51 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('当前版本'), findsOneWidget);
   });
+
+  for (final (label, page, size) in const [
+    ('手机', SettingsPage(), Size(390, 844)),
+    ('桌面', SettingsPage(), Size(1280, 960)),
+    ('大屏', ImmersiveSettingsPage(), Size(1280, 960)),
+  ]) {
+    testWidgets('$label设置的关于页分别打开官网、开源仓库和官方群组', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.reset);
+
+      const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final urls = <String>[];
+      messenger.setMockMethodCallHandler(launcher, (call) async {
+        expect(call.method, 'launch');
+        urls.add(call.arguments['url'] as String);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(launcher, null));
+
+      await tester.pumpWidget(_wrap(await _app(), page));
+      await tester.pumpAndSettle();
+      if (page is ImmersiveSettingsPage) {
+        await tester.scrollUntilVisible(
+          find.text('关于'),
+          400,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('关于'));
+      await tester.pumpAndSettle();
+      for (final title in ['官方网站', '开源仓库', '官方群组']) {
+        await tester.ensureVisible(find.text(title));
+        await tester.tap(find.text(title));
+        await tester.pumpAndSettle();
+      }
+      expect(urls, [
+        'https://yagami-hue.github.io/MisaTV/',
+        'https://github.com/yagami-hue/MisaTV',
+        'https://t.me/MisaTV1',
+      ]);
+    });
+  }
 
   testWidgets('大屏功能页：默认只展开一个分类，胶囊可切换', (tester) async {
     final app = await _app();

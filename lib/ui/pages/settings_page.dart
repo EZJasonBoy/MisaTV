@@ -2272,16 +2272,16 @@ class SettingsPageState extends State<SettingsPage> {
                           runSpacing: 8,
                           children: [
                             FilledButton.tonalIcon(
-                              onPressed: () => launchUrl(
-                                Uri.parse(
-                                  'https://github.com/yagami-hue/MisaTV',
-                                ),
-                              ),
-                              icon: const Icon(
-                                Icons.open_in_new_rounded,
-                                size: 16,
-                              ),
+                              onPressed: () =>
+                                  launchUrl(Uri.parse(kOfficialWebsiteUrl)),
+                              icon: const Icon(Icons.public_rounded, size: 16),
                               label: const Text('官方网站'),
+                            ),
+                            FilledButton.tonalIcon(
+                              onPressed: () =>
+                                  launchUrl(Uri.parse(kGithubRepoUrl)),
+                              icon: const Icon(Icons.code_rounded, size: 16),
+                              label: const Text('开源仓库'),
                             ),
                             FilledButton.tonalIcon(
                               onPressed: () =>

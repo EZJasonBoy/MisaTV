@@ -60,7 +60,14 @@ TvGroup aboutGroup(AppState app) => TvGroup(
       icon: Icons.public_rounded,
       title: '官方网站',
       run: (context) async {
-        await launchUrl(Uri.parse('https://github.com/yagami-hue/MisaTV'));
+        await launchUrl(Uri.parse(kOfficialWebsiteUrl));
+      },
+    ),
+    TvActionItem(
+      icon: Icons.code_rounded,
+      title: '开源仓库',
+      run: (context) async {
+        await launchUrl(Uri.parse(kGithubRepoUrl));
       },
     ),
     TvActionItem(
