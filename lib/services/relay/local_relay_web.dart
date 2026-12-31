@@ -1,3 +1,5 @@
+import 'vod_transfer.dart';
+
 /// Web 预览版没有本地 HTTP 服务；播放继续用原地址直连。
 class LocalRelay {
   LocalRelay._();
@@ -67,6 +69,7 @@ class LocalRelay {
     double? Function()? bufferAhead,
   }) => url;
   void resetRangeHistory() {}
+  VodTransfer? vodTransfer(String url) => null;
   void releaseVod(String? url) {}
   String playUrl(
     String url, {

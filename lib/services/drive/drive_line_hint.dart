@@ -52,12 +52,15 @@ class _HintRule {
   final bool optional;
 }
 
+/// 部分 JAR 使用「夸父」作为夸克线路名，传回源时仍须保留原始 flag。
+final quarkLinePattern = RegExp(r'夸父|夸克|quark', caseSensitive: false);
+
 /// 顺序即优先级：先认能扫码的三家，再认只能贴 Cookie 的站点。
 final _rules = <_HintRule>[
   _HintRule(
     'quark',
     driveProviderNames['quark']!,
-    ['夸克', RegExp('quark', caseSensitive: false)],
+    [quarkLinePattern],
     supported: true,
     webLogin: true,
   ),

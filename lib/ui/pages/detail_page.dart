@@ -408,7 +408,7 @@ class _DetailPageState extends State<DetailPage> {
     final hint = driveHintFromFlag(flag);
     if (allowLogin &&
         !(site.isJarSpider &&
-            app.sourceService.jar.supportsWindowsNativePlaybackScan(flag)) &&
+            app.sourceService.jar.supportsNativePlaybackScan(flag)) &&
         hint != null &&
         hint.supported &&
         !hint.optional &&
@@ -471,7 +471,7 @@ class _DetailPageState extends State<DetailPage> {
     // JarSpiderService. Start playback there so the first QR authorization and
     // later episode switches share that same authenticated JVM.
     if (site.isJarSpider &&
-        app.sourceService.jar.supportsWindowsNativePlaybackScan(flag) &&
+        app.sourceService.jar.supportsNativePlaybackScan(flag) &&
         shouldUseStandalonePlayer(app)) {
       await openVodPlayer(
         context,
@@ -521,7 +521,7 @@ class _DetailPageState extends State<DetailPage> {
       if (name.isEmpty) return;
       cancelled = true;
       if (site.isJarSpider &&
-          app.sourceService.jar.supportsWindowsNativePlaybackScan(flag)) {
+          app.sourceService.jar.supportsNativePlaybackScan(flag)) {
         unawaited(app.sourceService.jar.stopPlayback());
       }
       removeGate();
@@ -545,7 +545,7 @@ class _DetailPageState extends State<DetailPage> {
       cancelled = true;
       stopped = true;
       if (site.isJarSpider &&
-          app.sourceService.jar.supportsWindowsNativePlaybackScan(flag)) {
+          app.sourceService.jar.supportsNativePlaybackScan(flag)) {
         unawaited(app.sourceService.jar.stopPlayback());
       }
       _opening = false;
@@ -586,7 +586,7 @@ class _DetailPageState extends State<DetailPage> {
     } on TimeoutException {
       if (!cancelled &&
           site.isJarSpider &&
-          app.sourceService.jar.supportsWindowsNativePlaybackScan(flag)) {
+          app.sourceService.jar.supportsNativePlaybackScan(flag)) {
         unawaited(app.sourceService.jar.stopPlayback());
       }
       showError(

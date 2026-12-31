@@ -408,6 +408,26 @@ void runRangeTests(bool adaptive) {
     }
   });
 
+  test('只统计真实重复读取，落盘完成后计入写入量，释放后停止采样', () async {
+    final url = bind('$base/media');
+    final response = await fetch(url);
+    expect(listEquals(response.data, movie), isTrue);
+    await relay.trimStreamCache();
+    final t = relay.vodTransfer(url)!;
+    expect(t.networkBytes, movie.length);
+    expect(t.storedBytes, movie.length);
+    expect(t.memoryHits, 0);
+    expect(t.diskHits, 0);
+    expect(t.active, 0);
+    expect(t.peak, 3);
+    await fetch(url, 'bytes=10-15');
+    expect(t.memoryHits, 1);
+    relay.releaseVod(url);
+    expect(relay.vodTransfer(url), isNull);
+    final second = bind('$base/media');
+    await fetch(second, 'bytes=1048576-1048577');
+    expect(relay.vodTransfer(second)?.diskHits, 1);
+  });
   if (!adaptive) return;
   test('切集只复用同源同账户的限流结果，清空后恢复探测', () async {
     enable = false;

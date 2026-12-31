@@ -12,11 +12,12 @@ import 'package:kniephos/ui/widgets/spider_dialog_view.dart';
 Future<JarSpiderHost> _startHost(String scenario) async {
   // flutter test runs in flutter_tester. Use the Dart SDK of this Flutter checkout.
   final root = Platform.environment['FLUTTER_ROOT'];
+  final binary = Platform.isWindows ? 'dart.exe' : 'dart';
   final dart = root == null
       ? File(Platform.resolvedExecutable).uri
-            .resolve('../../../dart-sdk/bin/dart.exe')
+            .resolve('../../../dart-sdk/bin/$binary')
             .toFilePath()
-      : '$root/bin/cache/dart-sdk/bin/dart.exe';
+      : '$root/bin/cache/dart-sdk/bin/$binary';
   final host = await JarSpiderHost.start(
     java: dart,
     argv: ['test/fixtures/jar_dialog_host.dart', scenario],
@@ -59,7 +60,7 @@ void main() {
     );
     expect(session.nodeTexts.value['status'], 'Signed in');
     expect(host.alive, isTrue);
-  }, skip: !Platform.isWindows);
+  });
 
   test('QR dismissal reloads LoginShow without a text notification', () async {
     Future<JarDialogSession> openList({required bool refreshed}) async {
@@ -78,7 +79,7 @@ void main() {
     session.nodeTexts.addListener(() => updated.complete());
     await updated.future.timeout(const Duration(seconds: 10));
     expect(session.nodeTexts.value, {'old': 'Signed in'});
-  }, skip: !Platform.isWindows);
+  });
 
   test('cancel also closes dialogs on a dismiss-only host', () async {
     final host = await _startHost('legacy');
@@ -89,7 +90,7 @@ void main() {
     await dialog.host.cancel(dialog.event.id);
     await dialog.dismissed.timeout(const Duration(seconds: 3));
     expect(host.alive, isTrue);
-  }, skip: !Platform.isWindows);
+  });
 
   testWidgets('child scan can close while its settings dialog stays open', (
     tester,

@@ -10,6 +10,9 @@ class _HttpRangeBuffer {
     this.control,
   );
   final RangeConcurrency? control;
+  final stats = VodTransfer();
+  // 首次交付预读块不算内存命中。只跟踪仍在窗口内的块。
+  final _delivered = <int>{};
   final LocalRelay relay;
   final Map<String, String> query;
   final String owner;
@@ -81,12 +84,19 @@ class _HttpRangeBuffer {
     _headers = Map.of(headers);
     final first = await block(0);
     ready = first != null && valid && total > 0;
+    if (ready) {
+      stats.mode = 'HTTP Range 并发预读';
+      if (!(cache?.enabled() ?? false)) stats.disk = '未启用';
+    }
   }
 
   Future<Uint8List?> block(int index) async {
     while (valid && persist) {
       final hit = memory.remove(index);
-      if (hit != null) return memory[index] = hit;
+      if (hit != null) {
+        if (_delivered.contains(index)) stats.memoryHits++;
+        return memory[index] = hit;
+      }
       final job = pending[index];
       if (job != null) return job;
       if (pending.length < maxParallel) {
@@ -113,6 +123,7 @@ class _HttpRangeBuffer {
             hit.entry.length == end - start + 1) {
           final b = await hit.entry.file.readAsBytes();
           if (b.length == end - start + 1 && persist && disk.enabled()) {
+            stats.diskHits++;
             bytes = b;
           }
         }
@@ -126,8 +137,11 @@ class _HttpRangeBuffer {
       final gate = start > 0 ? control : null;
       while (failures < 2 && throttles < 3 && valid && persist) {
         if (gate != null && !await gate.acquire()) break;
+        stats.active++;
+        stats.peak = max(stats.peak, stats.active);
         try {
           if (!valid || !persist) break;
+          if (throttles + failures > 0) stats.retries++;
           bytes = await _fetch(start, end);
           if (bytes != null) gate?.received(bytes.length);
           break;
@@ -140,6 +154,7 @@ class _HttpRangeBuffer {
         } catch (_) {
           break;
         } finally {
+          stats.active--;
           gate?.release();
         }
       }
@@ -151,22 +166,31 @@ class _HttpRangeBuffer {
         }
         return null;
       }
+      stats.downloads++;
       if (disk != null && disk.enabled()) {
         final data = bytes;
-        relay._queueVodWrite(
-          () => disk.storeBlock(
+        relay._queueVodWrite(() async {
+          final saved = await disk.storeBlock(
             resource,
             data,
             offset: start,
             total: total,
             type: type,
             owner: owner,
-          ),
-        );
+          );
+          if (saved) {
+            stats.storedBytes += data.length;
+            stats.disk = '已写入';
+          }
+          return saved;
+        });
       }
     }
     if (!valid || !persist) return null;
-    if (memory.length >= maxBlocks) memory.remove(memory.keys.first);
+    if (memory.length >= maxBlocks) {
+      _delivered.remove(memory.keys.first);
+      memory.remove(memory.keys.first);
+    }
     memory[index] = bytes;
     return bytes;
   }
@@ -208,6 +232,7 @@ class _HttpRangeBuffer {
     }
     if (res.statusCode == 200 || res.statusCode == 206) _policy(res);
     if (res.statusCode == 200 && total == 0) {
+      stats.reason = 'HTTP 200，服务器未按区间返回';
       _full = opened;
       return null;
     }
@@ -259,6 +284,7 @@ class _HttpRangeBuffer {
       if (!valid || chunk.length > count - n) return null;
       bytes.setRange(n, n + chunk.length, chunk);
       n += chunk.length;
+      stats.received(chunk.length);
       PlaySpeedMeter.instance.add(chunk.length);
     }
     if (n != count) return null;
@@ -370,6 +396,7 @@ class _HttpRangeBuffer {
         final bytes = first ?? await block(i);
         first = null;
         if (cancelled || bytes == null || !valid || !ready) break;
+        if (memory.containsKey(i)) _delivered.add(i);
         next = max(next, i + 1);
         refill();
         final offset = start - _offset(i);
